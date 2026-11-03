@@ -130,7 +130,7 @@
     <string name="keys_title">Claves SSH</string>
     <string name="keys_add">Añadir clave</string>
     <string name="keys_empty_title">Aún no hay claves SSH</string>
-    <string name="keys_empty_body">Añade una clave privada SSH (PEM) y asígnala a una conexión para iniciar sesión sin contraseña.</string>
+    <string name="keys_empty_body">Añade una clave privada SSH (PEM) —o genera una nueva aquí— y asígnala a una conexión para iniciar sesión sin contraseña.</string>
     <string name="keys_protected">protegida con frase de paso</string>
     <string name="keys_delete_key">Eliminar clave</string>
     <string name="keys_delete_title">¿Eliminar la clave SSH?</string>
@@ -152,6 +152,22 @@
     <string name="keyform_field_public">Clave pública (.pub, opcional)</string>
     <string name="keyform_public_help">Se guarda solo para identificar la clave; no se usa para autenticar.</string>
     <string name="keyform_save">Guardar clave</string>
+    <!-- Generar el par en el móvil es la salida para quien no tiene una clave a mano: no
+         hay que copiar nada desde un portátil y la parte privada nunca sale del
+         dispositivo (se guarda cifrada con el Keystore, igual que una clave importada).
+         El PEM generado no lleva frase de paso propia a propósito: la protección que de
+         verdad se aplica a lo que se guarda aquí es la del Keystore, y un segundo secreto
+         sería otra cosa que olvidar. Por eso el texto deja claro qué mitad va a cada sitio:
+         la línea pública es lo único que la app copia, y es la línea que conviene pegar en
+         ~/.ssh/authorized_keys. -->
+    <string name="keyform_generate">Generar un par de claves Ed25519</string>
+    <string name="keyform_generate_help">Crea un par de claves nuevo en este dispositivo. No se envía nada a ningún sitio: la parte privada se queda aquí, cifrada con Android Keystore.</string>
+    <string name="keyform_overwrite_title">¿Sustituir la clave pegada?</string>
+    <string name="keyform_overwrite_body">Generar un par nuevo sustituye los campos de clave privada y pública. Una clave que hayas pegado aquí no se puede recuperar desde esta pantalla.</string>
+    <string name="keyform_public_title">Añade esta clave pública en el servidor</string>
+    <string name="keyform_public_body">Añádela a ~/.ssh/authorized_keys del usuario con el que conectas. La app no envía la parte privada a ningún sitio: se queda cifrada en este dispositivo.</string>
+    <string name="keyform_copy_public">Copiar clave pública</string>
+    <string name="keyform_copied">Clave pública copiada al portapapeles</string>
 
     <!-- ================= validation + SSH errors ================= -->
     <string name="err_connection_name">Ponle un nombre a esta conexión</string>
@@ -166,6 +182,7 @@
     <string name="err_key_passphrase">Frase de paso incorrecta para esta clave privada</string>
     <string name="err_key_invalid">Clave privada no válida: %1$s</string>
     <string name="err_key_read">No se pudo leer la clave: %1$s</string>
+    <string name="err_key_generate">No se pudo generar la clave: %1$s</string>
     <string name="err_host_not_found">Host no encontrado (%1$s)</string>
     <string name="err_host_not_found_plain">Host no encontrado</string>
     <string name="err_timeout">La conexión agotó el tiempo de espera</string>

@@ -52,7 +52,10 @@ opening the laptop every time, I fire up ScreenLink to check in on those agents 
   when you navigate away, and **nothing is ever overwritten** (a taken name becomes
   `name (1)`, and a cancelled copy leaves no half-written file on either side).
 - **SSH keys** - import ed25519/RSA/EC private keys (PEM, passphrase-aware) for password-less
-  login, encrypted at rest with the Android Keystore.
+  login, **or generate an Ed25519 pair on the phone** and copy its public line into
+  `~/.ssh/authorized_keys`. Either way the private half is encrypted at rest with the Android
+  Keystore, and a generated one is never written to a file: the app never copies the private
+  half anywhere, and the only copy button in the key form copies the public line.
 - **Tablet, landscape, Spanish** - every screen adapts with the Material 3 window-size classes,
   the keyboard switches to a compact one-pad layout on a landscape phone, and the whole UI ships
   in **English and Spanish** (in-app picker, plus the per-app system setting on Android 13+).
@@ -71,6 +74,11 @@ opening the laptop every time, I fire up ScreenLink to check in on those agents 
 
 - Passwords and key passphrases are encrypted **at rest with the Android Keystore**
   (AES-256/GCM), and keys and passwords are excluded from backups and device transfer.
+  A key generated in-app exists only as text in memory and then encrypted in Room: no PEM file
+  is ever written on the phone, and the app never puts the private half on the clipboard - the
+  form's single copy button copies the public line. (The private key field is an ordinary
+  editable field, so a user can always select and copy their own key out of it; what the app
+  guarantees is that IT never does.)
 - Host keys are **trusted on first use**: the key exchange completes *without authenticating*,
   the real `ssh-keygen -lf` SHA-256 fingerprint is shown before any credential is sent, and a
   changed key is a **hard failure during the handshake**. One code path (`ssh/SshConnector`)
@@ -125,8 +133,8 @@ artifact, inside the APK as `app/src/main/assets/NOTICE.txt`.
 ## Use it
 
 1. Download the debug APK from the [latest release](https://github.com/fulvius31/ScreenLink/releases) and install it (`adb install -r screenlink-*.apk` also works).
-2. **Add connection** - name, user, host, port, password; optionally an imported key and a
-   default screen session to auto-attach.
+2. **Add connection** - name, user, host, port, password; optionally a key (imported or
+   generated under **SSH keys**) and a default screen session to auto-attach.
 3. Tap the connection - it connects, verifies the fingerprint, lists screen sessions.
 4. **Create** a session, **attach** for a live terminal, **detach**, **delete**. Inside the
    terminal just **drag** to read Screen's real server-side history: a status row carries the

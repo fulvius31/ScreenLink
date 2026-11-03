@@ -8,6 +8,7 @@ import com.sangiorgisrl.screenlink.R
 import com.sangiorgisrl.screenlink.i18n.UiText
 import com.sangiorgisrl.screenlink.ssh.KeyValidation
 import com.sangiorgisrl.screenlink.ssh.KeyValidationResult
+import com.sangiorgisrl.screenlink.ssh.SshKeyGenerator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -15,7 +16,13 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** Add a new SSH private key (paste the PEM, optional passphrase / public key). */
+/**
+ * Add a new SSH private key: either paste the PEM (with optional passphrase / public
+ * key), or generate an Ed25519 pair on the device. Both paths end in the same place -
+ * [KeyValidation] and then [com.sangiorgisrl.screenlink.data.ConnectionRepository.saveKey],
+ * which is the only thing that writes a key, and which encrypts it with the Keystore
+ * before it reaches Room.
+ */
 class KeyFormViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repository = (application as ScreenLinkApp).repository
@@ -29,17 +36,107 @@ class KeyFormViewModel(application: Application) : AndroidViewModel(application)
         val showPassphrase: Boolean = false,
         val isLoading: Boolean = false,
         val error: UiText? = null,
+        /** A generation is in flight (Ed25519 is instant, but never on the main thread). */
+        val generating: Boolean = false,
+        /**
+         * Set only by [generate], and cleared the moment the private key field is edited:
+         * it is what makes the "put this on the server" card appear, so it must never
+         * outlive the private key it was generated together with.
+         */
+        val generatedPublicKey: String? = null,
+        /** Generation would overwrite a PEM the user already typed or pasted. */
+        val confirmOverwrite: Boolean = false,
     )
 
     private val _state = MutableStateFlow(KeyFormState())
     val state: StateFlow<KeyFormState> = _state.asStateFlow()
 
     fun updateName(value: String) = _state.update { it.copy(name = value) }
-    fun updatePrivateKey(value: String) = _state.update { it.copy(privateKey = value) }
+    fun updatePrivateKey(value: String) = _state.update {
+        // Hand-editing the private half invalidates the public key shown next to it: the
+        // card must not keep offering to install a `.pub` that no longer matches.
+        it.copy(privateKey = value, generatedPublicKey = null)
+    }
     fun updatePassphrase(value: String) = _state.update { it.copy(passphrase = value) }
     fun updatePublicKey(value: String) = _state.update { it.copy(publicKey = value) }
     fun toggleKeyVisibility() = _state.update { it.copy(showKey = !it.showKey) }
     fun togglePassphraseVisibility() = _state.update { it.copy(showPassphrase = !it.showPassphrase) }
+
+    /**
+     * Generate an Ed25519 pair into the form. The name is required first because it is
+     * the label baked into the public key line the user will paste on the server, and
+     * "ssh-ed25519 AAAA... " with no label is how three phones end up with three
+     * indistinguishable entries in one `authorized_keys`.
+     *
+     * If the form already holds key material - a PEM, a public key, or both - nothing is
+     * overwritten until the caller confirms (the dialog is driven by
+     * [KeyFormState.confirmOverwrite]).
+     */
+    fun generate() {
+        val state = _state.value
+        when {
+            state.generating -> return
+            state.name.isBlank() ->
+                _state.update { it.copy(error = UiText.Resource(R.string.err_key_name)) }
+            // Either field: generating replaces BOTH, so a form holding only a pasted
+            // `.pub` (pasted in to compare with something) must be warned too, or the
+            // dialog body would promise a protection it does not give.
+            state.privateKey.isNotBlank() || state.publicKey.isNotBlank() ->
+                _state.update { it.copy(confirmOverwrite = true, error = null) }
+            else -> generateNow()
+        }
+    }
+
+    fun confirmGenerate() {
+        _state.update { it.copy(confirmOverwrite = false) }
+        generateNow()
+    }
+
+    fun dismissGenerate() = _state.update { it.copy(confirmOverwrite = false) }
+
+    private fun generateNow() {
+        // Set BEFORE launching: [generate] tests this same flag, and a coroutine body does
+        // not run until the current frame yields, so a double tap would otherwise start two
+        // generations (the second silently replacing the first).
+        // The label is captured here too, so the name that was validated is the name baked
+        // into the public line even if the field is edited while the key is being made.
+        _state.update { it.copy(error = null, generating = true) }
+        val label = _state.value.name
+        viewModelScope.launch {
+            // runCatching INSIDE withContext, around the blocking call only: wrapping the
+            // suspension point would also catch CancellationException and report a cancelled
+            // ViewModel as if key generation had failed.
+            val generated = withContext(Dispatchers.IO) {
+                runCatching { SshKeyGenerator.generateEd25519(label) }
+            }
+            generated.fold(
+                onSuccess = { key ->
+                    // No passphrase: the file layer is unencrypted because the Keystore
+                    // encrypts what gets stored (see SshKeyGenerator).
+                    _state.update {
+                        it.copy(
+                            generating = false,
+                            privateKey = key.privateKeyPem,
+                            publicKey = key.publicKeyOpenSsh,
+                            passphrase = "",
+                            generatedPublicKey = key.publicKeyOpenSsh,
+                        )
+                    }
+                },
+                onFailure = { e ->
+                    _state.update {
+                        it.copy(
+                            generating = false,
+                            error = UiText.Resource(
+                                R.string.err_key_generate,
+                                UiText.Literal(e.message ?: e.javaClass.simpleName),
+                            ),
+                        )
+                    }
+                },
+            )
+        }
+    }
 
     private fun validate(): UiText? {
         val s = _state.value

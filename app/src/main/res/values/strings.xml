@@ -127,7 +127,7 @@
     <string name="keys_title">SSH keys</string>
     <string name="keys_add">Add key</string>
     <string name="keys_empty_title">No SSH keys yet</string>
-    <string name="keys_empty_body">Add an SSH private key (PEM) and attach it to a connection to log in without a password.</string>
+    <string name="keys_empty_body">Add an SSH private key (PEM) — or generate a new one here — and attach it to a connection to log in without a password.</string>
     <string name="keys_protected">protected with a passphrase</string>
     <string name="keys_delete_key">Delete key</string>
     <string name="keys_delete_title">Delete SSH key?</string>
@@ -149,6 +149,23 @@
     <string name="keyform_field_public">Public key (.pub, optional)</string>
     <string name="keyform_public_help">Saved only to help you identify the key; not used for auth.</string>
     <string name="keyform_save">Save key</string>
+    <!-- Generating a pair on the phone is how someone without a key on hand gets
+         password-less login: nothing has to be copied in from a laptop, and the private
+         half never leaves the device (it is stored Keystore-encrypted, exactly like an
+         imported key). The generated PEM deliberately carries no passphrase of its own:
+         the Keystore is the protection that actually applies to what is stored here, and
+         a second secret would only be one more thing to forget - JSch cannot even tell a
+         wrong one apart at import time. So the copy is explicit about which half goes
+         where: the public line is the only thing the app itself ever copies out, and it is
+         the line worth pasting into ~/.ssh/authorized_keys. -->
+    <string name="keyform_generate">Generate an Ed25519 key pair</string>
+    <string name="keyform_generate_help">Creates a new key pair on this device. Nothing is sent anywhere: the private half stays here, encrypted with the Android Keystore.</string>
+    <string name="keyform_overwrite_title">Replace the pasted key?</string>
+    <string name="keyform_overwrite_body">Generating a new pair overwrites the private and public key fields. A key you pasted here cannot be recovered from this screen.</string>
+    <string name="keyform_public_title">Add this public key on the server</string>
+    <string name="keyform_public_body">Append it to ~/.ssh/authorized_keys for the user you connect as. The app never sends the private half anywhere: it stays on this device, encrypted.</string>
+    <string name="keyform_copy_public">Copy public key</string>
+    <string name="keyform_copied">Public key copied to the clipboard</string>
 
     <!-- ================= validation + SSH errors ================= -->
     <string name="err_connection_name">Give this connection a name</string>
@@ -163,6 +180,7 @@
     <string name="err_key_passphrase">Wrong passphrase for this private key</string>
     <string name="err_key_invalid">Invalid private key: %1$s</string>
     <string name="err_key_read">Could not read the key: %1$s</string>
+    <string name="err_key_generate">Could not generate a key: %1$s</string>
     <string name="err_host_not_found">Host not found (%1$s)</string>
     <string name="err_host_not_found_plain">Host not found</string>
     <string name="err_timeout">Connection timed out</string>
