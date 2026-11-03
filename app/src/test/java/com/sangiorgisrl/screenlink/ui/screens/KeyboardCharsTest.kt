@@ -11,6 +11,8 @@ import org.junit.jupiter.api.Test
  *  - the number row reproduces the hardware shift map, so ! @ # $ % ^ & * ( ) are reachable;
  *  - every symbol key has a spoken accessibility NAME (a resource id, so TalkBack
  *    announces it in the user's language) instead of the raw glyph;
+ *  - the Detach key sends exactly GNU Screen's own C-a d (it sits behind a
+ *    confirmation now, so a silent change of that byte pair would go unnoticed);
  *  - the symbols page re-flows for Short windows without losing or duplicating a key.
  */
 class KeyboardCharsTest {
@@ -101,5 +103,14 @@ class KeyboardCharsTest {
             runCatching { KeyboardChars.symbolRows(0) }.isFailure,
             "perRow must be validated",
         )
+    }
+
+    @Test
+    fun `detach sends exactly screen's own keystroke`() {
+        // C-a d - the pair GNU Screen reads as "detach". It goes out as raw BYTES so a
+        // latched CTRL/ALT cannot rewrite it into another Screen command, and the key
+        // is now behind a confirmation, so nobody would notice a refactor that turned
+        // it into, say, C-a C-d.
+        assertEquals(listOf(0x01, 'd'.code), KeyboardChars.DETACH_KEYS.map { it.toInt() })
     }
 }

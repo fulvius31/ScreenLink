@@ -31,8 +31,11 @@ import androidx.compose.material3.ripple
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -142,6 +145,37 @@ fun TerminalKeyboard(
     /** Tap the microphone key: start dictating, or end the dictation that is running. */
     onToggleDictate: () -> Unit = {},
 ) {
+    /**
+     * True while the Detach confirmation is on screen.
+     *
+     * Detach is the only key on the pad that tears THIS terminal down: C-a d closes
+     * the GNU Screen window, the pty ends and the tab drops to "finished". The
+     * session itself keeps running on the server, but the user should not lose the
+     * screen they were reading because a thumb slid across the utility row, so the
+     * key never sends on its own - it opens this confirmation, and only the dialog's
+     * Detach button writes the keystroke.
+     *
+     * Plain remember, not rememberSaveable, on purpose: none of the config changes
+     * that can happen while this dialog is up recreates the Activity (orientation,
+     * screen size/layout, density, uiMode and the keyboard are all in the manifest's
+     * configChanges), so a rotation keeps the question on screen by itself. What DOES
+     * recreate it - process death, a language change - drops the question, and
+     * dropping a confirmation is the safe direction for a key that ends the terminal:
+     * nothing is sent, the user just taps again. The Overview holds its detach state
+     * in a remember for the same reason, so the two entry points behave alike.
+     */
+    var confirmDetach by remember { mutableStateOf(false) }
+
+    // The confirmation belongs to ONE tab. The pad is composed once for the active tab
+    // (TerminalScreen passes session = activeSession into the same composition slot,
+    // without key(session)), so its state outlives a tab change and answering it could
+    // otherwise write C-a d into a session the user never asked about - including into
+    // a plain shell tab, where that is a stray "d" on the command line. So changing tab
+    // drops the question. The dialog is modal, so a user cannot tap the tab strip while
+    // it is up; this covers the paths that are not user-tap-driven: a tab that finishes
+    // on its own, or a dropped connection that moves the selection to another tab.
+    LaunchedEffect(session) { confirmDetach = false }
+
     /** Send a printable character through the emulator, applying CTRL/ALT latches. */
     fun sendChar(char: Char) {
         terminalView?.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
@@ -174,6 +208,19 @@ fun TerminalKeyboard(
     fun namedKey(name: String, haptic: Boolean = true) {
         if (haptic) terminalView?.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
         ExtraKeyCommands.handleNamed(terminalView, name, ctrlOn, altOn)
+    }
+
+    /**
+     * Send the detach keystroke. Only the confirmation dialog may call this - the key
+     * itself just asks. Raw bytes, so a latched CTRL/ALT can never corrupt it into a
+     * different Screen command.
+     */
+    fun sendDetach() {
+        val keys = KeyboardChars.DETACH_KEYS
+        session.write(keys, 0, keys.size)
+        // The dialog took window focus away from the terminal; hand it back so the
+        // next hardware key press or paste still reaches the pty.
+        terminalView?.requestFocus()
     }
 
     Surface(color = MaterialTheme.colorScheme.surfaceVariant) {
@@ -217,36 +264,60 @@ fun TerminalKeyboard(
                 ExtraKey("RIGHT", width = 7f, repeat = true, labelRes = R.string.key_label_right),
                 ExtraKey("PGDN", width = 8f, labelRes = R.string.key_label_pgdn),
             ), ctrlOn, altOn, compact)
-            ExtraKeyRow(terminalView, listOf(
-                // The Scroll up/down keys are gone: a finger drag scrolls whatever
-                // scrollback is the right one (see TerminalScrollRouter), the status
-                // strip's History chip opens GNU Screen's own scrollback, and its Live
-                // pill comes back to the prompt. The width they freed went into the keys
-                // that stayed. This row is deliberately the densest one (40 dp tall,
-                // 12+12+9+9+9+9+9 weight units): on a 360 dp-wide phone that is ~57 dp
-                // for the two label keys and ~43 dp for the square ones - the same
-                // footprint the utility rows have always had, above the 24 dp WCAG 2.5.8
-                // floor for inline controls, and below the 48 dp M3 guidance that the
-                // app reserves for standalone targets (see README "Dense controls").
-                ExtraKey("Ctrl+A", width = 12f, special = true) { terminalView?.haptic(); terminalView?.inputCodePoint('a'.code, true, altOn) },
-                ExtraKey("Detach", width = 12f, special = true, labelRes = R.string.key_label_detach) { terminalView?.haptic(); val d = byteArrayOf(0x01, 'd'.code.toByte()); session.write(d, 0, 2) },
-                ExtraKey("Copy", width = 9f, special = true, labelRes = R.string.key_label_copy) { terminalView?.haptic(); terminalView?.copySelection() },
-                ExtraKey("Paste", width = 9f, special = true, labelRes = R.string.key_label_paste) { terminalView?.haptic(); terminalView?.pasteClipboard() },
-                ExtraKey("A\u2212", width = 9f, special = true) { terminalView?.haptic(); onZoomOut() },
-                ExtraKey("A+", width = 9f, special = true) { terminalView?.haptic(); onZoomIn() },
+            // The Scroll up/down keys are gone: a finger drag scrolls whatever
+            // scrollback is the right one (see TerminalScrollRouter), the status
+            // strip's History chip opens GNU Screen's own scrollback, and its Live
+            // pill comes back to the prompt. The width they freed went into the keys
+            // that stayed. This row is deliberately the densest one (40 dp tall,
+            // 12+12+9+9+9+9+9 = 69 weight units WITH Detach, which is the case the
+            // numbers below describe): on a 360 dp-wide phone that is ~57 dp for the
+            // two label keys and ~43 dp for the square ones - the same footprint the
+            // utility rows have always had, above the 24 dp WCAG 2.5.8 floor for
+            // inline controls, and below the 48 dp M3 guidance that the app reserves
+            // for standalone targets (see README "Dense controls").
+            //
+            // Detach is only there in a GNU Screen tab. A plain shell tab has no Screen
+            // window to leave, so its "Detach" would send C-a d straight to readline -
+            // beginning-of-line plus a stray "d" typed into the command line. A key that
+            // types a letter while claiming to detach is worse than no key at all, so the
+            // row is built without it and the freed weight simply spreads over the keys
+            // that stay: 57 units instead of 69, so on that same phone the label key
+            // grows to ~69 dp and the square ones to ~52 dp. Wider targets, same row -
+            // nothing about the rest of the pad moves.
+            val utilityKeys = buildList {
+                add(ExtraKey("Ctrl+A", width = 12f, special = true) { terminalView?.haptic(); terminalView?.inputCodePoint('a'.code, true, altOn) })
+                if (session.isScreenSession) {
+                    // Never sends on its own: it asks first (see [confirmDetach]). This is
+                    // the one key here that ends the terminal being looked at.
+                    add(
+                        ExtraKey(
+                            name = "Detach",
+                            width = 12f,
+                            special = true,
+                            labelRes = R.string.key_label_detach,
+                        ) { terminalView?.haptic(); confirmDetach = true },
+                    )
+                }
+                add(ExtraKey("Copy", width = 9f, special = true, labelRes = R.string.key_label_copy) { terminalView?.haptic(); terminalView?.copySelection() })
+                add(ExtraKey("Paste", width = 9f, special = true, labelRes = R.string.key_label_paste) { terminalView?.haptic(); terminalView?.pasteClipboard() })
+                add(ExtraKey("A\u2212", width = 9f, special = true) { terminalView?.haptic(); onZoomOut() })
+                add(ExtraKey("A+", width = 9f, special = true) { terminalView?.haptic(); onZoomIn() })
                 // Dictation lives on the utility row rather than the letter pad: it is
                 // reachable from the symbols and numbers pages too, and it is the one
                 // key whose state has to be readable at a glance (it turns into a
                 // "stop" key while listening).
-                ExtraKey(
-                    name = "DICTATE",
-                    width = 9f,
-                    special = true,
-                    highlighted = dictateActive,
-                    icon = if (dictateActive) Icons.Outlined.MicOff else Icons.Outlined.Mic,
-                    contentDescRes = if (dictateActive) R.string.key_dictate_stop else R.string.key_dictate,
-                ) { terminalView?.haptic(); onToggleDictate() },
-            ), ctrlOn, altOn, compact)
+                add(
+                    ExtraKey(
+                        name = "DICTATE",
+                        width = 9f,
+                        special = true,
+                        highlighted = dictateActive,
+                        icon = if (dictateActive) Icons.Outlined.MicOff else Icons.Outlined.Mic,
+                        contentDescRes = if (dictateActive) R.string.key_dictate_stop else R.string.key_dictate,
+                    ) { terminalView?.haptic(); onToggleDictate() },
+                )
+            }
+            ExtraKeyRow(terminalView, utilityKeys, ctrlOn, altOn, compact)
 
             // ---- numbers (off by default - toggle "123" to add the digit row) ----
             if (showNumbers) {
@@ -314,6 +385,26 @@ fun TerminalKeyboard(
                 }
                 IconKey(Icons.Outlined.KeyboardHide, contentDescRes = R.string.key_hide, compact = compact) { terminalView?.haptic(); onToggleVisibility() }
             }
+        }
+
+        // The confirmation lives WITH the key, not in the screen that hosts the
+        // keyboard: the guard has to travel with the button, so no caller can wire the
+        // pad in and lose it. A dialog emits no layout of its own, so it does not
+        // disturb the keyboard's rows.
+        if (confirmDetach) {
+            DetachConfirmation(
+                bodyRes = R.string.detach_confirm_body_terminal,
+                onConfirm = {
+                    confirmDetach = false
+                    sendDetach()
+                },
+                onDismiss = {
+                    // Back, tap outside and Cancel all mean "do nothing": the terminal
+                    // simply takes focus back.
+                    confirmDetach = false
+                    terminalView?.requestFocus()
+                },
+            )
         }
     }
 }

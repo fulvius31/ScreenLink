@@ -27,7 +27,21 @@ object ScreenCommands {
         return "screen -S ${ShellQuote.single(socket)} -X quit"
     }
 
-    /** Detach a session (leave it running) by socket id. */
+    /**
+     * Detach a session (leave it running) by socket id.
+     *
+     * Measured against screen 4.09.01: `detach` works on a DISPLAY, not on the session as
+     * a whole. With one display - the normal case here, because [attachCommand] uses
+     * `-dr` and drops every other client on the way in - it lets go of that display and
+     * the session goes to "Detached". With two or more displays attached (only reachable
+     * if another client used `screen -x`), one `-X detach` drops exactly ONE display and
+     * not a caller-chosen one (three displays, three trials: which one drops varies), and
+     * the session still reports "(Attached)" until every display is gone. Typing C-a d
+     * INSIDE a display is the per-display case made explicit: it drops that display and
+     * leaves the others attached. So the confirmation copy must never promise the change
+     * is local to this phone, and a multi-display row can come back from a successful
+     * detach still showing Attached.
+     */
     fun detachSessionCommand(socket: String): String {
         require(isValidSocket(socket)) { "Invalid screen socket" }
         return "screen -S ${ShellQuote.single(socket)} -X detach"

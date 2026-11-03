@@ -445,6 +445,22 @@
     <string name="key_label_del">SUPR</string>
     <string name="key_label_enter">INTRO</string>
     <string name="key_label_space">espacio</string>
+    <!-- Separar nunca actúa con un toque: primero pregunta. Se llega a ella desde dos
+         sitios, la tecla del teclado integrado y el botón de pausa de una fila de la
+         vista general, y los dos comparten un solo aviso con el mismo título y el mismo
+         botón. El aviso usa la palabra de la tecla (SEPARAR) aunque la fila hable de
+         "desacoplar": lo que se pulsa en la fila es un icono de pausa, no una palabra,
+         y así el aviso que ya leyó una vez se lee igual la segunda. Dice qué sobrevive
+         (la sesión, que sigue viva en el servidor) y qué no (la pantalla que la esté
+         mostrando), y no promete que el cambio sea solo de este móvil: medido en
+         screen 4.09.01, `screen -X detach` suelta UNA de las pantallas de la sesión sin
+         decir cuál, así que también puede caer la terminal abierta en un portátil. La
+         vista general nombra la sesión porque puede haber varias filas conectadas a la
+         vez. -->
+    <string name="detach_confirm_title">¿Separar esta sesión?</string>
+    <string name="detach_confirm_body_terminal">La sesión sigue ejecutándose en el servidor, así que no se pierde nada. Esta terminal termina: puede volver a conectarse desde la lista de sesiones cuando quiera.</string>
+    <string name="detach_confirm_body_overview">La sesión \"%1$s\" sigue ejecutándose en el servidor, así que no se borra ni se pierde nada. Solo suelta la terminal que esté mostrando ahora mismo, aquí o en otro dispositivo: toque el botón de reproducción de su fila para volver a verla.</string>
+    <string name="detach_confirm_action">Separar</string>
     <!-- ================= dictation (speech-to-text) ================= -->
     <string name="key_dictate">DICTAR</string>
     <string name="key_dictate_stop">Dejar de dictar</string>

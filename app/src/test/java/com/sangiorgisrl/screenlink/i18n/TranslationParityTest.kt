@@ -4,6 +4,8 @@ import java.io.File
 import java.nio.file.Paths
 import javax.xml.parsers.DocumentBuilderFactory
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.w3c.dom.Element
@@ -174,6 +176,48 @@ class TranslationParityTest {
     }
 
     /**
+     * Detach is the one session action that looks destructive and is not: the session
+     * keeps running on the server and only the view in front of the user changes. It is
+     * reachable twice - the key on the in-app keyboard and the pause button on a session
+     * row - and both open the same dialog with the same title and the same button, each
+     * with its own body. The wording IS the feature, so it is pinned here: every locale
+     * carries both bodies, both bodies promise the session survives, and neither borrows
+     * the irreversible wording that belongs to the delete dialog.
+     */
+    @Test
+    fun `the detach confirmation promises the session survives`() {
+        val bundles = LinkedHashMap<String, Map<String, String>>()
+        bundles["values"] = default.strings
+        localeTags.forEach { bundles["values-$it"] = readBundle(File(resDir, "values-$it")).strings }
+
+        bundles.forEach { (folder, strings) ->
+            val survives = SURVIVAL_PHRASE[folder]
+            assertNotNull(survives, "add the \"keeps running\" wording of $folder to SURVIVAL_PHRASE")
+            val bodies = listOf(BODY_TERMINAL, BODY_OVERVIEW).map { name ->
+                val text = strings[name]
+                assertNotNull(text, "$folder is missing $name")
+                assertTrue(
+                    text!!.contains(survives!!),
+                    "$folder/$name has to say the session keeps running: \"$text\"",
+                )
+                UNDOABLE.forEach { phrase ->
+                    assertFalse(
+                        text.lowercase().contains(phrase.lowercase()),
+                        "$folder/$name must not sound like the delete dialog (\"$phrase\"): \"$text\"",
+                    )
+                }
+                text
+            }
+            // One body per entry point: each says where the way back is from, so the two
+            // must not collapse into the same sentence.
+            assertTrue(bodies[0] != bodies[1], "$folder reuses one detach body for both entry points")
+            // Title and button ARE shared on purpose, so they have to exist at all.
+            assertTrue(strings.getValue(DETACH_TITLE).isNotBlank(), "$folder has no detach title")
+            assertTrue(strings.getValue(DETACH_ACTION).isNotBlank(), "$folder has no detach button label")
+        }
+    }
+
+    /**
      * The per-app "Languages" entry on Android 13+ only lists what
      * `locales_config.xml` declares, so it must agree with the in-app picker.
      */
@@ -286,6 +330,17 @@ class TranslationParityTest {
     private companion object {
         const val DEFAULT_TAG = "en"
         const val ANDROID_NS = "http://schemas.android.com/apk/res/android"
+        const val DETACH_TITLE = "detach_confirm_title"
+        const val DETACH_ACTION = "detach_confirm_action"
+        const val BODY_TERMINAL = "detach_confirm_body_terminal"
+        const val BODY_OVERVIEW = "detach_confirm_body_overview"
+        /** How each folder says "the session keeps running on the server". */
+        val SURVIVAL_PHRASE = mapOf(
+            "values" to "keeps running",
+            "values-es" to "sigue ejecut\u00e1ndose",
+        )
+        /** Phrases that belong to the DELETE dialog, which really is irreversible. */
+        val UNDOABLE = listOf("cannot be undone", "no se puede deshacer")
         val NAME_ONLY = Regex("""values-([a-zA-Z0-9-]+)""")
         val SPECIFIER = Regex("""%(\d+\$)?[a-zA-Z]""")
         val POSITIONAL = Regex("""%(\d+)\$[a-zA-Z]""")

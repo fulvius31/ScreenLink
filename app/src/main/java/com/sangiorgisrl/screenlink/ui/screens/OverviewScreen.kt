@@ -261,6 +261,14 @@ private fun ConnectedContent(
 ) {
     var newSessionName by remember { mutableStateOf("") }
     var sessionToDelete by remember { mutableStateOf<ScreenSession?>(null) }
+    // Detach asks here too, for the same reason the keyboard key does: the pause button
+    // is one of three identical icon buttons packed at the right edge of the row, and an
+    // accidental tap is nearly silent - the row only swaps its badge - while it kicks the
+    // terminal off whatever display is showing that session, this device or another.
+    // The session is held in state, not just its socket: the body names it, so the
+    // question still says which row it came from after a refresh has re-ordered the list
+    // underneath the dialog (several sessions can be attached at once).
+    var sessionToDetach by remember { mutableStateOf<ScreenSession?>(null) }
 
     LazyColumn(
         modifier = modifier,
@@ -436,7 +444,7 @@ private fun ConnectedContent(
                     session = session,
                     enabled = !state.isBusy,
                     onAttach = { onOpenTerminal("attach", session.socket) },
-                    onDetach = { onDetachSession(session) },
+                    onDetach = { sessionToDetach = session },
                     onKill = { sessionToDelete = session },
                 )
             }
@@ -498,6 +506,27 @@ private fun ConnectedContent(
                     Text(stringResource(R.string.action_cancel))
                 }
             },
+        )
+    }
+
+    // The same dialog the keyboard key shows (see [DetachConfirmation]). Only the body
+    // differs: the user is on the row list rather than reading a terminal, the action
+    // lets go of a display of that session (measured: one display, and with several
+    // attached not a caller-chosen one - see ScreenCommands.detachSessionCommand), and
+    // the way back is the play button of its own row. A terminal TAB of that session can
+    // still be open behind this screen, and it drops to "finished" like any other display.
+    sessionToDetach?.let { session ->
+        DetachConfirmation(
+            bodyRes = R.string.detach_confirm_body_overview,
+            // arrayOf(...) rather than a bare value: Kotlin forbids assigning a single
+            // element to a vararg in named form, and the label is worth keeping because
+            // the call also names the two callbacks.
+            bodyArgs = arrayOf(session.name),
+            onConfirm = {
+                onDetachSession(session)
+                sessionToDetach = null
+            },
+            onDismiss = { sessionToDetach = null },
         )
     }
 }

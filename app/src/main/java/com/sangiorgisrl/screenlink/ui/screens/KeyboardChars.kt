@@ -33,6 +33,16 @@ internal object KeyboardChars {
     }
 
     /**
+     * The keystroke that detaches a GNU Screen window: C-a followed by 'd'.
+     *
+     * Sent as raw bytes rather than through the emulator's key path on purpose: the
+     * CTRL/ALT latches must not touch it (a latched CTRL would turn it into C-a C-d,
+     * which Screen reads as a different command), and the sequence is exactly the
+     * "Ctrl-A d" documented for the Detach key.
+     */
+    val DETACH_KEYS: ByteArray = byteArrayOf(0x01, 'd'.code.toByte())
+
+    /**
      * The glyph a SHIFTED key produces, the way a hardware keyboard does it.
      *
      * Letters are handled by uppercasing (see [TerminalKeyboard.sendLetter]); this

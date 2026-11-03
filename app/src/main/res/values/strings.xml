@@ -441,6 +441,23 @@
     <string name="key_label_del">Del</string>
     <string name="key_label_enter">Enter</string>
     <string name="key_label_space">space</string>
+    <!-- Detach never fires on a tap: it asks first. It is reachable from two places -
+         the key on the in-app keyboard and the pause button on a session row in the
+         overview - so both share one title, one button and one promise: the session
+         SURVIVES (it keeps running on the server, which is the whole point of GNU
+         Screen) and only a display is let go of. "Detach" on its own reads like
+         "delete", which is why the copy spells out what survives and what does not.
+         The two bodies differ in what ends and where the way back is, and neither
+         claims the change is local to this phone: measured on screen 4.09.01, `screen -X
+         detach` lets go of one display of the session and does not say which, so a
+         session that is also open on a laptop can lose that terminal - saying "only on
+         this device" would be a lie the user finds out about by losing their laptop
+         screen mid-command. The overview body names the session because several rows
+         can be attached at once. -->
+    <string name="detach_confirm_title">Detach this session?</string>
+    <string name="detach_confirm_body_terminal">The session keeps running on the server, so nothing is lost. This terminal ends - attach again from the session list whenever you want.</string>
+    <string name="detach_confirm_body_overview">Session \"%1$s\" keeps running on the server, so nothing is deleted. It only lets go of the terminal it is showing right now, here or on another device - press play on its row to see it again.</string>
+    <string name="detach_confirm_action">Detach</string>
     <!-- ================= dictation (speech-to-text) =================
          The microphone key on the in-app keyboard plus the strip that shows
          what was heard. Every failure the recognizer can report gets its own

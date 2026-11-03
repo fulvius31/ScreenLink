@@ -22,14 +22,22 @@ opening the laptop every time, I fire up ScreenLink to check in on those agents 
   sessions pinned on top for one-tap starts.
 - **Overview** - connects over SSH, verifies the host-key fingerprint
   (trust-on-first-use, loud warning on change), then **create / attach / detach / delete**
-  GNU Screen sessions.
+  GNU Screen sessions. **Detach** asks first: it is a quiet pause icon whose only visible
+  effect here is a row changing badge, yet it can drop a terminal on **another device**.
+  Measured on screen 4.09.01: one `screen -X detach` lets go of exactly one display and
+  does not say which, so a session also open on a laptop can lose that terminal while this
+  row still reads Attached - which is why the confirmation never promises the change is
+  local to this phone. (Two displays at once needs the other side to have used
+  `screen -x`: the app itself attaches with `-dr`, dropping other clients on the way in.)
 - **Terminal** - a true VT emulator on an SSH pty with **multiple sessions as tabs**. Each tab
   survives backgrounding and even Activity teardown via a foreground service, the notification
   deep-links back into the live terminal, and leaving the terminal never kills a session.
 - **In-app keyboard** - the system IME is off on the terminal screen: one-tap **^C ^D ^Z ^\**,
-  ESC, TAB, sticky CTRL/ALT latches, one-shot SHIFT, CAPS, Ctrl+A, Detach, arrows, PgUp/PgDn,
-  Del, Copy, Paste, font A-/A+, opt-in number and symbol rows, spoken key labels for TalkBack,
-  and a keyboard that is part of the layout so it can never cover the text.
+  ESC, TAB, sticky CTRL/ALT latches, one-shot SHIFT, CAPS, Ctrl+A, **Detach** in Screen tabs
+  (the only key that ends the terminal you are looking at, so it asks for confirmation first,
+  and it is absent in a plain shell tab where `C-a d` would just type a stray `d`), arrows,
+  PgUp/PgDn, Del, Copy, Paste, font A-/A+, opt-in number and symbol rows, spoken key labels
+  for TalkBack, and a keyboard that is part of the layout so it can never cover the text.
 - **Dictation on that keyboard** - tap the mic key, speak, and a strip over the terminal shows
   the **live transcript**; tap again and the sentence is typed **at the cursor**. Enter stays
   your decision, and X throws the attempt away before a character lands. ScreenLink never
