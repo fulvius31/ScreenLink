@@ -103,6 +103,8 @@ class TransferStoreTest {
         val discarded = mutableListOf<String>()
         /** Read grants the queue handed back. */
         val released = mutableListOf<String>()
+        /** Picks the fake document names, so a sink's URI is predictable in a test. */
+        private var nextDoc = 0
 
         override fun describe(uri: String): LocalItem? {
             val bytes = contents[uri] ?: return null
@@ -123,12 +125,22 @@ class TransferStoreTest {
                 override val targetName: String = name
                 /** Mirrors the real gateway: only what THIS sink created may be deleted. */
                 private var created = false
+                /** The document this sink wrote, 0 while it has not written one. */
+                private var doc = 0
                 override fun open(): OutputStream {
                     val buffer = ByteArrayOutputStream()
                     written[key] = buffer
                     created = true
+                    doc = ++nextDoc
                     return buffer
                 }
+
+                /**
+                 * Mirrors the real gateway: the document it created, and nothing once
+                 * [discard] deleted it. A row that keeps pointing at a deleted document
+                 * is a row that offers to open a file that is not there.
+                 */
+                override fun localUri(): String? = if (created) "content://docs/doc$doc" else null
 
                 override fun discard() {
                     if (!created) return
@@ -537,6 +549,24 @@ class TransferStoreTest {
         assertEquals(TransferStatus.Completed, job.status)
         assertEquals(1_500L, job.transferredBytes)
         assertEquals(1_500, ctx.local.written.getValue("$DEVICE_DIR/plan.pdf").size())
+    }
+
+    @Test
+    fun `a finished download row remembers the document it wrote`() = transfer() { ctx, scope ->
+        val store = ctx.store(scope)
+        ctx.fs.files["$REMOTE_DIR/plan.pdf"] = ByteArray(500)
+
+        store.enqueueDownload(CONNECTION_ID, "Lab server", DEVICE_DIR, listOf(
+            RemoteEntry(name = "plan.pdf", path = "$REMOTE_DIR/plan.pdf", isDirectory = false, sizeBytes = 500L),
+        ))
+
+        ctx.settle()
+
+        val job = ctx.job(store, "g1-1")
+        assertEquals(TransferStatus.Completed, job.status)
+        // "Done" plus a name is half a copy: the row has to carry the document the
+        // sink created, or the screen has nothing to hand the user's viewer app.
+        assertEquals("content://docs/doc1", job.localUri)
     }
 
     @Test
@@ -1078,6 +1108,9 @@ class TransferStoreTest {
         // The row says cancelled, and the device folder really does have nothing in it.
         assertEquals(listOf("$DEVICE_DIR/plan.pdf"), ctx.local.discarded)
         assertTrue(ctx.local.written.isEmpty())
+        // And the row offers nothing to open: the document it had started was deleted,
+        // so a row pointing at it would be a row pointing at a name that is not there.
+        assertEquals("", ctx.job(store, "g1-1").localUri)
     }
 
     @Test
@@ -1097,6 +1130,7 @@ class TransferStoreTest {
         assertEquals(listOf("$DEVICE_DIR/plan.pdf"), ctx.local.discarded)
         assertEquals(1, ctx.opens, "a server refusal was dialled twice")
         assertTrue(ctx.local.written.isEmpty())
+        assertEquals("", ctx.job(store, "g1-1").localUri)
     }
 
     @Test

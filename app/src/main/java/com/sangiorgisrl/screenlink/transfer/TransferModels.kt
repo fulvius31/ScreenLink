@@ -66,6 +66,18 @@ interface LocalSink {
     fun open(): java.io.OutputStream
 
     /**
+     * Where the file [open] created actually lives on the device, or null when the
+     * implementation cannot say (a plain temp file, a sink that never opened).
+     *
+     * This is what makes "open the file I just copied" possible: the queue writes
+     * through SAF, so the answer is a `content://` document the user's own files app
+     * owns, and only the sink that created it knows it. It must go back to null once
+     * [discard] ran - a cancelled copy deleted the document, and a row offering to
+     * open a name that is no longer there is a crash waiting to happen.
+     */
+    fun localUri(): String? = null
+
+    /**
      * Throw away whatever [open] created.
      *
      * A cancelled or failed download leaves a truncated file behind in the folder

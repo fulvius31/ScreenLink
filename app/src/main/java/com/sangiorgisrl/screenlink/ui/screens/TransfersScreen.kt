@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.progressSemantics
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Cancel
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.DeleteSweep
@@ -59,6 +60,7 @@ import com.sangiorgisrl.screenlink.R
 import com.sangiorgisrl.screenlink.i18n.UiText
 import com.sangiorgisrl.screenlink.i18n.rememberResolved
 import com.sangiorgisrl.screenlink.i18n.resolve
+import com.sangiorgisrl.screenlink.transfer.OpenableFile
 import com.sangiorgisrl.screenlink.transfer.RemotePaths
 import com.sangiorgisrl.screenlink.transfer.TransferDirection
 import com.sangiorgisrl.screenlink.transfer.TransferFormatting
@@ -90,6 +92,8 @@ fun TransfersScreen(
     onBack: () -> Unit,
     onCancel: (String) -> Unit,
     onRetry: (String) -> Unit,
+    /** Hand the user the file a finished download row copied. */
+    onOpen: (String) -> Unit,
     onCancelAll: () -> Unit,
     onClearFinished: () -> Unit,
 ) {
@@ -199,6 +203,7 @@ fun TransfersScreen(
                             locale = locale,
                             onCancel = { onCancel(job.id) },
                             onRetry = { onRetry(job.id) },
+                            onOpen = { onOpen(job.id) },
                         )
                     }
                 }
@@ -219,6 +224,7 @@ fun TransfersScreen(
                             locale = locale,
                             onCancel = { onCancel(job.id) },
                             onRetry = { onRetry(job.id) },
+                            onOpen = { onOpen(job.id) },
                         )
                     }
                 }
@@ -308,8 +314,12 @@ private fun TransferRow(
     locale: Locale,
     onCancel: () -> Unit,
     onRetry: () -> Unit,
+    onOpen: () -> Unit,
 ) {
     val active = job.status == TransferStatus.Running || job.status == TransferStatus.Queued
+    // The same rule the view model applies before it builds the intent, asked here so
+    // the button never appears for a row with no file behind it.
+    val canOpen = OpenableFile.uriFor(job) != null
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
         modifier = Modifier.fillMaxWidth(),
@@ -361,6 +371,24 @@ private fun TransferRow(
                                 contentDescription = stringResource(R.string.files_retry_transfer),
                             )
                         }
+
+                    // A finished download is a file the user can use right now, so the
+                    // row that says "Done" also hands it over: the tick stays, because
+                    // a queue read at a glance is a column of statuses.
+                    canOpen -> Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Outlined.CheckCircle,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        FilledTonalIconButton(onClick = onOpen) {
+                            Icon(
+                                Icons.AutoMirrored.Outlined.OpenInNew,
+                                contentDescription = stringResource(R.string.files_open_file),
+                            )
+                        }
+                    }
 
                     else -> Icon(
                         imageVector = if (job.status == TransferStatus.Completed) {

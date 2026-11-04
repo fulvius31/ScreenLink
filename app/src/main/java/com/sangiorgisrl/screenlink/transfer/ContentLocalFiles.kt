@@ -95,6 +95,16 @@ class ContentLocalFiles(private val context: Context) : LocalFileGateway {
             }
 
             /**
+             * The document this sink wrote, as a `content://` URI the user's files app
+             * (and any viewer they pick) can read.
+             *
+             * Null until [open] has actually created the file, and null again after
+             * [discard] deleted it, so a row can only ever offer to open a document
+             * that exists.
+             */
+            override fun localUri(): String? = created?.toString()
+
+            /**
              * Ask the folder for a new document called [name].
              *
              * The parent has to be a **document** URI, never the tree URI the folder

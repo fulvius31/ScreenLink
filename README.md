@@ -50,7 +50,9 @@ opening the laptop every time, I fire up ScreenLink to check in on those agents 
   choose one device folder. Progress rows with bytes, live speed and time left that can be
   **cancelled** and **retried**, a **Transfers** screen with a badge, copies that keep running
   when you navigate away, and **nothing is ever overwritten** (a taken name becomes
-  `name (1)`, and a cancelled copy leaves no half-written file on either side).
+  `name (1)`, and a cancelled copy leaves no half-written file on either side). A copy that
+  **landed on the phone** can be **opened from its row** - straight into whatever app the
+  phone has for that file type, so the file is usable without going to look for it.
 - **SSH keys** - import ed25519/RSA/EC private keys (PEM, passphrase-aware) for password-less
   login, **or generate an Ed25519 pair on the phone** and copy its public line into
   `~/.ssh/authorized_keys`. Either way the private half is encrypted at rest with the Android

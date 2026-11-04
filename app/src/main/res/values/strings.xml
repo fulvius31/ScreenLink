@@ -327,6 +327,10 @@
     <string name="transfers_empty_body">Files you share into ScreenLink, or pick on the Files screen, appear here while they copy. Copies keep running if you close this screen.</string>
     <string name="files_cancel_transfer">Cancel transfer</string>
     <string name="files_retry_transfer">Try this transfer again</string>
+    <!-- On the row of a copy that finished: the file is on the phone, and this asks
+         the phone's own apps to show it. -->
+    <string name="files_open_file">Open the copied file</string>
+    <string name="files_error_no_app_for_file">No app on this phone can open %1$s</string>
     <string name="files_status_queued">Waiting</string>
     <string name="files_status_completed">Done</string>
     <string name="files_status_failed">Failed</string>

@@ -55,6 +55,17 @@ class TransferStore(
          */
         val desiredName: String,
         val remotePath: String,
+        /**
+         * The device document this row involves, as a `content://` URI ("" until there
+         * is one).
+         *
+         * Upload: the document the app READS, handed over by the picker or the share
+         * sheet, and the reason the batch holds a read grant.
+         * Download: the document the copy WROTE, filled in the moment the copy finishes
+         * so the row can offer to open the file the user just asked for. A failed or
+         * cancelled download keeps it blank, because the queue deleted the half-written
+         * document.
+         */
         val localUri: String,
         /** Destination folder for a download (null for an upload). */
         val localDirUri: String?,
@@ -462,6 +473,14 @@ class TransferStore(
                     runCatching { sink.discard() }
                     throw e
                 }
+                // The copy is finished and the document is real: remember WHERE it is,
+                // so the queue row can hand the user the file they just copied instead
+                // of only a tick and a name. Recorded after the copy for exactly that
+                // reason - a row that failed or was cancelled never gets here, and its
+                // half-written document was deleted just above.
+                sink.localUri()?.takeIf { it.isNotBlank() }?.let { written ->
+                    patch(job.id) { it.copy(localUri = written) }
+                }
             }
         }
     }
@@ -575,10 +594,18 @@ class TransferStore(
         }
     }
 
-    /** The distinct non-blank source URIs behind [jobIds] (one entry per document). */
+    /**
+     * The distinct device documents this batch READS (one entry per document).
+     *
+     * Uploads only. A download row also carries a `localUri` - the document it wrote -
+     * but the app never held a read grant on that one: it created the file inside a
+     * folder the user granted write access to, and releasing a grant for it would be a
+     * call about a permission that was never handed out.
+     */
     private fun readGrantUris(jobIds: List<String>): List<String> =
-        jobIds.mapNotNull { id -> _jobs.value.firstOrNull { it.id == id }?.localUri }
-            .filter { it.isNotBlank() }
+        jobIds.mapNotNull { id -> _jobs.value.firstOrNull { it.id == id } }
+            .filter { it.direction == TransferDirection.Upload && it.localUri.isNotBlank() }
+            .map { it.localUri }
             .distinct()
 
     private fun patch(jobId: String, transform: (Job) -> Job) {

@@ -19,9 +19,19 @@ object SafMime {
     /** Types to try, in order, always ending in [OCTET_STREAM] and never repeating. */
     fun candidates(name: String, requested: String? = null): List<String> {
         val explicit = requested?.trim()?.takeIf { it.isNotBlank() && it != "*/*" }
-        val guess = explicit ?: KNOWN[extension(name)]
+        val guess = explicit ?: guess(name)
         return listOfNotNull(guess, OCTET_STREAM).distinct()
     }
+
+    /**
+     * The type this app would guess for a file called [name], or null when the
+     * extension is one it does not name.
+     *
+     * Also what an ACTION_VIEW intent gets: naming a type is what lets the system
+     * offer the right viewer, and an unknown extension is better left to
+     * [OCTET_STREAM] than guessed at.
+     */
+    fun guess(name: String): String? = KNOWN[extension(name)]
 
     private fun extension(name: String): String =
         name.substringAfterLast('.', "").trim().lowercase()

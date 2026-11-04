@@ -331,6 +331,8 @@
     <string name="transfers_empty_body">Los archivos que compartas a ScreenLink, o que elijas en la pantalla de archivos, aparecen aquí mientras se copian. Las copias siguen aunque cierres esta pantalla.</string>
     <string name="files_cancel_transfer">Cancelar la copia</string>
     <string name="files_retry_transfer">Reintentar esta copia</string>
+    <string name="files_open_file">Abrir el archivo copiado</string>
+    <string name="files_error_no_app_for_file">Ninguna app de este teléfono puede abrir %1$s</string>
     <string name="files_status_queued">En espera</string>
     <string name="files_status_completed">Hecha</string>
     <string name="files_status_failed">Falló</string>

@@ -368,6 +368,7 @@ private fun ScreenLinkNavHost(navController: NavHostController) {
                 onBack = { navController.popBackStack() },
                 onCancel = vm::cancel,
                 onRetry = vm::retry,
+                onOpen = vm::openCopiedFile,
                 onCancelAll = vm::cancelAll,
                 onClearFinished = vm::clearFinished,
             )

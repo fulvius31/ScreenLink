@@ -1,10 +1,15 @@
 package com.sangiorgisrl.screenlink.ui.viewmodel
 
 import android.app.Application
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import androidx.core.net.toUri
 import androidx.lifecycle.AndroidViewModel
 import com.sangiorgisrl.screenlink.R
 import com.sangiorgisrl.screenlink.ScreenLinkApp
 import com.sangiorgisrl.screenlink.i18n.UiText
+import com.sangiorgisrl.screenlink.i18n.uiArg
+import com.sangiorgisrl.screenlink.transfer.OpenableFile
 import com.sangiorgisrl.screenlink.transfer.TransferStatus
 import com.sangiorgisrl.screenlink.transfer.TransferStore
 import kotlinx.coroutines.channels.Channel
@@ -20,7 +25,8 @@ import kotlinx.coroutines.flow.StateFlow
  */
 class TransfersViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val transfers = (application as ScreenLinkApp).transfers
+    private val app = application as ScreenLinkApp
+    private val transfers = app.transfers
 
     /**
      * Every queued / running / finished copy, straight from the app-scoped queue.
@@ -68,6 +74,43 @@ class TransfersViewModel(application: Application) : AndroidViewModel(applicatio
         val group = transfers.retry(jobId)
         if (group == null) {
             _messages.trySend(UiText.Resource(R.string.err_transfer_not_found))
+        }
+    }
+
+    /**
+     * Open a file the queue just copied onto the device, with whatever app the user
+     * has for it.
+     *
+     * A copy the user cannot open is half a copy: they asked for the file, the row
+     * says "Done", and the route to it is currently a folder they have to go and find
+     * in another app. So the finished row asks for the file directly.
+     *
+     * [OpenableFile.uriFor] answers "is there a file behind this row at all?" - the
+     * screen only draws the button when it does, and the question is asked again here
+     * because the row can have been cleared between the tap and this call.
+     *
+     * Two details of the Intent are not optional. The document belongs to the picked
+     * folder's provider, not to this app, so the intent carries a transient read
+     * grant: without it the viewer is refused the file it was just handed. And this is
+     * an Application context with no Activity in hand, so the task flag is required.
+     *
+     * A phone with no app for that type is a normal outcome, not a crash: the row says
+     * so in words the user can act on.
+     */
+    fun openCopiedFile(jobId: String) {
+        val job = transfers.jobs.value.firstOrNull { it.id == jobId } ?: return
+        val uri = OpenableFile.uriFor(job) ?: return
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri.toUri(), OpenableFile.mimeType(job.fileName))
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        try {
+            app.startActivity(intent)
+        } catch (_: ActivityNotFoundException) {
+            _messages.trySend(
+                UiText.Resource(R.string.files_error_no_app_for_file, uiArg(job.fileName)),
+            )
         }
     }
 
