@@ -29,7 +29,7 @@ import java.util.Locale
 object AppLocale {
 
     /** Language codes the app has translations for, in picker order. */
-    val SUPPORTED: List<String> = listOf("en", "es")
+    val SUPPORTED: List<String> = listOf("en", "es", "it")
 
     private const val PREFS = "app_locale"
     private const val KEY_TAG = "tag"

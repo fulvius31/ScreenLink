@@ -58,9 +58,9 @@ opening the laptop every time, I fire up ScreenLink to check in on those agents 
   `~/.ssh/authorized_keys`. Either way the private half is encrypted at rest with the Android
   Keystore, and a generated one is never written to a file: the app never copies the private
   half anywhere, and the only copy button in the key form copies the public line.
-- **Tablet, landscape, Spanish** - every screen adapts with the Material 3 window-size classes,
+- **Tablet, landscape, three languages** - every screen adapts with the Material 3 window-size classes,
   the keyboard switches to a compact one-pad layout on a landscape phone, and the whole UI ships
-  in **English and Spanish** (in-app picker, plus the per-app system setting on Android 13+).
+  in **English, Spanish and Italian** (in-app picker, plus the per-app system setting on Android 13+).
 
 ## Screenshots
 

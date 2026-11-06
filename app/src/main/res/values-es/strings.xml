@@ -25,6 +25,7 @@
     <string name="language_system">Predeterminado del sistema</string>
     <string name="language_english">English</string>
     <string name="language_spanish">Español</string>
+    <string name="language_italian">Italiano</string>
     <string name="language_switch_title">¿Cambiar el idioma?</string>
     <!-- Android 13 reinicia la aplicación cuando cambia su idioma, y con ello se
          cae el servicio en primer plano y las sesiones SSH activas. -->

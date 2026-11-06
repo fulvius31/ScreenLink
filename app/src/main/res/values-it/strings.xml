@@ -1,0 +1,584 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Italiano (it). Tenuto nome per nome in sincronia con values/strings.xml;
+     il test di parità fallisce se un nome esiste solo da una parte. Il registro
+     è il "tu", quello abituale dell'interfaccia Android in italiano. -->
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <string name="app_name">ScreenLink</string>
+
+    <!-- ================= azioni comuni ================= -->
+    <string name="action_back">Indietro</string>
+    <string name="action_cancel">Annulla</string>
+    <string name="action_delete">Elimina</string>
+    <string name="action_edit">Modifica</string>
+    <!-- "Annulla" è già il pulsante Annulla: qui serve la parola del ripristino. -->
+    <string name="action_undo">Ripristina</string>
+    <string name="action_retry">Riprova</string>
+    <string name="action_refresh">Aggiorna</string>
+    <string name="action_more_actions">Altre azioni</string>
+    <!-- L'azione del messaggio «N file in coda»: le righe di avanzamento non sono
+         più in fondo alla schermata File, quindi il messaggio che fa scattare il
+         «dove sono finiti i miei file?» deve portare con sé la porta per raggiungerli. -->
+    <string name="action_view">Mostra</string>
+
+    <!-- ================= selettore di lingua =================
+         I nomi delle lingue sono mostrati nella lingua stessa in ogni locale, così
+         ognuno trova sempre quella che sa leggere. -->
+    <string name="language_menu">Lingua</string>
+    <string name="language_system">Predefinita del sistema</string>
+    <string name="language_english">English</string>
+    <string name="language_spanish">Español</string>
+    <string name="language_italian">Italiano</string>
+    <string name="language_switch_title">Cambiare lingua?</string>
+    <!-- Android 13 riavvia l'app quando ne cambia la lingua, e con essa cade il
+         servizio in primo piano con le sessioni SSH attive. Va detto prima. -->
+    <plurals name="language_switch_body">
+        <item quantity="one">%1$d sessione del terminale è attiva. Android riavvia l\'app quando cambia lingua, quindi quella sessione verrà disconnessa. GNU Screen continua a funzionare sul server, quindi potrai ricollegarti appena l\'app sarà di nuovo aperta.</item>
+        <item quantity="many">%1$d sessioni del terminale sono attive. Android riavvia l\'app quando cambia lingua, quindi verranno disconnesse. GNU Screen continua a funzionare sul server, quindi potrai ricollegarti appena l\'app sarà di nuovo aperta.</item>
+        <item quantity="other">%1$d sessioni del terminale sono attive. Android riavvia l\'app quando cambia lingua, quindi verranno disconnesse. GNU Screen continua a funzionare sul server, quindi potrai ricollegarti appena l\'app sarà di nuovo aperta.</item>
+    </plurals>
+    <string name="language_switch_confirm">Cambia</string>
+
+    <!-- ================= home ================= -->
+    <string name="home_title">Connessioni</string>
+    <string name="home_tagline">Sessioni GNU Screen, via SSH</string>
+    <plurals name="home_saved_count">
+        <item quantity="one">%1$d salvata · tocca per connettere</item>
+        <item quantity="many">%1$d salvate · tocca per connettere</item>
+        <item quantity="other">%1$d salvate · tocca per connettere</item>
+    </plurals>
+    <string name="home_manage_keys">Gestisci le chiavi SSH</string>
+    <string name="home_open_terminal">Apri il terminale</string>
+    <plurals name="home_running_sessions">
+        <item quantity="one">%1$d sessione in esecuzione · tocca per rientrare</item>
+        <item quantity="many">%1$d sessioni in esecuzione · tocca per rientrare</item>
+        <item quantity="other">%1$d sessioni in esecuzione · tocca per rientrare</item>
+    </plurals>
+    <!-- Stessa idea della card delle sessioni vive: una copia continua a lavorare
+         anche quando la schermata File non c'è più, quindi Home deve dirlo e offrire
+         la strada per tornarci. -->
+    <string name="home_open_transfers">Copie di file</string>
+    <plurals name="home_running_transfers">
+        <item quantity="one">%1$d file ancora in copia · tocca per vedere</item>
+        <item quantity="many">%1$d file ancora in copia · tocca per vedere</item>
+        <item quantity="other">%1$d file ancora in copia · tocca per vedere</item>
+    </plurals>
+    <!-- Non si muove più nulla, ma una copia è fallita: la card deve restare,
+         altrimenti l'utente crede che l'intero gruppo sia arrivato. -->
+    <plurals name="home_failed_transfers">
+        <item quantity="one">%1$d copia non è terminata · tocca per vedere</item>
+        <item quantity="many">%1$d copie non sono terminate · tocca per vedere</item>
+        <item quantity="other">%1$d copie non sono terminate · tocca per vedere</item>
+    </plurals>
+    <string name="home_recent_sessions">Sessioni recenti</string>
+    <string name="home_mode_screen">GNU Screen</string>
+    <string name="home_mode_shell">Shell SSH</string>
+    <string name="home_remove_from_recents">Togli dalle recenti</string>
+    <string name="home_search_hint">Cerca per nome, host o utente</string>
+    <string name="home_search">Cerca</string>
+    <string name="home_screen_label">screen · %1$s</string>
+    <string name="home_user_at_host">%1$s@%2$s</string>
+    <string name="home_empty_no_matches">Nessun risultato</string>
+    <string name="home_empty_no_connections">Nessuna connessione salvata</string>
+    <string name="home_empty_other_term">Prova con un altro termine di ricerca</string>
+    <string name="home_empty_add_server">Aggiungi un server e collegati alle sue sessioni GNU Screen in pochi tocchi.</string>
+    <string name="home_add_connection">Aggiungi connessione</string>
+    <string name="home_deleted_snackbar">\"%1$s\" eliminata</string>
+
+    <!-- ================= riepilogo della connessione ================= -->
+    <string name="overview_connection">Connessione</string>
+    <string name="overview_edit_connection">Modifica connessione</string>
+    <string name="overview_connecting">Connessione a %1$s…</string>
+    <string name="overview_connecting_unknown">Connessione al server…</string>
+    <string name="overview_could_not_connect">Impossibile connettersi</string>
+    <string name="overview_open_named">Apri \"%1$s\"</string>
+    <string name="overview_open_default_help">Collega o crea la sessione screen predefinita</string>
+    <string name="overview_open">Apri</string>
+    <string name="overview_screen_missing">GNU Screen non è installato</string>
+    <string name="overview_screen_missing_help">"Installalo sul server con:  sudo apt install screen  (oppure dnf install screen)."</string>
+    <string name="overview_sessions_title">Sessioni screen (%1$d)</string>
+    <string name="overview_new_session_name">Nome della nuova sessione</string>
+    <string name="overview_create">Crea</string>
+    <string name="overview_no_sessions">Nessuna sessione screen in esecuzione</string>
+    <string name="overview_no_sessions_help">Creane una qui sopra, poi collegati.</string>
+    <string name="overview_plain_shell">Apri una shell SSH semplice</string>
+    <string name="overview_delete_session_title">Eliminare la sessione screen?</string>
+    <string name="overview_delete_session_body">La sessione \"%1$s\" (%2$s) verrà terminata sul server. L\'operazione non può essere annullata.</string>
+    <string name="overview_ssh_port">SSH · porta %1$d</string>
+    <string name="overview_socket">socket %1$s</string>
+    <string name="overview_detach">Stacca</string>
+    <string name="overview_attach">Collega</string>
+    <string name="state_attached">Collegata</string>
+    <string name="state_detached">Staccata</string>
+
+    <!-- ================= modulo della connessione ================= -->
+    <string name="form_edit_title">Modifica connessione</string>
+    <string name="form_new_title">Nuova connessione</string>
+    <string name="form_delete_connection">Elimina connessione</string>
+    <string name="form_section_server">Server</string>
+    <string name="form_field_name">Nome della connessione</string>
+    <string name="form_field_username">Nome utente</string>
+    <string name="form_field_host">Host / IP / dominio</string>
+    <string name="form_field_port">Porta</string>
+    <string name="form_field_password">Password</string>
+    <string name="form_toggle_password">Mostra o nascondi la password</string>
+    <string name="form_password_keep">Lascia vuoto per tenere la password salvata.</string>
+    <string name="form_password_remove">Rimuovi la password salvata</string>
+    <string name="form_password_cleared">La password salvata verrà rimossa quando salvi.</string>
+    <string name="form_section_screen">GNU Screen</string>
+    <string name="form_field_screen_session">Sessione screen predefinita (facoltativa)</string>
+    <string name="form_screen_session_help">Viene ricollegata ogni volta che apri questa connessione.</string>
+    <string name="form_section_keys">Chiavi SSH</string>
+    <string name="form_keys_empty">Ancora nessuna chiave salvata. Aggiungine una dalla schermata Home (🔑 Chiavi SSH), poi usala qui per accedere senza password.</string>
+    <string name="form_keys_help">Usa una o più chiavi. Se è impostata una password, viene usata come ripiego; lasciala vuota per usare solo le chiavi.</string>
+    <string name="form_save_changes">Salva le modifiche</string>
+    <string name="form_delete_confirm_title">Eliminare questa connessione?</string>
+    <string name="form_delete_confirm_body">\"%1$s\" e le sue credenziali salvate vengono rimosse. Le schede del terminale già aperte continuano a funzionare.</string>
+
+    <!-- ================= elenco delle chiavi SSH ================= -->
+    <string name="keys_title">Chiavi SSH</string>
+    <string name="keys_add">Aggiungi chiave</string>
+    <string name="keys_empty_title">Ancora nessuna chiave SSH</string>
+    <string name="keys_empty_body">Aggiungi una chiave privata SSH (PEM), o generane una nuova qui, e usala in una connessione per accedere senza password.</string>
+    <string name="keys_protected">protetta con una frase di passo</string>
+    <string name="keys_delete_key">Elimina chiave</string>
+    <string name="keys_delete_title">Eliminare la chiave SSH?</string>
+    <string name="keys_delete_body">La chiave \"%1$s\" verrà rimossa da questo dispositivo e scollegata da qualsiasi connessione che la usa. L\'operazione non può essere annullata.</string>
+    <string name="algo_openssh">Chiave OpenSSH</string>
+    <string name="algo_ec">Chiave EC</string>
+    <string name="algo_dsa">Chiave DSA</string>
+    <string name="algo_rsa">Chiave RSA</string>
+    <string name="algo_pkcs8">Chiave PKCS#8</string>
+    <string name="algo_unknown">Chiave SSH</string>
+
+    <!-- ================= modulo della chiave ================= -->
+    <string name="keyform_title">Aggiungi una chiave SSH</string>
+    <string name="keyform_field_name">Nome della chiave</string>
+    <string name="keyform_field_private">Chiave privata (PEM)</string>
+    <string name="keyform_private_help">"Incolla la chiave per intero, ad es. ----BEGIN OPENSSH PRIVATE KEY---- … "</string>
+    <string name="keyform_field_passphrase">Frase di passo della chiave (facoltativa)</string>
+    <string name="keyform_toggle_passphrase">Mostra o nascondi la frase di passo</string>
+    <string name="keyform_field_public">Chiave pubblica (.pub, facoltativa)</string>
+    <string name="keyform_public_help">Salvata solo per aiutarti a riconoscere la chiave; non serve per l\'autenticazione.</string>
+    <string name="keyform_save">Salva la chiave</string>
+    <!-- Generare una coppia sul telefono è come chi non ha una chiave a portata di mano
+         ottiene l'accesso senza password: non va copiato nulla da un portatile, e la metà
+         privata non lascia mai il dispositivo (è archiviata cifrata con il Keystore, esattamente
+         come una chiave importata). Il PEM generato non porta una frase di passo propria per
+         scelta: la protezione che vale davvero per ciò che è archiviato qui è il Keystore, e un
+         secondo segreto sarebbe solo un'altra cosa da dimenticare; JSch non riesce nemmeno a
+         distinguere una frase sbagliata al momento dell'importazione. Così il testo dice in
+         chiaro quale metà va dove: la riga pubblica è l'unica che l'app copia fuori, ed è la
+         riga che vale la pena incollare in ~/.ssh/authorized_keys. -->
+    <string name="keyform_generate">Genera una coppia di chiavi Ed25519</string>
+    <string name="keyform_generate_help">Crea una nuova coppia di chiavi su questo dispositivo. Non viene inviato nulla da nessuna parte: la metà privata resta qui, cifrata con il Keystore Android.</string>
+    <string name="keyform_overwrite_title">Sostituire la chiave incollata?</string>
+    <string name="keyform_overwrite_body">Generare una nuova coppia sovrascrive i campi della chiave privata e della chiave pubblica. Una chiave che hai incollato qui non è recuperabile da questa schermata.</string>
+    <string name="keyform_public_title">Aggiungi questa chiave pubblica sul server</string>
+    <string name="keyform_public_body">Aggiungila a ~/.ssh/authorized_keys per l\'utente con cui ti connetti. L\'app non invia mai la metà privata da nessuna parte: resta su questo dispositivo, cifrata.</string>
+    <string name="keyform_copy_public">Copia la chiave pubblica</string>
+    <string name="keyform_copied">Chiave pubblica copiata negli appunti</string>
+
+    <!-- ================= validazione + errori SSH ================= -->
+    <string name="err_connection_name">Dai un nome a questa connessione</string>
+    <string name="err_username">Inserisci il nome utente SSH</string>
+    <string name="err_host">Inserisci l\'host o l\'indirizzo IP</string>
+    <string name="err_port">Inserisci una porta valida (1–65535)</string>
+    <string name="err_key_name">Dai un nome a questa chiave</string>
+    <!-- I tre puntini stanno per il tipo di chiave in un'intestazione PEM reale, quindi i
+         "..." letterali sono voluti e non devono diventare un'ellissi. -->
+    <string name="err_key_pem" tools:ignore="TypographyEllipsis">Incolla una chiave privata PEM (-----BEGIN ... PRIVATE KEY-----)</string>
+    <string name="err_key_encrypted">Questa chiave privata è cifrata: inserisci la sua frase di passo</string>
+    <string name="err_key_passphrase">Frase di passo errata per questa chiave privata</string>
+    <string name="err_key_invalid">Chiave privata non valida: %1$s</string>
+    <string name="err_key_read">Impossibile leggere la chiave: %1$s</string>
+    <string name="err_key_generate">Impossibile generare una chiave: %1$s</string>
+    <string name="err_host_not_found">Host non trovato (%1$s)</string>
+    <string name="err_host_not_found_plain">Host non trovato</string>
+    <string name="err_timeout">Connessione scaduta</string>
+    <string name="err_auth_failed">Autenticazione fallita — controlla il nome utente e la password</string>
+    <string name="err_refused">Connessione rifiutata</string>
+    <string name="err_server_closed">Errore SSH: il server ha chiuso la connessione</string>
+    <string name="err_connection_dropped">La connessione con il server è caduta — controlla la rete e riprova</string>
+    <string name="err_hostkey_changed">La chiave dell\'host è cambiata da quando questa connessione è stata salvata: possibile attacco man-in-the-middle.\nTorna indietro e verifica l\'impronta del server.</string>
+
+    <!-- conferma della chiave dell'host al primo contatto (trust-on-first-use, chiesta
+         PRIMA che venga inviata una credenziale, quindi sta accanto alle altre frasi
+         sulla chiave dell'host) -->
+    <string name="hostkey_first_contact_title">Prima connessione a %1$s</string>
+    <string name="hostkey_first_contact_body">Questa app non ha mai visto %1$s, quindi nulla su questo dispositivo può dirti se è davvero la macchina a cui vuoi arrivare.\n\nL\'impronta della chiave dell\'host del server è:\n%2$s\n\nConfronta questo valore con il server stesso — le sue chiavi dell\'host sono in /etc/ssh — prima di fidarti. Finché non rispondi, non viene inviata nessuna password e nessuna chiave privata.</string>
+    <string name="hostkey_first_contact_connect">Accetta questa chiave e connettiti</string>
+    <string name="hostkey_first_contact_cancel">Annulla</string>
+    <string name="err_hostkey_not_confirmed">Interrotto: la chiave dell\'host del server non è stata confermata, quindi non è stata inviata nessuna password né chiave</string>
+    <string name="err_ssh_failed">Connessione SSH fallita</string>
+    <string name="err_unexpected">Errore imprevisto</string>
+    <string name="err_connection_missing">Connessione non trovata o eliminata.</string>
+    <string name="session_closed">Connessione chiusa</string>
+
+    <!-- ================= messaggi del riepilogo ================= -->
+    <string name="snack_create_failed">Creazione fallita: %1$s</string>
+    <string name="snack_created">Creata la sessione screen \"%1$s\"</string>
+    <string name="snack_delete_failed">Eliminazione fallita: %1$s</string>
+    <string name="snack_deleted">Eliminata la sessione %1$s</string>
+    <string name="snack_detach_failed">Distacco fallito: %1$s</string>
+    <string name="snack_detached">Staccata %1$s</string>
+
+    <!-- ================= trasferimento file (copie scp-style sulla stessa sessione SSH) =================
+         La coda conta cose che l'utente non può prevedere, quindi ogni messaggio con un
+         numero è un plurale e non un "file(s)" costruito a mano. -->
+    <string name="files_title">File</string>
+    <string name="overview_files">Copia i file</string>
+    <string name="files_mode_send">Invia al server</string>
+    <string name="files_mode_receive">Copia sul dispositivo</string>
+    <string name="files_connection">Connessione</string>
+    <string name="files_no_connections_title">Nessuna connessione salvata</string>
+    <string name="files_no_connections_body">Salva prima un server nella schermata Home, poi torna qui per copiare file da e verso di esso.</string>
+    <string name="files_no_connections_action">Aggiungi connessione</string>
+    <string name="files_shared_from_share">Condiviso con ScreenLink</string>
+    <plurals name="files_shared_pending">
+        <item quantity="one">Preparazione di %1$d file condiviso…</item>
+        <item quantity="many">Preparazione di %1$d file condivisi…</item>
+        <item quantity="other">Preparazione di %1$d file condivisi…</item>
+    </plurals>
+    <plurals name="files_shared_ready">
+        <item quantity="one">%1$d file pronto per l\'invio</item>
+        <item quantity="many">%1$d file pronti per l\'invio</item>
+        <item quantity="other">%1$d file pronti per l\'invio</item>
+    </plurals>
+    <string name="files_files_to_send">File da inviare</string>
+    <string name="files_no_files_yet">Nessun file selezionato</string>
+    <string name="files_add_files">Aggiungi file</string>
+    <string name="files_remove_file">Rimuovi %1$s dall\'elenco</string>
+    <plurals name="files_files_selected">
+        <item quantity="one">%1$d file selezionato</item>
+        <item quantity="many">%1$d file selezionati</item>
+        <item quantity="other">%1$d file selezionati</item>
+    </plurals>
+    <string name="files_remote_folder">Cartella remota</string>
+    <string name="files_remote_folder_help">Tocca una cartella per aprirla, poi invia i file al suo interno. Un nome già esistente non viene mai sovrascritto: diventa \"nome (1)\".</string>
+    <!-- L'azione ora è un pulsante mobile: non viene mai spenta in grigio dal silenzio,
+         quindi l'etichetta dice il numero e un messaggio spiega cosa manca ancora.
+         "in questa cartella" è omesso: la cartella è scritta subito sopra. -->
+    <string name="files_fab_send">Invia i file</string>
+    <string name="files_fab_copy">Copia sul dispositivo</string>
+    <plurals name="files_fab_send_n">
+        <item quantity="one">Invia %1$d file</item>
+        <item quantity="many">Invia %1$d file</item>
+        <item quantity="other">Invia %1$d file</item>
+    </plurals>
+    <plurals name="files_fab_copy_n">
+        <item quantity="one">Copia %1$d file</item>
+        <item quantity="many">Copia %1$d file</item>
+        <item quantity="other">Copia %1$d file</item>
+    </plurals>
+    <!-- Un tocco sul pulsante mobile che non può ancora copiare nulla deve dire cosa
+         manca; un pulsante che sembra morto è quello che l'utente tocca due volte. -->
+    <string name="files_snack_no_files">Aggiungi prima i file che vuoi inviare</string>
+    <string name="files_snack_no_selection">Seleziona prima i file che vuoi copiare</string>
+    <string name="files_new_folder">Nuova cartella</string>
+    <string name="files_new_folder_title">Crea una cartella in %1$s</string>
+    <string name="files_new_folder_hint">Nome della cartella</string>
+    <string name="files_new_folder_action">Crea</string>
+    <string name="files_folder_created">Cartella \"%1$s\" creata</string>
+    <string name="files_folder_create_failed">Impossibile creare la cartella: %1$s</string>
+    <string name="files_folder_name_invalid">Usa un nome di cartella senza \"/\"</string>
+    <string name="files_device_folder">Cartella del dispositivo</string>
+    <string name="files_choose_folder">Scegli la cartella</string>
+    <string name="files_device_folder_help">I file copiati arrivano qui. L\'app può raggiungere solo la cartella che scegli tu.</string>
+    <string name="files_no_device_folder">Nessuna cartella scelta</string>
+    <!-- Una cartella È stata scelta, il provider non ha solo voluto dire come si chiama:
+         mai affermare che l'utente non ne ha scelta una. -->
+    <string name="files_device_folder_unnamed">Cartella selezionata</string>
+    <string name="files_tap_to_select">Tocca i file per selezionarli.</string>
+    <string name="files_empty_dir">Questa cartella è vuota</string>
+    <!-- Una cartella reale su un server contiene centinaia di voci, quindi l'elenco ha
+         una casella di ricerca che resta a schermo mentre le righe scorrono sotto. -->
+    <string name="files_search_hint">Cerca in questa cartella</string>
+    <string name="files_search_clear">Cancella la ricerca</string>
+    <string name="files_search_reset">Cancella la ricerca</string>
+    <string name="files_search_matches">Mostra %1$d di %2$d</string>
+    <string name="files_search_no_matches">Niente in questa cartella corrisponde a \"%1$s\"</string>
+    <string name="files_browse_idle">Scegli una connessione per sfogliarne le cartelle</string>
+    <string name="files_connecting">Apertura della cartella…</string>
+    <string name="files_browse_up">Vai alla cartella superiore</string>
+    <string name="files_browser_error">Impossibile aprire la cartella</string>
+    <string name="files_transfers">Copie</string>
+    <!-- La porta nella barra superiore verso la schermata della coda. Il numero è un
+         contrassegno accanto al pulsante, quindi questa frase deve solo dire COSA apre. -->
+    <string name="files_open_transfers">Mostra le copie</string>
+    <!-- La stessa porta letta ad alta voce. Un contrassegno è disegnato come un numero
+         secco, quindi TalkBack annunciarebbe "Mostra le copie, 3" (e "99 e più" sopra il
+         limite) senza mai dire cosa quel numero conta: il numero e il suo significato
+         finiscono quindi nell'etichetta dell'icona stessa. -->
+    <string name="files_open_transfers_desc">Mostra le copie: %1$s</string>
+    <plurals name="files_badge_active">
+        <item quantity="one">%1$d copia in corso</item>
+        <item quantity="many">%1$d copie in corso</item>
+        <item quantity="other">%1$d copie in corso</item>
+    </plurals>
+    <plurals name="files_badge_failed">
+        <item quantity="one">%1$d copia fallita</item>
+        <item quantity="many">%1$d copie fallite</item>
+        <item quantity="other">%1$d copie fallite</item>
+    </plurals>
+    <string name="files_transfers_running_hint">Le copie continuano anche se lasci questa schermata.</string>
+    <string name="files_clear_finished">Rimuovi le terminate</string>
+    <!-- Le due fasce della schermata della coda. Le righe sono riordinate (prima ciò che
+         si sta copiando, poi le righe terminate dalla più recente), quindi l'intestazione
+         deve dire a quale fascia appartiene una riga e non limitarsi a "Copie". -->
+    <plurals name="transfers_section_active">
+        <item quantity="one">%1$d ancora in copia</item>
+        <item quantity="many">%1$d ancora in copia</item>
+        <item quantity="other">%1$d ancora in copia</item>
+    </plurals>
+    <plurals name="transfers_section_finished">
+        <item quantity="one">%1$d terminata</item>
+        <item quantity="many">%1$d terminate</item>
+        <item quantity="other">%1$d terminate</item>
+    </plurals>
+    <!-- La riga aggiornata sotto il titolo: "3 ancora in copia · 2 terminate". -->
+    <plurals name="transfers_count_active">
+        <item quantity="one">%1$d in corso</item>
+        <item quantity="many">%1$d in corso</item>
+        <item quantity="other">%1$d in corso</item>
+    </plurals>
+    <plurals name="transfers_count_finished">
+        <item quantity="one">%1$d terminata</item>
+        <item quantity="many">%1$d terminate</item>
+        <item quantity="other">%1$d terminate</item>
+    </plurals>
+    <string name="transfers_empty_title">Ancora nessuna copia</string>
+    <string name="transfers_empty_body">I file che condividi con ScreenLink, o che scegli nella schermata File, compaiono qui mentre si copiano. Le copie continuano anche se chiudi questa schermata.</string>
+    <string name="files_cancel_transfer">Annulla la copia</string>
+    <string name="files_retry_transfer">Riprova questa copia</string>
+    <!-- Sulla riga di una copia terminata: il file è sul telefono, e questo chiede agli
+         app stesse del telefono di mostrarlo. -->
+    <string name="files_open_file">Apri il file copiato</string>
+    <string name="files_error_no_app_for_file">Nessuna app su questo telefono può aprire %1$s</string>
+    <string name="files_status_queued">In attesa</string>
+    <string name="files_status_completed">Fatta</string>
+    <string name="files_status_failed">Fallita</string>
+    <string name="files_status_cancelled">Annullata</string>
+    <!-- Al posto della riga della velocità mentre una copia che ha perso la connessione
+         viene riavviata su una nuova: la barra è tornata a zero e l'utente merita di sapere
+         perché, non che la coda ha perso lavoro. -->
+    <string name="files_status_reconnecting">Riconnessione al server…</string>
+    <string name="files_progress_sizes">%1$s di %2$s</string>
+    <string name="files_progress_size_only">%1$s copiati</string>
+    <string name="files_progress_time_left">%1$s rimanenti</string>
+    <string name="files_progress_eta_unknown">calcolo in corso…</string>
+    <plurals name="files_snack_upload_queued">
+        <item quantity="one">%1$d file in coda per l\'invio</item>
+        <item quantity="many">%1$d file in coda per l\'invio</item>
+        <item quantity="other">%1$d file in coda per l\'invio</item>
+    </plurals>
+    <plurals name="files_snack_download_queued">
+        <item quantity="one">%1$d file in coda per la copia qui</item>
+        <item quantity="many">%1$d file in coda per la copia qui</item>
+        <item quantity="other">%1$d file in coda per la copia qui</item>
+    </plurals>
+    <string name="files_snack_no_connection">Scegli prima una connessione</string>
+    <string name="files_snack_no_folder">Scegli prima una cartella del dispositivo</string>
+    <!-- Il pulsante di invio è abilitato dall'elenco dei file, quindi la cartella può
+         ancora mancare quando viene premuto (sfogliatura in corso, o fallita). -->
+    <string name="files_snack_no_remote_folder">Apri prima la cartella remota in cui inviare</string>
+    <string name="files_transfer_cancelled">Copia annullata</string>
+    <!-- Un tocco solo per un gruppo andato storto: annullare dieci righe una per una non
+         è una cosa ragionevole da chiedere a un utente. -->
+    <string name="files_transfers_cancel_all">Ferma tutto</string>
+    <string name="files_transfers_cancelled_all">Tutte le copie fermate</string>
+    <!-- Una condivisione che non portava un file leggibile (una cartella, un text/plain
+         nudo che non è un file) deve dirlo invece di aprire in silenzio un elenco vuoto. -->
+    <string name="files_share_unsupported">Quella condivisione non includeva un file che ScreenLink può copiare</string>
+    <plurals name="files_share_partial">
+        <item quantity="one">%1$d file condiviso non è stato leggibile</item>
+        <item quantity="many">%1$d file condivisi non sono stati leggibili</item>
+        <item quantity="other">%1$d file condivisi non sono stati leggibili</item>
+    </plurals>
+
+    <!-- ================= errori di trasferimento ================= -->
+    <string name="err_transfer_permission">Nessun permesso per scrivere lì — controlla i permessi della cartella sul server</string>
+    <string name="err_transfer_not_found">Il file o la cartella non esiste più</string>
+    <string name="err_transfer_connection_lost">La connessione è caduta durante la copia</string>
+    <string name="err_transfer_unsupported">Il server non supporta questa operazione</string>
+    <string name="err_transfer_sftp_unavailable">Questo server non offre SFTP, quindi i file non possono essere copiati</string>
+    <string name="err_transfer_cancelled">Copia annullata</string>
+    <!-- La cartella del dispositivo contiene già quel nome: la coda lo ha rinominato, quindi
+         questo scatta solo quando il provider di archiviazione risponde con un file esistente. -->
+    <string name="err_transfer_exists">Un file chiamato \"%1$s\" è già nella cartella scelta</string>
+    <string name="err_folder_not_writable">Impossibile scrivere \"%1$s\" nella cartella scelta — scegli di nuovo la cartella, o una cartella che consenta la scrittura</string>
+    <!-- Il selettore ha consegnato un permesso che vive quanto il processo: la copia parte
+         normalmente e si rompe solo dopo un riavvio, quindi l'utente va avvisato ADESSO invece
+         di scoprirlo dopo. -->
+    <string name="files_error_grant_not_persisted">Il sistema non ha voluto mantenere il permesso per ciò che è stato scelto: la copia funziona adesso ma potrebbe fallire dopo un riavvio</string>
+    <!-- Il server ha detto "no" senza spiegare perché (disco pieno, quota, percorso errato):
+         le sue parole restano il dettaglio invece di essere mostrate da sole. -->
+    <string name="err_transfer_failed">La copia è fallita: %1$s</string>
+    <!-- Aprire una cartella non è una copia, e serve solo a LEGGERE: lo stesso codice SFTP
+         va formulato in modo diverso, altrimenti l'utente va a sistemare permessi che non
+         gli servivano. -->
+    <string name="err_browse_permission">Nessun permesso per aprire quella cartella — controllane i permessi sul server</string>
+    <string name="err_browse_connection_lost">La connessione è caduta durante l\'apertura della cartella</string>
+    <string name="err_browse_failed">La cartella non si è aperta: %1$s</string>
+
+    <!-- ================= schermata del terminale ================= -->
+    <string name="terminal_title">Terminale</string>
+    <string name="terminal_no_sessions">nessuna sessione</string>
+    <plurals name="terminal_session_count">
+        <item quantity="one">%1$d sessione</item>
+        <item quantity="many">%1$d sessioni</item>
+        <item quantity="other">%1$d sessioni</item>
+    </plurals>
+    <string name="terminal_close">Chiudi il terminale (le sessioni continuano)</string>
+    <string name="terminal_opening">Apertura della shell SSH…</string>
+    <string name="terminal_could_not_open">Impossibile aprire il terminale</string>
+    <string name="terminal_remote_closed">Il lato remoto ha chiuso la connessione.</string>
+    <string name="terminal_back_to_sessions">Torna alle sessioni</string>
+    <string name="terminal_live">In diretta</string>
+    <string name="terminal_live_desc">Torna all\'output in diretta</string>
+    <string name="terminal_show_keyboard">Mostra la tastiera</string>
+    <!-- Modalità di copia di GNU Screen: lo scrollback lato server di una sessione screen. -->
+    <string name="terminal_history_off">Cronologia</string>
+    <string name="terminal_history_on">Cronologia attiva</string>
+    <string name="terminal_history_hint">Cronologia di screen · scrivere ti riporta al prompt</string>
+    <string name="terminal_add_session">Apri un\'altra sessione</string>
+    <string name="terminal_close_session">Chiudi la sessione</string>
+    <string name="tab_screen">Screen</string>
+    <string name="connection_fallback">Connessione %1$d</string>
+
+    <!-- ================= notifica del servizio in primo piano ================= -->
+    <string name="notif_channel">Terminali di ScreenLink</string>
+    <string name="notif_connecting">Connessione in corso…</string>
+    <string name="notif_tap_to_open">Tocca per aprire</string>
+    <string name="notif_disconnect">Disconnetti</string>
+    <plurals name="notif_running">
+        <item quantity="one">ScreenLink · %1$d sessione</item>
+        <item quantity="many">ScreenLink · %1$d sessioni</item>
+        <item quantity="other">ScreenLink · %1$d sessioni</item>
+    </plurals>
+    <!-- Il canale proprio della coda e la sua ricevuta: un invio lungo deve essere visibile
+         nella tendina (è ciò che mantiene viva la copia), e la tendina è anche l'unico modo
+         di fermare un gruppo quando la schermata non c'è più. -->
+    <string name="notif_transfer_channel">Copie di file di ScreenLink</string>
+    <plurals name="notif_transfer_active">
+        <item quantity="one">ScreenLink · %1$d file in copia</item>
+        <item quantity="many">ScreenLink · %1$d file in copia</item>
+        <item quantity="other">ScreenLink · %1$d file in copia</item>
+    </plurals>
+
+    <!-- ================= tastiera del terminale =================
+         Le etichette sono risorse perché un locale possa accorciarle per farle stare nei
+         pesi fissi dei tasti; il comando che ogni tasto INVIA non è mai localizzato. -->
+    <string name="key_ctrl_c">Ctrl-C (interruzione)</string>
+    <string name="key_ctrl_d">Ctrl-D (fine dell\'input)</string>
+    <string name="key_ctrl_z">Ctrl-Z (sospensione)</string>
+    <string name="key_ctrl_backslash">Ctrl-Backslash (uscita)</string>
+    <string name="key_backspace">Tasto Backspace</string>
+    <string name="key_enter">Invio</string>
+    <string name="key_letters_toggle">Mostra o nascondi i tasti delle lettere</string>
+    <string name="key_hide">Nascondi la tastiera</string>
+    <string name="key_label_shift">MAIUSC</string>
+    <string name="key_label_caps">BLOC</string>
+    <string name="key_label_home">INIZIO</string>
+    <string name="key_label_end">FINE</string>
+    <string name="key_label_pgup">PG SU</string>
+    <string name="key_label_pgdn">PG GIÙ</string>
+    <string name="key_label_up">SU</string>
+    <string name="key_label_down">GIÙ</string>
+    <string name="key_label_left">SIN</string>
+    <string name="key_label_right">DES</string>
+    <string name="key_label_detach">STACCA</string>
+    <string name="key_label_copy">COPIA</string>
+    <string name="key_label_paste">INCOLLA</string>
+    <string name="key_label_del">CANC</string>
+    <string name="key_label_enter">INVIO</string>
+    <string name="key_label_space">spazio</string>
+    <!-- Il distacco non parte mai con un tocco: prima chiede. È raggiungibile da due posti,
+         il tasto sulla tastiera interna e il pulsante di pausa su una riga di sessione nel
+         riepilogo, quindi entrambi condividono un titolo, un pulsante e una promessa: la
+         sessione SOPRAVVIVE (continua a funzionare sul server, che è tutto lo scopo di GNU
+         Screen) e si lascia andare solo una visualizzazione. "Stacca" da solo si legge come
+         "elimina", ed è per questo che il testo dice chiaro cosa sopravvive e cosa no.
+         I due corpi differiscono in cosa finisce e da dove si torna, e nessuno dei due
+         sostiene che il cambiamento riguardi solo questo telefono: misurato a schermo
+         4.09.01, `screen -X detach` lascia andare una sola visualizzazione della sessione e
+         non dice quale, quindi una sessione aperta anche su un portatile può perdere quel
+         terminale: dire "solo su questo dispositivo" sarebbe una bugia che l'utente scopre
+         perdendo lo schermo del portatile a metà di un comando. Il corpo del riepilogo nomina
+         la sessione perché più righe possono essere collegate insieme. -->
+    <string name="detach_confirm_title">Staccare questa sessione?</string>
+    <string name="detach_confirm_body_terminal">La sessione continua a funzionare sul server, quindi non si perde nulla. Questo terminale viene chiuso: ricollegati dall\'elenco delle sessioni quando vuoi.</string>
+    <string name="detach_confirm_body_overview">La sessione \"%1$s\" continua a funzionare sul server, quindi non viene eliminato nulla. Lascia andare solo il terminale che sta mostrando in questo momento, qui o su un altro dispositivo: premi play sulla sua riga per rivederla.</string>
+    <string name="detach_confirm_action">Stacca</string>
+    <!-- ================= dettatura (riconoscimento vocale) =================
+         Il tasto del microfono sulla tastiera interna più la fascia che mostra ciò che è
+         stato sentito. Ogni errore che il riconoscitore può riportare ha la sua frase,
+         perché la soluzione cambia ogni volta (parlare di nuovo, controllare la rete,
+         chiudere l'altra app, o concedere il permesso nelle Impostazioni). -->
+    <string name="key_dictate">DETTARE</string>
+    <string name="key_dictate_stop">Smetti di dettare</string>
+    <string name="dictate_starting">Preparazione del microfono…</string>
+    <string name="dictate_finishing">In attesa dell\'ultima parola…</string>
+    <string name="dictate_insert">Inserisci ciò che è stato sentito</string>
+    <string name="dictate_discard">Scarta la dettatura</string>
+    <string name="dictate_dismiss">Chiudi</string>
+    <string name="dictate_open_settings">Apri le impostazioni dell\'app</string>
+    <string name="dictate_error_unavailable">Questo dispositivo non ha un riconoscitore vocale, quindi la dettatura qui non è disponibile</string>
+    <string name="dictate_error_no_speech">Nessuna voce sentita: tocca il microfono e parla</string>
+    <string name="dictate_error_no_match">Non è stato possibile capire: riprova</string>
+    <string name="dictate_error_audio">Il microfono non funziona, o un\'altra app lo sta usando</string>
+    <string name="dictate_error_network">Il riconoscimento vocale ha bisogno di internet e non è riuscito a connettersi</string>
+    <string name="dictate_error_server">Il riconoscitore vocale ha smesso di rispondere</string>
+    <string name="dictate_error_client">La dettatura non ha potuto avviarsi su questo dispositivo</string>
+    <string name="dictate_error_busy">Un\'altra app sta usando il riconoscimento vocale proprio adesso</string>
+    <string name="dictate_error_permission">La dettatura ha bisogno del microfono: consenti l\'accesso per dettare</string>
+    <string name="dictate_error_permission_settings">L\'accesso al microfono è bloccato: consentilo nelle Impostazioni</string>
+    <string name="dictate_error_language">Questo dispositivo non ha un modello vocale per la lingua dell\'app</string>
+    <string name="dictate_error_unknown">Dettatura interrotta</string>
+    <!-- Modalità avanzata: il riconoscitore GenAI di ML Kit. La fascia nomina il motore che
+         STA davvero ascoltando, perché la questione della privacy cambia tra loro, e il primo
+         tentativo su un dispositivo nuovo passa il tempo a scaricare il modello. -->
+    <string name="dictate_downloading">Download del modello vocale… %1$s finora</string>
+    <string name="dictate_listening_mode">In ascolto… · %1$s</string>
+    <string name="dictate_backend_advanced">Gemini Nano, sul dispositivo</string>
+    <string name="dictate_backend_model">modello sul dispositivo</string>
+    <string name="dictate_backend_device">riconoscitore del dispositivo</string>
+    <string name="dictate_error_no_storage">Non c\'è abbastanza spazio per il modello vocale</string>
+    <string name="dictate_error_needs_update">Il servizio del modello sul dispositivo richiede un aggiornamento di sistema</string>
+
+
+    <!-- Nomi parlati per i tasti dei simboli: un glifo nudo viene annunciato in modo
+         incoerente dai lettori di schermo, quindi ogni tasto simbolo ha una parola. -->
+    <string name="sym_exclamation">punto esclamativo</string>
+    <string name="sym_at">chiocciola</string>
+    <string name="sym_hash">cancelletto</string>
+    <string name="sym_dollar">dollaro</string>
+    <string name="sym_percent">percentuale</string>
+    <string name="sym_caret">accento circonflesso</string>
+    <string name="sym_ampersand">e commerciale</string>
+    <string name="sym_asterisk">asterisco</string>
+    <string name="sym_open_parenthesis">parentesi aperta</string>
+    <string name="sym_close_parenthesis">parentesi chiusa</string>
+    <string name="sym_minus">meno</string>
+    <string name="sym_underscore">trattino basso</string>
+    <string name="sym_equals">uguale</string>
+    <string name="sym_plus">più</string>
+    <string name="sym_open_bracket">parentesi quadra aperta</string>
+    <string name="sym_close_bracket">parentesi quadra chiusa</string>
+    <string name="sym_open_brace">parentesi graffa aperta</string>
+    <string name="sym_close_brace">parentesi graffa chiusa</string>
+    <string name="sym_semicolon">punto e virgola</string>
+    <string name="sym_colon">due punti</string>
+    <string name="sym_apostrophe">apostrofo</string>
+    <string name="sym_quote">apice</string>
+    <string name="sym_comma">virgola</string>
+    <string name="sym_less_than">minore di</string>
+    <string name="sym_period">punto</string>
+    <string name="sym_greater_than">maggiore di</string>
+    <string name="sym_slash">barra</string>
+    <string name="sym_backslash">barra inversa</string>
+    <string name="sym_pipe">barra verticale</string>
+    <string name="sym_backtick">accento grave</string>
+    <string name="sym_tilde">tilde</string>
+    <string name="sym_question">punto interrogativo</string>
+    <string name="sym_space">spazio</string>
+</resources>

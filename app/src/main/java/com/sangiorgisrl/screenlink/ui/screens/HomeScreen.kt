@@ -810,5 +810,6 @@ private fun LanguageItem(label: String, selected: Boolean, onClick: () -> Unit) 
 @StringRes
 private fun languageLabelRes(tag: String): Int = when (tag.lowercase()) {
     "es" -> R.string.language_spanish
+    "it" -> R.string.language_italian
     else -> R.string.language_english
 }

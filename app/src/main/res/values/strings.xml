@@ -23,6 +23,7 @@
     <string name="language_system">System default</string>
     <string name="language_english">English</string>
     <string name="language_spanish">Español</string>
+    <string name="language_italian">Italiano</string>
     <string name="language_switch_title">Switch language?</string>
     <!-- Android 13+ restarts the app when its language changes, which drops the
          foreground service and with it the live SSH sessions. Say so up front. -->
