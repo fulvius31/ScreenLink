@@ -19,12 +19,12 @@ android {
         applicationId = "com.sangiorgisrl.screenlink"
         minSdk = 26
         targetSdk = 35
-        // First public release, so the counter starts at 1: nothing has ever been
-        // published with a higher one, so no installed build can look "newer" than
-        // this. Bump versionCode on every release; versionName is what the v* tag
-        // has to match (release.yml checks it twice, source and built APK).
-        versionCode = 1
-        versionName = "1.0.0"
+        // The counter only ever goes up, so no installed build can look "newer" than
+        // one published after it. Bump versionCode on every release; versionName is
+        // what the v* tag has to match (release.yml checks it twice, source and built
+        // APK). v1.0.0 was the first public release, at versionCode 1.
+        versionCode = 2
+        versionName = "1.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
