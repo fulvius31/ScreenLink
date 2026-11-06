@@ -207,6 +207,15 @@ class SshKeyGeneratorTest {
         assertEquals(SshKeyGenerator.MAX_COMMENT_CHARS - 1, comment.length)
         assertTrue(comment.none { it.isSurrogate() }, "the comment holds a lone surrogate: $comment")
         assertEquals(comment, parse(key.privateKeyPem).comment, "container and .pub line must agree")
+
+        // Dropping the half pair can uncover the space in front of it, and the comment runs
+        // to the end of the authorized_keys line: a name that ends in an invisible gap is
+        // pasted, compared and edited by hand, and nothing shows the difference.
+        val spaceFirst = generated("k".repeat(70) + " \uD83D\uDE00 tail")
+        val trimmed = commentOf(spaceFirst.publicKeyOpenSsh)
+        assertEquals("k".repeat(70), trimmed, "the comment must not end in a space")
+        assertEquals(trimmed, parse(spaceFirst.privateKeyPem).comment, "container and .pub line must agree")
+        assertEquals(1, spaceFirst.publicKeyOpenSsh.lines().size)
     }
 
     @Test
@@ -217,6 +226,59 @@ class SshKeyGeneratorTest {
         assertNotEquals(first.privateKeyPem, second.privateKeyPem)
         assertNotEquals(parse(first.privateKeyPem).check1, parse(second.privateKeyPem).check1)
     }
+
+    @Test
+    fun `relabeling a generated public line moves only the label`() {
+        // Renaming the key in the form has to rename the line the user pastes on the server,
+        // or the card keeps offering a key labelled with the old name.
+        val key = generated("phone")
+        val relabeled = SshKeyGenerator.relabelComment(key.publicKeyOpenSsh, "phone by ana")
+        assertEquals("ssh-ed25519 ${blobOf(key.publicKeyOpenSsh)} phone by ana", relabeled)
+        // The blob IS the key: nothing but the trailing label may move.
+        assertEquals(blobOf(key.publicKeyOpenSsh), blobOf(relabeled))
+        assertEquals(
+            SshKeyGenerator.relabelComment(relabeled, "phone by ana"),
+            relabeled,
+            "relabeling twice must not accumulate labels",
+        )
+    }
+
+    @Test
+    fun `relabeling follows the same one-line rules as generating`() {
+        val key = generated("phone")
+        // No name left: a line with no comment, exactly as a key generated without a label.
+        val unnamed = SshKeyGenerator.relabelComment(key.publicKeyOpenSsh, "   ")
+        assertEquals(2, unnamed.split(' ').size, "a blank name must drop the comment, not leave a gap: $unnamed")
+        // A name with separators in it still cannot split the authorized_keys entry.
+        val relabeled = SshKeyGenerator.relabelComment(key.publicKeyOpenSsh, "work\nserver\u2028desk")
+        assertEquals(1, relabeled.lines().size)
+        assertEquals("work server desk", commentOf(relabeled))
+        assertEquals(blobOf(key.publicKeyOpenSsh), blobOf(relabeled))
+    }
+
+    @Test
+    fun `a public line this app cannot prove is left exactly as it was`() {
+        // Relabeling is only ever allowed on a line this app can read as a key: rewriting
+        // anything else would mean inventing a public key line it cannot verify.
+        for (foreign in listOf(
+            "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQ user@server",
+            "ssh-ed25519",
+            "ssh-ed25519 !!notbase64",
+            "---- BEGIN SSH2 PUBLIC KEY ----",
+            "",
+        )) {
+            assertEquals(foreign, SshKeyGenerator.relabelComment(foreign, "renamed"), "rewrote: $foreign")
+        }
+        // A padded blob (another tool's output) is still a key line, and is relabeled.
+        val blob = blobOf(generated("phone").publicKeyOpenSsh)
+        assertEquals(
+            "ssh-ed25519 $blob== renamed",
+            SshKeyGenerator.relabelComment("ssh-ed25519 $blob== old", "renamed"),
+        )
+    }
+
+    private fun blobOf(publicKeyOpenSsh: String): String =
+        publicKeyOpenSsh.removePrefix("${SshKeyGenerator.KEY_TYPE} ").substringBefore(' ')
 
     @Test
     fun `the app can import what it generates`() {

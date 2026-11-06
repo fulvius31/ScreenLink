@@ -149,6 +149,9 @@
     <string name="keyform_field_private">Clave privada (PEM)</string>
     <string name="keyform_private_help">"Pega la clave completa, p. ej. ----BEGIN OPENSSH PRIVATE KEY---- … "</string>
     <string name="keyform_field_passphrase">Frase de paso de la clave (opcional)</string>
+    <!-- Se muestra mientras la clave del formulario se generó aquí: el PEM no lleva frase
+         de paso dentro, así que el campo prometería una protección que no existe. -->
+    <string name="keyform_passphrase_generated">Una clave generada en este teléfono no tiene frase de paso.</string>
     <string name="keyform_toggle_passphrase">Mostrar u ocultar la frase de paso</string>
     <string name="keyform_field_public">Clave pública (.pub, opcional)</string>
     <string name="keyform_public_help">Se guarda solo para identificar la clave; no se usa para autenticar.</string>
@@ -334,6 +337,10 @@
     <string name="files_retry_transfer">Reintentar esta copia</string>
     <string name="files_open_file">Abrir el archivo copiado</string>
     <string name="files_error_no_app_for_file">Ninguna app de este teléfono puede abrir %1$s</string>
+    <!-- La copia terminó y el archivo está en el teléfono, pero el camino hacia él se cerró
+         debajo: se perdió el permiso de la carpeta o el archivo se movió o se borró en la app
+         de Archivos. Para el usuario significan lo mismo, así que se dice igual. -->
+    <string name="files_error_cannot_open_file">No se pudo abrir %1$s: puede que esta app haya perdido el permiso de esa carpeta. Ábrelo desde la app de Archivos o vuelve a copiarlo.</string>
     <string name="files_status_queued">En espera</string>
     <string name="files_status_completed">Hecha</string>
     <string name="files_status_failed">Falló</string>

@@ -57,6 +57,11 @@ object SshKeyGenerator {
     internal const val MAX_COMMENT_CHARS = 72
 
     /**
+     * The alphabet a `.pub` blob is written in: standard base64, no line breaks. The `=`
+     * padding another tool may leave at the end is handled by [looksLikeBase64].
+     */
+    private const val BASE64_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    /**
      * Generate a fresh Ed25519 pair. [comment] becomes the trailing label of the public
      * key line (and the comment inside the private container); it is sanitized to one
      * printable line, because a newline in it would split the `authorized_keys` entry.
@@ -100,7 +105,46 @@ object SshKeyGenerator {
             // Cutting at exactly MAX_COMMENT_CHARS can land between the halves of a
             // surrogate pair (an emoji in the name is realistic), and a lone surrogate
             // encodes as '?' in the UTF-8 the container stores.
-            .let { if (it.isNotEmpty() && it.last().isHighSurrogate()) it.dropLast(1) else it }
+            //
+            // Dropping the half pair can uncover the space that came before it - a name
+            // like 70 letters, a space, then an emoji lands the cut right after that space.
+            // So the tail is trimmed again: a `.pub` line must not end in a gap the user
+            // cannot see, because the comment runs to the end of the line in
+            // `authorized_keys` and a trailing space is invisible in a pasted key.
+            .let {
+                if (it.isNotEmpty() && it.last().isHighSurrogate()) it.dropLast(1).trimEnd() else it
+            }
+
+    /**
+     * Rewrite the trailing label of a `.pub` line THIS app generated, so renaming the key
+     * in the form cannot leave the "put this on the server" card offering a line that is
+     * still labelled with the old name.
+     *
+     * Only the comment moves: the base64 blob - the only part that authenticates - is
+     * copied through verbatim, so no key material is re-derived here. A line that is not a
+     * well-formed `ssh-ed25519 <base64> [comment]` (a pasted RSA key, half a blob) comes
+     * back unchanged: the app must not invent a public key line it cannot prove.
+     */
+    fun relabelComment(publicKeyOpenSsh: String, comment: String): String {
+        val parts = publicKeyOpenSsh.trim().split(' ', limit = 3)
+        val blob = parts.getOrNull(1).orEmpty()
+        if (parts.size < 2 || parts[0] != KEY_TYPE || !looksLikeBase64(blob)) return publicKeyOpenSsh
+        val label = sanitizeComment(comment)
+        return buildString {
+            append(parts[0]).append(' ').append(blob)
+            if (label.isNotEmpty()) append(' ').append(label)
+        }
+    }
+
+    /**
+     * A base64 body with optional `=` padding at the end. Deliberately a character check
+     * rather than a decode: relabeling never needs the bytes, and a decode would throw on
+     * exactly the half-pasted line this check exists to refuse.
+     */
+    private fun looksLikeBase64(blob: String): Boolean {
+        val body = blob.trimEnd('=')
+        return body.isNotEmpty() && body.all { it in BASE64_CHARS }
+    }
 
     private fun privatePem(publicBlob: ByteArray, seed: ByteArray, point: ByteArray, label: String): String {
         // Two identical check integers: a reader proves it decrypted correctly by comparing them.

@@ -146,6 +146,10 @@
     <string name="keyform_field_private">Private key (PEM)</string>
     <string name="keyform_private_help">"Paste the whole key, e.g. ----BEGIN OPENSSH PRIVATE KEY---- … "</string>
     <string name="keyform_field_passphrase">Key passphrase (optional)</string>
+    <!-- Shown in place of the field while the key in the form was generated here: the PEM
+         has no passphrase inside it, so the field would promise a protection that is not
+         there. -->
+    <string name="keyform_passphrase_generated">A key generated on this phone has no passphrase.</string>
     <string name="keyform_toggle_passphrase">Toggle passphrase</string>
     <string name="keyform_field_public">Public key (.pub, optional)</string>
     <string name="keyform_public_help">Saved only to help you identify the key; not used for auth.</string>
@@ -332,6 +336,10 @@
          the phone's own apps to show it. -->
     <string name="files_open_file">Open the copied file</string>
     <string name="files_error_no_app_for_file">No app on this phone can open %1$s</string>
+    <!-- The copy finished and the file is on the phone, but the route to it closed
+         underneath: the folder permission went away, or the file was moved or deleted in
+         the files app. Both mean the same thing to the user, so both say it the same way. -->
+    <string name="files_error_cannot_open_file">Could not open %1$s: this app may have lost the permission for that folder. Open it from your Files app, or copy it again.</string>
     <string name="files_status_queued">Waiting</string>
     <string name="files_status_completed">Done</string>
     <string name="files_status_failed">Failed</string>

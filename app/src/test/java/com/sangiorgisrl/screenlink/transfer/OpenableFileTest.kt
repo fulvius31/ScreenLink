@@ -2,6 +2,7 @@ package com.sangiorgisrl.screenlink.transfer
 
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 /**
@@ -10,7 +11,9 @@ import org.junit.jupiter.api.Test
  * The Intent itself is Android's and cannot be unit tested; these two answers can,
  * and they are where the feature goes wrong in practice - a row that offers to open
  * a document the queue already deleted, or an upload row that opens the file the app
- * READ on the way out, or a viewer that is handed a URI it cannot read.
+ * READ on the way out, or a viewer that is handed a URI it cannot read. The second
+ * answer is now a LIST rather than one type: the extension guess and the provider's own
+ * type can disagree, and the row has to be able to try both.
  */
 class OpenableFileTest {
 
@@ -94,6 +97,55 @@ class OpenableFileTest {
             fileName = "plan (1).pdf",
         )
         assertEquals("application/pdf", OpenableFile.mimeType(job.fileName))
+    }
+
+    @Test
+    fun `the provider's own type is offered when the extension guess finds no viewer`() {
+        // A folder that refused the type it was asked for stored the document as
+        // octet-stream. An intent naming text/markdown then matches no installed app even
+        // though the file opens happily - so the provider's answer is the second attempt.
+        assertEquals(
+            listOf("text/markdown", SafMime.OCTET_STREAM),
+            OpenableFile.intentTypes("notes.md", SafMime.OCTET_STREAM),
+        )
+        // The guess goes FIRST: it names what the file is, which is what makes a PDF open
+        // in a PDF viewer rather than in a file manager.
+        assertEquals(
+            listOf("application/pdf", "text/plain"),
+            OpenableFile.intentTypes("plan.pdf", "text/plain"),
+        )
+    }
+
+    @Test
+    fun `the candidate list is never empty and never repeats itself`() {
+        // The caller walks the list and stops at the first type an app accepts, so an empty
+        // list would open nothing at all and a repeat would ask the same question twice.
+        assertEquals(listOf(SafMime.OCTET_STREAM), OpenableFile.intentTypes("plan.qqq", null))
+        assertEquals(listOf(SafMime.OCTET_STREAM), OpenableFile.intentTypes("LICENSE", SafMime.OCTET_STREAM))
+        assertEquals(listOf("application/pdf"), OpenableFile.intentTypes("plan.pdf", "application/pdf"))
+        for (providerType in listOf(null, "", "   ", "*/*")) {
+            val types = OpenableFile.intentTypes("plan.pdf", providerType)
+            assertTrue(types.isNotEmpty(), "no candidate for providerType=$providerType")
+            assertEquals(types.distinct(), types, "repeated candidate for providerType=$providerType")
+        }
+    }
+
+    @Test
+    fun `a provider type is offered as it stands, never rewritten`() {
+        // The app never reinterprets what the provider said: it puts its own guess in front
+        // (the type that names the right viewer) and passes the provider's answer through
+        // unchanged as the fallback.
+        assertEquals(
+            listOf(
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                SafMime.OCTET_STREAM,
+            ),
+            OpenableFile.intentTypes("report.docx", SafMime.OCTET_STREAM),
+        )
+        assertEquals(
+            listOf("application/pdf", "application/whatever-this-folder-calls-it"),
+            OpenableFile.intentTypes("plan.pdf", "application/whatever-this-folder-calls-it"),
+        )
     }
 
     private companion object {

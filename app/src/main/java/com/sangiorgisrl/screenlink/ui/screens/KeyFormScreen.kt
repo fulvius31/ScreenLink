@@ -163,6 +163,16 @@ fun KeyFormScreen(
                     onValueChange = viewModel::updatePassphrase,
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text(stringResource(R.string.keyform_field_passphrase)) },
+                    // A pair generated on the device is written with no passphrase inside it,
+                    // so a passphrase here would be stored, shown as "the key has one", and
+                    // ignored by the library that loads the PEM. Saying so beats leaving a
+                    // field that looks like it protects the key.
+                    enabled = state.generatedPublicKey == null,
+                    supportingText = {
+                        if (state.generatedPublicKey != null) {
+                            Text(stringResource(R.string.keyform_passphrase_generated))
+                        }
+                    },
                     leadingIcon = { Icon(Icons.Outlined.Lock, contentDescription = null) },
                     trailingIcon = {
                         IconButton(onClick = viewModel::togglePassphraseVisibility) {
@@ -238,7 +248,13 @@ fun KeyFormScreen(
             title = { Text(stringResource(R.string.keyform_overwrite_title)) },
             text = { Text(stringResource(R.string.keyform_overwrite_body)) },
             confirmButton = {
-                TextButton(onClick = viewModel::confirmGenerate) {
+                TextButton(
+                    onClick = viewModel::confirmGenerate,
+                    // The dialog stays up while a generation is in flight (it is dismissed
+                    // only when the answer is processed), so a second confirm would be a
+                    // second generation replacing the first.
+                    enabled = !state.generating,
+                ) {
                     Text(
                         stringResource(R.string.keyform_generate),
                         color = MaterialTheme.colorScheme.primary,

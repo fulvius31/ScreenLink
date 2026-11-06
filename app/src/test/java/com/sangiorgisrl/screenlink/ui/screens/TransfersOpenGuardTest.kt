@@ -1,6 +1,7 @@
 package com.sangiorgisrl.screenlink.ui.screens
 
 import java.io.File
+import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
@@ -24,7 +25,10 @@ import org.junit.jupiter.api.Test
  *  - the Intent is ACTION_VIEW on that URI with a transient read grant (the document
  *    belongs to the picked folder's provider) and a new task (the caller is an
  *    Application context, where startActivity without it throws);
- *  - "no app can open this" is caught, not crashed;
+ *  - the type is asked from the extension AND from the document's own provider, and every
+ *    candidate is tried;
+ *  - "no app can open this" is caught, not crashed, and so is a folder permission that went
+ *    away on the way to opening the file;
  *  - the navigation graph really wires the button to the view model.
  */
 class TransfersOpenGuardTest {
@@ -93,6 +97,80 @@ class TransfersOpenGuardTest {
         assertTrue(text.contains("FLAG_ACTIVITY_NEW_TASK"), "no Activity is in hand here")
         assertTrue(text.contains("catch (_: ActivityNotFoundException)"), "no viewer for that type is normal")
         assertTrue(text.contains("files_error_no_app_for_file"), "and it has to be said in words")
+    }
+
+    /**
+     * The provider, not this app, owns the document - so it can refuse the handover
+     * (revoked folder grant) or stop recognizing the URI (file moved or deleted in the
+     * files app). Both arrive as exceptions on the way to opening a file the row says is
+     * there, and an uncaught one is a crash.
+     */
+    @Test
+    fun `losing the document on the way to opening it is said, not crashed`() {
+        val text = source(viewModel)
+        assertTrue(
+            text.contains("catch (_: SecurityException)"),
+            "a revoked folder grant or a provider that refuses the handover must not crash the app",
+        )
+        assertTrue(
+            text.contains("catch (_: IllegalArgumentException)"),
+            "a URI the provider no longer recognizes must not crash the app either",
+        )
+        assertTrue(
+            text.contains("files_error_cannot_open_file"),
+            "and the user gets words they can act on, not a silent nothing",
+        )
+        // Both new catches have to say something: a catch that swallows the failure leaves
+        // the row looking exactly as it did before the tap.
+        assertEquals(
+            2,
+            Regex("files_error_cannot_open_file").findAll(text).count(),
+            "each of the two failure paths must report the failure",
+        )
+    }
+
+    /**
+     * The extension and the provider can disagree about what the document is: a folder that
+     * refused the type it was asked for stored it as octet-stream, and an intent naming a
+     * type nobody registered for finds no viewer for a file that opens fine.
+     */
+    @Test
+    fun `the type is asked from the provider too, and every candidate is tried`() {
+        val text = source(viewModel)
+        assertTrue(
+            text.contains("contentResolver.getType(uri)"),
+            "the document's own provider is the authority on what it is",
+        )
+        assertTrue(
+            text.contains("OpenableFile.intentTypes(job.fileName, providerType)"),
+            "the order of the candidates is the shared rule, not something the view model invents",
+        )
+        assertTrue(
+            text.contains("setDataAndType(uri, type)"),
+            "each candidate gets its own attempt",
+        )
+        // Reading the provider's type can itself fail; that must not lose the attempt that
+        // the extension guess would still have made.
+        assertTrue(
+            text.contains("runCatching { app.contentResolver.getType(uri) }"),
+            "asking the provider for its type must never be the thing that breaks the open",
+        )
+        // ...and the question is asked OFF the main thread. It is a ContentResolver query -
+        // a binder call into whichever app owns the picked folder - and a SAF root backed by
+        // cloud storage answers only after a round trip, so a tap that waits on it is an ANR
+        // on the way to opening a file. The regex pins the ORDER, not just the presence: the
+        // query has to sit inside the IO block, and the Activity still starts on main.
+        assertTrue(
+            Regex(
+                "withContext\\(Dispatchers\\.IO\\)\\s*\\{\\s*runCatching\\s*\\{\\s*" +
+                    "app\\.contentResolver\\.getType\\(uri\\)",
+            ).containsMatchIn(text),
+            "the provider must be asked on an IO thread, not on the one that drew the row",
+        )
+        assertTrue(
+            text.contains("viewModelScope.launch"),
+            "and the open itself still happens on the main thread, where starting an Activity belongs",
+        )
     }
 
     @Test

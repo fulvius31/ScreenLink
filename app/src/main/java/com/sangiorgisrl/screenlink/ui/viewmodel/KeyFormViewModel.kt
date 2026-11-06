@@ -51,11 +51,47 @@ class KeyFormViewModel(application: Application) : AndroidViewModel(application)
     private val _state = MutableStateFlow(KeyFormState())
     val state: StateFlow<KeyFormState> = _state.asStateFlow()
 
-    fun updateName(value: String) = _state.update { it.copy(name = value) }
-    fun updatePrivateKey(value: String) = _state.update {
+    fun updateName(value: String) = _state.update { state ->
+        val generated = state.generatedPublicKey
+        if (generated == null) {
+            state.copy(name = value)
+        } else {
+            // The label at the end of the `.pub` line IS the key name, so renaming the key
+            // has to rename the line the user is about to paste on the server. Left alone,
+            // the card keeps offering "ssh-ed25519 AAAA... old name" under a key the form
+            // now calls something else.
+            //
+            // The CARD follows the name whenever it is showing a generated line, even after
+            // the public FIELD has been edited: the card is the line that belongs to the
+            // private half sitting in the form, so it has to stay labelled with the name of
+            // that key whatever the field now says. The FIELD follows only while it still
+            // holds that same generated line - a `.pub` the user typed or pasted themselves
+            // is theirs to keep, label and all.
+            val relabeled = SshKeyGenerator.relabelComment(generated, value)
+            state.copy(
+                name = value,
+                generatedPublicKey = relabeled,
+                publicKey = if (state.publicKey == generated) relabeled else state.publicKey,
+            )
+        }
+    }
+
+    fun updatePrivateKey(value: String) = _state.update { state ->
         // Hand-editing the private half invalidates the public key shown next to it: the
         // card must not keep offering to install a `.pub` that no longer matches.
-        it.copy(privateKey = value, generatedPublicKey = null)
+        //
+        // The public FIELD came from that same generation, so it has to go with it. Hiding
+        // the card alone leaves the stale `.pub` sitting in the field, and save() persists
+        // whatever the field holds - which would store a public key that does not belong to
+        // the private PEM next to it. A public key the user typed or pasted themselves is
+        // theirs to keep.
+        val generated = state.generatedPublicKey
+        val publicIsGenerated = generated != null && state.publicKey == generated
+        state.copy(
+            privateKey = value,
+            generatedPublicKey = null,
+            publicKey = if (publicIsGenerated) "" else state.publicKey,
+        )
     }
     fun updatePassphrase(value: String) = _state.update { it.copy(passphrase = value) }
     fun updatePublicKey(value: String) = _state.update { it.copy(publicKey = value) }
@@ -95,6 +131,18 @@ class KeyFormViewModel(application: Application) : AndroidViewModel(application)
     fun dismissGenerate() = _state.update { it.copy(confirmOverwrite = false) }
 
     private fun generateNow() {
+        // The guards are re-checked HERE, not only in [generate]: the overwrite dialog's
+        // confirm button calls this directly, so a second activation of that button (or a
+        // name cleared between the question and the answer) would otherwise start a second
+        // generation, or mint a key with no label at all.
+        val current = _state.value
+        when {
+            current.generating -> return
+            current.name.isBlank() -> {
+                _state.update { it.copy(error = UiText.Resource(R.string.err_key_name)) }
+                return
+            }
+        }
         // Set BEFORE launching: [generate] tests this same flag, and a coroutine body does
         // not run until the current frame yields, so a double tap would otherwise start two
         // generations (the second silently replacing the first).
@@ -176,7 +224,13 @@ class KeyFormViewModel(application: Application) : AndroidViewModel(application)
                     name = s.name,
                     privateKeyPlain = s.privateKey,
                     publicKeyPlain = s.publicKey.ifBlank { null },
-                    passphrasePlain = s.passphrase,
+                    // A generated PEM carries no passphrase INSIDE it (the Keystore encrypts
+                    // what gets stored), so a passphrase typed before the generation belongs
+                    // to no key: storing it would promise a protection that does not exist.
+                    // [generatedPublicKey] is only non-null while the private field still
+                    // holds exactly what was generated, which is the same condition the
+                    // screen uses to disable the field.
+                    passphrasePlain = if (s.generatedPublicKey != null) "" else s.passphrase,
                 )
             }
             _state.update { it.copy(isLoading = false) }

@@ -31,7 +31,6 @@ import androidx.compose.material3.ripple
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -146,7 +145,8 @@ fun TerminalKeyboard(
     onToggleDictate: () -> Unit = {},
 ) {
     /**
-     * True while the Detach confirmation is on screen.
+     * The session the Detach confirmation was opened FOR, or null while it is not on
+     * screen.
      *
      * Detach is the only key on the pad that tears THIS terminal down: C-a d closes
      * the GNU Screen window, the pty ends and the tab drops to "finished". The
@@ -154,6 +154,19 @@ fun TerminalKeyboard(
      * screen they were reading because a thumb slid across the utility row, so the
      * key never sends on its own - it opens this confirmation, and only the dialog's
      * Detach button writes the keystroke.
+     *
+     * The state holds the SESSION, not a boolean, because the pad is composed once for
+     * the active tab (TerminalScreen passes session = activeSession into the same
+     * composition slot, without key(session)), so this state outlives a tab change. A
+     * boolean would let the question that was asked about one tab be answered about
+     * another - writing C-a d into a session the user never asked about, or a stray "d"
+     * on a plain shell tab's command line. The dialog is modal, so a user cannot tap the
+     * tab strip while it is up; what changes the session underneath it is a tab that
+     * finishes on its own or a dropped connection that moves the selection. Holding the
+     * target and rendering only while it IS the current session makes that impossible
+     * rather than merely unlikely, and it needs no effect to clear it: an effect runs
+     * after the composition it was scheduled by, so a boolean cleared in one would still
+     * have painted one frame against the new session.
      *
      * Plain remember, not rememberSaveable, on purpose: none of the config changes
      * that can happen while this dialog is up recreates the Activity (orientation,
@@ -164,17 +177,7 @@ fun TerminalKeyboard(
      * nothing is sent, the user just taps again. The Overview holds its detach state
      * in a remember for the same reason, so the two entry points behave alike.
      */
-    var confirmDetach by remember { mutableStateOf(false) }
-
-    // The confirmation belongs to ONE tab. The pad is composed once for the active tab
-    // (TerminalScreen passes session = activeSession into the same composition slot,
-    // without key(session)), so its state outlives a tab change and answering it could
-    // otherwise write C-a d into a session the user never asked about - including into
-    // a plain shell tab, where that is a stray "d" on the command line. So changing tab
-    // drops the question. The dialog is modal, so a user cannot tap the tab strip while
-    // it is up; this covers the paths that are not user-tap-driven: a tab that finishes
-    // on its own, or a dropped connection that moves the selection to another tab.
-    LaunchedEffect(session) { confirmDetach = false }
+    var detachTarget by remember { mutableStateOf<SshTermSession?>(null) }
 
     /** Send a printable character through the emulator, applying CTRL/ALT latches. */
     fun sendChar(char: Char) {
@@ -287,7 +290,7 @@ fun TerminalKeyboard(
             val utilityKeys = buildList {
                 add(ExtraKey("Ctrl+A", width = 12f, special = true) { terminalView?.haptic(); terminalView?.inputCodePoint('a'.code, true, altOn) })
                 if (session.isScreenSession) {
-                    // Never sends on its own: it asks first (see [confirmDetach]). This is
+                    // Never sends on its own: it asks first (see [detachTarget]). This is
                     // the one key here that ends the terminal being looked at.
                     add(
                         ExtraKey(
@@ -295,7 +298,7 @@ fun TerminalKeyboard(
                             width = 12f,
                             special = true,
                             labelRes = R.string.key_label_detach,
-                        ) { terminalView?.haptic(); confirmDetach = true },
+                        ) { terminalView?.haptic(); detachTarget = session },
                     )
                 }
                 add(ExtraKey("Copy", width = 9f, special = true, labelRes = R.string.key_label_copy) { terminalView?.haptic(); terminalView?.copySelection() })
@@ -391,17 +394,23 @@ fun TerminalKeyboard(
         // keyboard: the guard has to travel with the button, so no caller can wire the
         // pad in and lose it. A dialog emits no layout of its own, so it does not
         // disturb the keyboard's rows.
-        if (confirmDetach) {
+        //
+        // Two gates, and the first one is the whole point: the dialog exists only while
+        // the session it was opened for is still the one on screen, so its confirm
+        // button can only ever write C-a d into that session. The second repeats the
+        // gate the key itself is built behind - a plain shell tab has no Screen window
+        // to leave, and its C-a d is a stray "d" on the command line.
+        if (detachTarget === session && session.isScreenSession) {
             DetachConfirmation(
                 bodyRes = R.string.detach_confirm_body_terminal,
                 onConfirm = {
-                    confirmDetach = false
+                    detachTarget = null
                     sendDetach()
                 },
                 onDismiss = {
                     // Back, tap outside and Cancel all mean "do nothing": the terminal
                     // simply takes focus back.
-                    confirmDetach = false
+                    detachTarget = null
                     terminalView?.requestFocus()
                 },
             )

@@ -2,6 +2,7 @@ package com.sangiorgisrl.screenlink.ssh
 
 import java.io.File
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
@@ -174,6 +175,99 @@ class KeyGenerationGuardTest {
                 "the key form must not grow an export path for the private PEM; found $forbidden",
             )
         }
+    }
+
+    /**
+     * A generated pair is TWO fields plus a label, and each one can go stale on its own:
+     * the private PEM replaced by hand while the `.pub` stays, the key renamed while the
+     * `.pub` still carries the old name, a passphrase typed before the generation and then
+     * stored against a PEM that ignores it. None of those is visible to a test of the
+     * generator, which is why they are pinned at the state transitions here.
+     */
+    @Test
+    fun `a generated pair cannot go stale under the user's hands`() {
+        val form = source("java/com/sangiorgisrl/screenlink/ui/viewmodel/KeyFormViewModel.kt")
+        // Editing the private half invalidates the public one. Hiding the card is not
+        // enough: save() persists whatever the public FIELD holds, so the stale generated
+        // `.pub` would be stored beside a PEM it does not belong to.
+        assertTrue(
+            form.contains("publicKey = if (publicIsGenerated) \"\" else state.publicKey"),
+            "editing the private PEM must clear a public key that came from the same generation",
+        )
+        // The label at the end of the `.pub` line is the key's name, so renaming the key has
+        // to rename the line the user is about to paste on the server.
+        assertTrue(
+            form.contains("SshKeyGenerator.relabelComment(generated, value)"),
+            "the generated public line must follow the key's name",
+        )
+        // The CARD follows the name, not only the field: it is the line that belongs to the
+        // private half in the form, so it stays labelled with the right key even after the
+        // public field was edited by hand. The field itself only follows while it still holds
+        // that generated line - a `.pub` the user typed keeps its own label.
+        assertTrue(
+            form.contains("generatedPublicKey = relabeled"),
+            "the generated card must follow the key's name",
+        )
+        assertTrue(
+            form.contains("publicKey = if (state.publicKey == generated) relabeled else state.publicKey"),
+            "a public line the user typed themselves must keep its own label",
+        )
+        // A generated PEM is unencrypted inside (the Keystore encrypts what gets stored), so
+        // a passphrase typed before generating protects nothing and must not be stored.
+        assertTrue(
+            form.contains("passphrasePlain = if (s.generatedPublicKey != null) \"\" else s.passphrase"),
+            "a passphrase the PEM ignores must not be stored with a generated key",
+        )
+        // The overwrite dialog's confirm button calls generateNow() directly, so the guards
+        // cannot live only in generate(): a second activation would be a second generation,
+        // and a name cleared in between would mint an unlabelled key.
+        val now = block(form, "private fun generateNow() {")
+        assertNotNull(now, "the view model has no generateNow() to guard")
+        assertTrue(now!!.contains("generating -> return"), "generateNow must refuse a second generation")
+        assertTrue(now.contains("name.isBlank() ->"), "generateNow must refuse an unlabelled key")
+    }
+
+    @Test
+    fun `the form says a generated key has no passphrase and cannot start a second generation`() {
+        val screen = source("java/com/sangiorgisrl/screenlink/ui/screens/KeyFormScreen.kt")
+        assertTrue(
+            screen.contains("enabled = state.generatedPublicKey == null"),
+            "the passphrase field must be closed while the key in the form is a generated one",
+        )
+        assertTrue(
+            screen.contains("R.string.keyform_passphrase_generated"),
+            "and the reason has to be said in words, not only greyed out",
+        )
+        val confirm = block(screen, "confirmButton = {")
+        assertNotNull(confirm, "the overwrite dialog has no confirm button")
+        assertTrue(
+            confirm!!.contains("enabled = !state.generating"),
+            "confirming again while a generation is in flight would start a second one",
+        )
+    }
+
+    /**
+     * The brace-balanced body opened by the first occurrence of [marker], so something can
+     * be shown to live INSIDE a function or a block rather than merely somewhere in the
+     * same file - the same shape as the guard in
+     * [com.sangiorgisrl.screenlink.ui.screens.DetachGuardTest].
+     */
+    private fun block(source: String, marker: String): String? {
+        val start = source.indexOf(marker)
+        if (start < 0) return null
+        val open = source.indexOf('{', start)
+        if (open < 0) return null
+        var depth = 0
+        for (at in open..source.lastIndex) {
+            when (source[at]) {
+                '{' -> depth++
+                '}' -> {
+                    depth--
+                    if (depth == 0) return source.substring(open + 1, at)
+                }
+            }
+        }
+        return null
     }
 
     private fun findRepoRoot(): File {

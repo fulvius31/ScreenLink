@@ -156,6 +156,9 @@
     <string name="keyform_field_private">Chiave privata (PEM)</string>
     <string name="keyform_private_help">"Incolla la chiave per intero, ad es. ----BEGIN OPENSSH PRIVATE KEY---- … "</string>
     <string name="keyform_field_passphrase">Frase di passo della chiave (facoltativa)</string>
+    <!-- Compare mentre la chiave nel modulo è stata generata qui: il PEM non ha una frase di
+         passo al suo interno, quindi il campo prometterebbe una protezione che non c'è. -->
+    <string name="keyform_passphrase_generated">Una chiave generata su questo telefono non ha frase di passo.</string>
     <string name="keyform_toggle_passphrase">Mostra o nascondi la frase di passo</string>
     <string name="keyform_field_public">Chiave pubblica (.pub, facoltativa)</string>
     <string name="keyform_public_help">Salvata solo per aiutarti a riconoscere la chiave; non serve per l\'autenticazione.</string>
@@ -354,6 +357,11 @@
          app stesse del telefono di mostrarlo. -->
     <string name="files_open_file">Apri il file copiato</string>
     <string name="files_error_no_app_for_file">Nessuna app su questo telefono può aprire %1$s</string>
+    <!-- La copia è finita e il file è sul telefono, ma la strada per arrivarci si è chiusa
+         sotto: il permesso della cartella è sparito, o il file è stato spostato o cancellato
+         nell'app File. Per l'utente significano la stessa cosa, quindi si dicono allo stesso
+         modo. -->
+    <string name="files_error_cannot_open_file">Impossibile aprire %1$s: forse l\'app ha perso il permesso per quella cartella. Aprilo dall\'app File o copialo di nuovo.</string>
     <string name="files_status_queued">In attesa</string>
     <string name="files_status_completed">Fatta</string>
     <string name="files_status_failed">Fallita</string>

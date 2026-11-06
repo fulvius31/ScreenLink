@@ -10,6 +10,9 @@ package com.sangiorgisrl.screenlink.transfer
  */
 object OpenableFile {
 
+    /** A VIEW intent with no type would match everything; a provider never has to say it. */
+    private const val WILDCARD = "*/*"
+
     /**
      * The device document behind [job], or null when this row has nothing to open.
      *
@@ -39,4 +42,26 @@ object OpenableFile {
      * what the document was created with in the first place.
      */
     fun mimeType(fileName: String): String = SafMime.guess(fileName) ?: SafMime.OCTET_STREAM
+
+    /**
+     * The types to name in the VIEW intent, best first.
+     *
+     * The extension guess goes FIRST because it names what the file IS, which is what
+     * makes a PDF open in a PDF viewer instead of in a file manager.
+     *
+     * [providerType] - what the document's own provider calls it, from
+     * `ContentResolver.getType` - goes SECOND because the two can disagree: a folder that
+     * refused the type it was asked for stored the document as octet-stream, and an intent
+     * naming a type no installed app registered for finds no viewer even though the file
+     * is perfectly openable. Asking the provider as well is what saves that case, and it
+     * also covers a provider that normalized the type on the way in (".md" stored as
+     * "text/plain").
+     *
+     * Never empty, never repeats: the caller walks the list and stops at the first type an
+     * app accepts.
+     */
+    fun intentTypes(fileName: String, providerType: String?): List<String> {
+        val provider = providerType?.trim()?.takeIf { it.isNotEmpty() && it != WILDCARD }
+        return listOfNotNull(mimeType(fileName), provider).distinct()
+    }
 }

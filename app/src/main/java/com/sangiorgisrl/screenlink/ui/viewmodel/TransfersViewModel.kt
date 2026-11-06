@@ -5,6 +5,7 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import androidx.core.net.toUri
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
 import com.sangiorgisrl.screenlink.R
 import com.sangiorgisrl.screenlink.ScreenLinkApp
 import com.sangiorgisrl.screenlink.i18n.UiText
@@ -12,8 +13,11 @@ import com.sangiorgisrl.screenlink.i18n.uiArg
 import com.sangiorgisrl.screenlink.transfer.OpenableFile
 import com.sangiorgisrl.screenlink.transfer.TransferStatus
 import com.sangiorgisrl.screenlink.transfer.TransferStore
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * The copy queue on its own screen.
@@ -96,21 +100,68 @@ class TransfersViewModel(application: Application) : AndroidViewModel(applicatio
      *
      * A phone with no app for that type is a normal outcome, not a crash: the row says
      * so in words the user can act on.
+     *
+     * The type is asked for twice over, in the order [OpenableFile.intentTypes] gives:
+     * what the extension says the file is, then what the document's own provider says it
+     * is. A provider that refused the type it was asked for stored the document as
+     * octet-stream, and an intent that names a type nobody registered for finds no viewer
+     * for a file that opens fine - the second attempt is what reaches those.
+     *
+     * Losing the folder's permission is the other way this can fail, and it arrives as a
+     * SecurityException from the provider that is asked to hand the document over. That
+     * one is not a normal outcome but it is a recoverable one, so it gets its own words
+     * instead of a crash.
+     *
+     * The provider question is asked on an IO thread, so this returns before the file is
+     * open: the answer comes from whichever app owns the picked folder, and the launch
+     * itself stays on the main thread where starting an Activity belongs.
      */
     fun openCopiedFile(jobId: String) {
         val job = transfers.jobs.value.firstOrNull { it.id == jobId } ?: return
-        val uri = OpenableFile.uriFor(job) ?: return
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri.toUri(), OpenableFile.mimeType(job.fileName))
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        try {
-            app.startActivity(intent)
-        } catch (_: ActivityNotFoundException) {
-            _messages.trySend(
-                UiText.Resource(R.string.files_error_no_app_for_file, uiArg(job.fileName)),
-            )
+        val uriString = OpenableFile.uriFor(job) ?: return
+        val uri = uriString.toUri()
+        viewModelScope.launch {
+            // What the provider itself calls the document. Reading it can fail (the grant is
+            // gone, the provider is gone), which is not a reason to refuse an open attempt that
+            // might still work - the extension guess is tried either way.
+            //
+            // OFF the main thread, and not for tidiness: this is a ContentResolver query, a
+            // binder call into whichever app owns the picked folder. A folder on the phone
+            // answers in milliseconds, but a SAF root backed by cloud storage answers after a
+            // round trip, and a tap that waits on it is an ANR on the way to opening a file.
+            // Every other provider call in this app is already off the main thread.
+            val providerType = withContext(Dispatchers.IO) {
+                runCatching { app.contentResolver.getType(uri) }.getOrNull()
+            }
+            var failure: UiText? = null
+            for (type in OpenableFile.intentTypes(job.fileName, providerType)) {
+                val intent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, type)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                try {
+                    // Back on the main thread (viewModelScope): starting an Activity from a
+                    // background thread is not supported.
+                    app.startActivity(intent)
+                    failure = null
+                    break
+                } catch (_: ActivityNotFoundException) {
+                    // No app for THAT type: try the next candidate before saying anything.
+                    failure = UiText.Resource(R.string.files_error_no_app_for_file, uiArg(job.fileName))
+                } catch (_: SecurityException) {
+                    // The folder grant was revoked, or the provider will not hand the document
+                    // to another app. Uncaught this is a crash on the way to opening a file.
+                    failure = UiText.Resource(R.string.files_error_cannot_open_file, uiArg(job.fileName))
+                    break
+                } catch (_: IllegalArgumentException) {
+                    // The URI is no longer one the provider recognizes: the file was moved or
+                    // deleted in the files app after the copy finished.
+                    failure = UiText.Resource(R.string.files_error_cannot_open_file, uiArg(job.fileName))
+                    break
+                }
+            }
+            failure?.let { message -> _messages.trySend(message) }
         }
     }
 

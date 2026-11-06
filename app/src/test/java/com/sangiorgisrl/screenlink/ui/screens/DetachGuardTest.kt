@@ -123,6 +123,39 @@ class DetachGuardTest {
     }
 
     /**
+     * The pad is composed once for the ACTIVE tab, so a confirmation state that is only a
+     * boolean outlives a tab change: the question asked about one tab can then be answered
+     * about another, writing C-a d into a session the user never asked about (or a stray
+     * "d" into a plain shell tab). Clearing the flag in a `LaunchedEffect(session)` does not
+     * close that window either - an effect runs after the composition that scheduled it, so
+     * the stale dialog still paints one frame against the new session. The state has to hold
+     * the SESSION, and the dialog has to exist only while that session is the one on screen.
+     */
+    @Test
+    fun `the keyboard's confirmation belongs to one session`() {
+        val keyboard = source("TerminalKeyboard.kt")
+        assertTrue(
+            keyboard.contains("mutableStateOf<SshTermSession?>(null)"),
+            "the pending confirmation must be able to say which session it was opened for",
+        )
+        assertTrue(
+            !keyboard.contains("mutableStateOf(false)"),
+            "a bare boolean is the bug: it outlives the tab it belongs to",
+        )
+        assertTrue(
+            keyboard.contains("detachTarget = session"),
+            "the Detach key hands over the session it is looking at",
+        )
+        val gate = block(keyboard, "if (detachTarget === session && session.isScreenSession) {")
+        assertNotNull(gate, "the confirmation is not gated on the session it was opened for")
+        assertTrue(
+            gate!!.text.contains("DetachConfirmation("),
+            "the confirmation must live INSIDE that gate: drawn outside it, it can be " +
+                "answered against whatever session happens to be on screen",
+        )
+    }
+
+    /**
      * The four files that name the detach action are the whole path from the guarded call
      * site to the remote command: the row that asks, the view model that runs it, the
      * command builder and the SSH call. A fifth name means a fifth way to detach - a
