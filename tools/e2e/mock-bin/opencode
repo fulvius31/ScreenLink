@@ -1,0 +1,357 @@
+#!/usr/bin/env python3
+"""Local E2E OpenCode v2 mock.
+
+The server is deliberately stateful across process restarts: a reconnect starts a
+fresh `opencode serve` process, but a real OpenCode data directory would retain
+sessions and pending forms/permissions. State is kept in a JSON file so the JVM
+E2E tests can inspect exactly what the adapter sent over SSH.
+"""
+import base64
+import json
+import os
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import unquote_plus
+
+STATE_DIR = os.environ.get("SCREENLINK_E2E_STATE_DIR", "/tmp")
+STATE = os.path.join(STATE_DIR, "screenlink-mock-opencode-state.json")
+PASSWORD = os.environ.get("OPENCODE_PASSWORD") or os.environ.get("OPENCODE_SERVER_PASSWORD") or "mock"
+SESSION_ID = "ses_mock"
+
+FORM_HYDRATED = {
+    "id": "frm_hydrated",
+    "sessionID": SESSION_ID,
+    "title": "Mock hydration form",
+    "metadata": {"message": "Choose a target"},
+    "fields": [
+        {"key": "q0", "type": "string", "title": "Target", "description": "Which one?",
+         "required": True,
+         "options": [
+             {"value": "staging", "label": "Staging", "description": "Staging server"},
+             {"value": "prod", "label": "Production"},
+         ], "custom": True},
+        {"key": "q1", "type": "boolean", "title": "Confirm", "required": True},
+    ],
+}
+FORM_RECONNECT = {
+    "id": "frm_reconnect",
+    "sessionID": SESSION_ID,
+    "title": "Mock reconnect form",
+    "fields": [
+        {"key": "q0", "type": "string", "title": "Note", "required": False,
+         "placeholder": "Optional note"},
+    ],
+}
+FORM_LIVE = {
+    "id": "frm_live",
+    "sessionID": SESSION_ID,
+    "title": "Mock live form",
+    "fields": [
+        {"key": "q0", "type": "multiselect", "title": "Tags",
+         "options": [{"value": "a", "label": "A"}, {"value": "b", "label": "B"}],
+         "custom": True},
+    ],
+}
+FORM_BAD = {
+    "id": "frm_bad",
+    "sessionID": SESSION_ID,
+    "title": "Unsupported form",
+    "fields": [{"key": "q0", "type": "mystery"}],
+}
+PENDING_PERMISSION = {
+    "id": "per_mock",
+    "sessionID": SESSION_ID,
+    "action": "bash",
+    "resources": ["echo hi"],
+    "save": ["echo hi"],
+    "metadata": {"command": "echo hi"},
+    "message": "Run a mock command",
+}
+
+STATE_LOCK = threading.Lock()
+SSE_LOCK = threading.Lock()
+SSE_CLIENTS = []
+
+
+def default_state():
+    return {
+        "sessions": {SESSION_ID: {"id": SESSION_ID, "model": {"providerID": "mock", "id": "mock"}}},
+        "pending_permissions": [PENDING_PERMISSION],
+        "pending_forms": [FORM_HYDRATED, FORM_RECONNECT],
+        "live_emitted": False,
+    }
+
+
+def load_state_unlocked():
+    try:
+        with open(STATE, "r", encoding="utf-8") as f:
+            state = json.load(f)
+            if isinstance(state, dict):
+                return state
+    except Exception:
+        pass
+    return default_state()
+
+
+def save_state_unlocked(state):
+    os.makedirs(os.path.dirname(STATE) or ".", exist_ok=True)
+    tmp = STATE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(state, f)
+    os.replace(tmp, STATE)
+
+
+def init_state():
+    with STATE_LOCK:
+        if not os.path.exists(STATE):
+            save_state_unlocked(default_state())
+
+
+def mutate(fn):
+    with STATE_LOCK:
+        state = load_state_unlocked()
+        result = fn(state)
+        save_state_unlocked(state)
+        return result
+
+
+def record(key, value):
+    mutate(lambda state: state.setdefault(key, []).append(value))
+
+
+def pending_forms():
+    with STATE_LOCK:
+        return list(load_state_unlocked().get("pending_forms", []))
+
+
+def pending_permissions():
+    with STATE_LOCK:
+        return list(load_state_unlocked().get("pending_permissions", []))
+
+
+def session_model():
+    with STATE_LOCK:
+        session = load_state_unlocked().get("sessions", {}).get(SESSION_ID) or {}
+        return session.get("model") or {"providerID": "mock", "id": "mock"}
+
+
+def sse_write(wfile, event):
+    payload = ("data: " + json.dumps(event) + "\n\n").encode("utf-8")
+    with SSE_LOCK:
+        try:
+            wfile.write(payload)
+            wfile.flush()
+            return True
+        except Exception:
+            return False
+
+
+def sse_broadcast(event):
+    with SSE_LOCK:
+        clients = list(SSE_CLIENTS)
+    for wfile in clients:
+        if not sse_write(wfile, event):
+            with SSE_LOCK:
+                try:
+                    SSE_CLIENTS.remove(wfile)
+                except ValueError:
+                    pass
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        pass
+
+    def authorized(self):
+        expected = "Basic " + base64.b64encode(("opencode:" + PASSWORD).encode()).decode()
+        return self.headers.get("Authorization") == expected
+
+    def send_json(self, obj, code=200):
+        body = json.dumps(obj).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+        self.wfile.flush()
+
+    def do_GET(self):
+        if not self.authorized():
+            self.send_response(401)
+            self.end_headers()
+            return
+        path = self.path.split("?")[0]
+        if path == "/api/info":
+            self.send_json({"data": {"version": "mock"}})
+        elif path == "/api/session/ses_mock":
+            self.send_json({"data": {
+                "id": SESSION_ID,
+                "model": session_model(),
+            }})
+        elif path == "/api/session/ses_mock/permission":
+            self.send_json({"data": pending_permissions()})
+        elif path == "/api/session/ses_mock/form":
+            self.send_json({"data": pending_forms()})
+        elif path == "/api/event":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "keep-alive")
+            self.end_headers()
+            self.wfile.flush()
+            with SSE_LOCK:
+                SSE_CLIENTS.append(self.wfile)
+            sse_write(self.wfile, {"type": "server.connected"})
+            # Emit live-only forms once per mock lifetime. Reconnect hydration is
+            # covered by the persisted pending list above.
+            def emit_live(state):
+                if state.get("live_emitted"):
+                    return False
+                state["live_emitted"] = True
+                return True
+            if mutate(emit_live):
+                time.sleep(0.2)
+                sse_broadcast({"type": "form.created", "data": {"form": FORM_LIVE}})
+                sse_broadcast({"type": "form.created", "data": {"form": FORM_BAD}})
+            try:
+                while True:
+                    time.sleep(1.0)
+                    with SSE_LOCK:
+                        try:
+                            self.wfile.write(b": keepalive\n\n")
+                            self.wfile.flush()
+                        except Exception:
+                            break
+            except Exception:
+                pass
+            finally:
+                with SSE_LOCK:
+                    try:
+                        SSE_CLIENTS.remove(self.wfile)
+                    except ValueError:
+                        pass
+        elif path == "/__state":
+            with STATE_LOCK:
+                self.send_json(load_state_unlocked())
+        else:
+            self.send_json({"error": "not found"}, 404)
+
+    def do_POST(self):
+        if not self.authorized():
+            self.send_response(401)
+            self.end_headers()
+            return
+        length = int(self.headers.get("Content-Length", "0") or "0")
+        raw = self.rfile.read(length).decode("utf-8") if length else ""
+        try:
+            payload = json.loads(raw) if raw else {}
+        except Exception:
+            payload = {}
+        path = self.path.split("?")[0]
+        if path == "/api/session":
+            self.send_json({"data": {"id": SESSION_ID}})
+        elif path == "/api/session/ses_mock/model":
+            record("model_switches", payload)
+            self.send_json({})
+        elif path == "/api/session/ses_mock/prompt":
+            record("prompts", payload)
+            sse_broadcast({"type": "session.execution.started",
+                           "data": {"sessionID": SESSION_ID}})
+            sse_broadcast({"type": "session.text.delta",
+                           "data": {"sessionID": SESSION_ID,
+                                    "delta": "Hello from OpenCode mock"}})
+            sse_broadcast({"type": "session.text.ended",
+                           "data": {"sessionID": SESSION_ID,
+                                    "text": "Hello from OpenCode mock"}})
+            sse_broadcast({"type": "session.execution.succeeded",
+                           "data": {"sessionID": SESSION_ID}})
+            self.send_json({})
+        elif path.startswith("/api/session/ses_mock/form/") and path.endswith("/reply"):
+            form_id = path.split("/")[-2]
+            def settle(state):
+                state["pending_forms"] = [
+                    f for f in state.get("pending_forms", []) if f.get("id") != form_id
+                ]
+                state.setdefault("form_replies", []).append(
+                    {"formID": form_id, "answer": payload.get("answer")}
+                )
+            mutate(settle)
+            sse_broadcast({"type": "form.replied", "data": {
+                "id": form_id, "sessionID": SESSION_ID,
+                "answer": payload.get("answer"),
+            }})
+            self.send_json({})
+        elif path.startswith("/api/session/ses_mock/permission/") and path.endswith("/reply"):
+            request_id = path.split("/")[-2]
+            def settle_permission(state):
+                state["pending_permissions"] = [
+                    p for p in state.get("pending_permissions", [])
+                    if p.get("id") != request_id
+                ]
+                state.setdefault("permission_replies", []).append(
+                    {"requestID": request_id, "body": payload}
+                )
+            mutate(settle_permission)
+            sse_broadcast({"type": "permission.replied", "data": {
+                "sessionID": SESSION_ID, "requestID": request_id,
+                "reply": payload.get("decision"),
+            }})
+            self.send_json({})
+        else:
+            self.send_json({"error": "not found"}, 404)
+
+    def do_DELETE(self):
+        if not self.authorized():
+            self.send_response(401)
+            self.end_headers()
+            return
+        path = self.path.split("?")[0]
+        if path.startswith("/api/session/ses_mock/form/"):
+            form_id = path.split("/")[-1]
+            message = ""
+            if "message=" in self.path:
+                message = unquote_plus(self.path.split("message=", 1)[1])
+            def cancel(state):
+                state["pending_forms"] = [
+                    f for f in state.get("pending_forms", []) if f.get("id") != form_id
+                ]
+                state.setdefault("form_cancels", []).append(
+                    {"formID": form_id, "message": message}
+                )
+            mutate(cancel)
+            sse_broadcast({"type": "form.cancelled", "data": {
+                "id": form_id, "sessionID": SESSION_ID,
+            }})
+            self.send_json({})
+        else:
+            self.send_json({"error": "not found"}, 404)
+
+
+def main():
+    if len(sys.argv) < 2 or sys.argv[1] != "serve":
+        print("mock opencode only supports serve", file=sys.stderr)
+        return 1
+    port = None
+    args = sys.argv[2:]
+    for i, arg in enumerate(args):
+        if arg == "--port" and i + 1 < len(args):
+            port = int(args[i + 1])
+    if port is None:
+        print("mock opencode needs --port", file=sys.stderr)
+        return 1
+    init_state()
+    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    print(f"server listening on http://127.0.0.1:{port}", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

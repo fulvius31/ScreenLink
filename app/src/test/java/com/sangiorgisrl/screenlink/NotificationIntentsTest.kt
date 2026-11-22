@@ -25,6 +25,8 @@ class NotificationIntentsTest {
             NotificationIntents.OPEN_TRANSFERS,
             NotificationIntents.TERMINAL_DISCONNECT_ALL,
             NotificationIntents.TRANSFERS_CANCEL_ALL,
+            NotificationIntents.OPEN_AGENTS,
+            NotificationIntents.AGENTS_STOP_ALL,
         )
         assertEquals(
             codes.distinct().size,
@@ -40,8 +42,10 @@ class NotificationIntentsTest {
         // names a different component or is a different kind, so this is the check that
         // has to keep failing if someone reuses a code.
         assertTrue(
-            NotificationIntents.OPEN_TERMINAL != NotificationIntents.OPEN_TRANSFERS,
-            "the terminal tap and the copy tap must not share a request code",
+            NotificationIntents.OPEN_TERMINAL != NotificationIntents.OPEN_TRANSFERS &&
+                NotificationIntents.OPEN_TERMINAL != NotificationIntents.OPEN_AGENTS &&
+                NotificationIntents.OPEN_TRANSFERS != NotificationIntents.OPEN_AGENTS,
+            "the terminal, copy and agent taps must not share a request code",
         )
     }
 }

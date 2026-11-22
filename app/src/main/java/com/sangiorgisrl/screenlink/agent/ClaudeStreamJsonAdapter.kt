@@ -1,0 +1,424 @@
+package com.sangiorgisrl.screenlink.agent
+
+import android.util.Log
+import com.jcraft.jsch.Session
+import com.sangiorgisrl.screenlink.ssh.SshClient
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Claude Code print-mode adapter. The CLI is kept alive with streaming JSONL
+ * input, so follow-up prompts, interrupts and permission approvals all happen on
+ * one process; `--resume` reopens a persisted Claude session after a reconnect.
+ */
+class ClaudeStreamJsonAdapter(
+    private val ssh: SshClient,
+    private val sshSession: Session,
+    private val agent: AgentSession,
+    private val sink: AgentEventSink,
+) : AgentAdapter {
+
+    companion object {
+        private const val TAG = "ClaudeAgent"
+        /** SDK initialization can include hooks/MCP startup, not just a handshake. */
+        private const val INIT_TIMEOUT_MS = 120_000L
+    }
+
+    private val ids = RequestIds()
+    private val state = ClaudeStreamJsonProtocol.State()
+    private val pendingControl = ConcurrentHashMap<String, CompletableDeferred<JSONObject>>()
+    private val permissionSuggestions = ConcurrentHashMap<String, JSONArray>()
+    private val permissionToolUseIds = ConcurrentHashMap<String, String>()
+    private val questionInputs = ConcurrentHashMap<String, JSONObject>()
+    private val questionTextById = ConcurrentHashMap<String, Map<String, String>>()
+    private val closed = AtomicBoolean(false)
+    private val processClosed = AtomicBoolean(false)
+    private var channel: SshLineChannel? = null
+    private var connected = false
+
+    override val events: Flow<AgentEvent> = sink.events
+    override val remoteSessionId: String? get() = state.sessionId ?: agent.remoteSessionId
+
+    override suspend fun connect() = withContext(Dispatchers.IO) {
+        if (connected) return@withContext
+        val newId = if (agent.remoteSessionId.isNullOrBlank()) agent.id else null
+        val binaryPath = AgentBinaryResolver.resolve(ssh, sshSession, agent.harness)
+        val command = AgentCommandBuilder.claudeStreamJson(
+            workspace = agent.workspace,
+            permissionMode = agent.permissionMode,
+            model = agent.model,
+            remoteSessionId = agent.remoteSessionId,
+            newSessionId = newId,
+            binaryPath = binaryPath,
+        )
+        val exec = ssh.openExecChannel(sshSession, command, pty = false)
+        val lineChannel = SshLineChannel(exec)
+        channel = lineChannel
+        lineChannel.startReader(
+            onLine = ::onLine,
+            onError = { message ->
+                // A single overlong line is dropped by SshLineChannel, but the
+                // stream remains usable; do not turn a huge tool output into a
+                // dead session. Transport exceptions are reported by onClosed,
+                // which has the stderr tail and exit status.
+                if (message.contains("overlong line")) {
+                    sink.offer(AgentEvent.Error(message = message, terminal = false))
+                }
+            },
+            onClosed = ::onClosed,
+        )
+
+        // The SDK sends this before prompts. Older CLIs may reject it; that is not
+        // fatal because the user-message stream still works.
+        val initId = ids.nextString("init")
+        val initResponse = sendControlAndAwait(
+            ClaudeStreamJsonProtocol.initializeRequest(initId),
+            initId,
+            INIT_TIMEOUT_MS,
+        )
+        if (initResponse != null && initResponse.optString("subtype") == "error") {
+            sink.offer(
+                AgentEvent.Status(
+                    text = "Claude did not accept the SDK initialize handshake; continuing",
+                    kind = AgentStatusKind.CLAUDE_INIT_FALLBACK,
+                )
+            )
+        }
+        replayPendingControlRequests(initResponse)
+
+        // Modern Claude Code does not emit system/init until the first prompt.
+        // A successful initialize handshake and a live stdio channel are the
+        // readiness signal; the session id is learned from system/init on the
+        // first turn and persisted by the service when SessionStarted arrives.
+        if (processClosed.get() || !lineChannel.isOpen) {
+            val tail = lineChannel.stderrTail().takeIf { it.isNotBlank() }
+                ?.let { ": ${it.take(2_000)}" }.orEmpty()
+            throw AgentException("Claude process closed during startup$tail")
+        }
+        connected = true
+    }
+
+    override suspend fun sendPrompt(text: String) = withContext(Dispatchers.IO) {
+        if (!connected || closed.get()) throw AgentException("Claude session is not connected")
+        val lineChannel = channel ?: throw AgentException("Claude channel is closed")
+        val sessionId = state.sessionId ?: agent.remoteSessionId.orEmpty()
+        lineChannel.sendLine(ClaudeStreamJsonProtocol.userMessage(text, sessionId))
+    }
+
+    override suspend fun respondApproval(id: String, decision: ApprovalDecision) =
+        withContext(Dispatchers.IO) {
+            if (questionInputs.containsKey(id)) {
+                throw AgentException("This Claude request needs structured answers, not an approval")
+            }
+            val lineChannel = channel ?: throw AgentException("Claude session is not connected")
+            val suggestions = permissionSuggestions[id]
+            val sessionScoped = suggestions?.let { raw ->
+                JSONArray().apply {
+                    for (i in 0 until raw.length()) {
+                        val item = raw.optJSONObject(i) ?: continue
+                        // "Allow for session" must not silently write a user-wide
+                        // permission rule. Every suggestion is re-scoped here.
+                        put(JSONObject(item.toString()).apply { put("destination", "session") })
+                    }
+                }
+            }
+            if (decision == ApprovalDecision.ALLOW_SESSION &&
+                (sessionScoped == null || sessionScoped.length() == 0)
+            ) {
+                throw AgentException("Claude did not provide a session-scoped permission rule")
+            }
+            // Do not drop the suggestions until the write succeeds; otherwise a
+            // transport failure would make the still-pending card unanswerable.
+            lineChannel.sendLine(
+                ClaudeStreamJsonProtocol.approvalResponse(
+                    id,
+                    decision,
+                    sessionScoped,
+                    toolUseId = permissionToolUseIds[id],
+                )
+            )
+            permissionSuggestions.remove(id)
+            permissionToolUseIds.remove(id)
+            Unit
+        }
+
+    override suspend fun respondUserInput(
+        id: String,
+        answers: Map<String, List<String>>,
+    ) = withContext(Dispatchers.IO) {
+        val input = questionInputs[id]
+            ?: throw AgentException("This Claude question is no longer pending")
+        val texts = questionTextById[id]
+            ?: throw AgentException("Claude did not identify its questions")
+        val normalized = answers.mapValues { (_, values) ->
+            values.map { it.trim() }.filter { it.isNotEmpty() }
+        }.filterValues { it.isNotEmpty() }
+        if (texts.keys.any { normalized[it].isNullOrEmpty() }) {
+            throw AgentException("Answer every Claude question before sending")
+        }
+        val wireAnswers = JSONObject().apply {
+            normalized.forEach { (questionId, values) ->
+                val text = texts[questionId]
+                    ?: throw AgentException("Claude did not identify question $questionId")
+                put(text, values.joinToString(","))
+            }
+        }
+        val updatedInput = JSONObject(input.toString()).apply {
+            put("answers", wireAnswers)
+        }
+        val lineChannel = channel ?: throw AgentException("Claude session is not connected")
+        lineChannel.sendLine(
+            ClaudeStreamJsonProtocol.questionResponse(
+                id,
+                updatedInput,
+                permissionToolUseIds[id],
+            )
+        )
+        questionInputs.remove(id)
+        questionTextById.remove(id)
+        permissionToolUseIds.remove(id)
+        permissionSuggestions.remove(id)
+        Unit
+    }
+
+    override suspend fun interrupt() = withContext(Dispatchers.IO) {
+        if (channel == null) return@withContext
+        val requestId = ids.nextString("interrupt")
+        val response = sendControlAndAwait(
+            ClaudeStreamJsonProtocol.interruptRequest(requestId),
+            requestId,
+            5_000L,
+        ) ?: throw AgentException("Claude did not acknowledge the interrupt in time")
+        if (response.optString("subtype") == "error") {
+            throw AgentException(
+                "Claude could not interrupt the turn: ${response.optString("error")}"
+            )
+        }
+    }
+
+    override fun close() {
+        if (!closed.compareAndSet(false, true)) return
+        pendingControl.values.forEach { it.cancel() }
+        pendingControl.clear()
+        permissionSuggestions.clear()
+        permissionToolUseIds.clear()
+        questionInputs.clear()
+        questionTextById.clear()
+        runCatching { channel?.close() }
+        channel = null
+        connected = false
+    }
+
+    private fun onLine(line: String) {
+        val json = runCatching { JSONObject(line) }.getOrNull()
+        if (json == null) {
+            Log.w(TAG, "Ignoring a non-JSON Claude line")
+            return
+        }
+        when (json.optString("type")) {
+            "control_response" -> {
+                val response = json.optJSONObject("response") ?: JSONObject()
+                val requestId = response.optString("request_id")
+                if (requestId.isNotBlank()) {
+                    pendingControl[requestId]?.complete(response)
+                }
+                return
+            }
+            "control_request" -> {
+                val request = json.optJSONObject("request")
+                val requestId = json.optString("request_id").takeIf { it.isNotBlank() }
+                when {
+                    request?.optString("subtype") == "can_use_tool" && requestId != null -> {
+                        val toolName = request.optString("tool_name")
+                        val toolUseId = request.optString("tool_use_id")
+                            .takeIf { it.isNotBlank() }
+                        if (toolUseId != null) permissionToolUseIds[requestId] = toolUseId
+                        permissionSuggestions.remove(requestId)
+                        questionInputs.remove(requestId)
+                        questionTextById.remove(requestId)
+                        if (toolName == ClaudeStreamJsonProtocol.ASK_USER_QUESTION) {
+                            val input = request.optJSONObject("input") ?: JSONObject()
+                            questionInputs[requestId] = input
+                            if (ClaudeStreamJsonProtocol.questionsOf(input).isEmpty()) {
+                                runCatching {
+                                    channel?.sendLine(
+                                        ClaudeStreamJsonProtocol.approvalResponse(
+                                            requestId,
+                                            ApprovalDecision.DENY,
+                                            toolUseId = toolUseId,
+                                            denialMessage =
+                                                "ScreenLink cannot render this Claude question",
+                                        )
+                                    )
+                                }.onFailure {
+                                    sink.offer(
+                                        AgentEvent.Error(
+                                            message = "Could not decline a Claude question request: ${it.message}"
+                                        )
+                                    )
+                                }
+                                sink.offer(
+                                    AgentEvent.Status(
+                                        text = "Claude sent a question request with no answerable questions",
+                                        kind = AgentStatusKind.CLAUDE_INTERACTION_UNSUPPORTED,
+                                        arg1 = toolName,
+                                    )
+                                )
+                                questionInputs.remove(requestId)
+                                permissionToolUseIds.remove(requestId)
+                                return
+                            }
+                        } else if (request.optBoolean("requires_user_interaction", false)) {
+                            // The tool's own card is the only way to answer it.
+                            // Do not park the turn on a card this app cannot render.
+                            runCatching {
+                                channel?.sendLine(
+                                    ClaudeStreamJsonProtocol.approvalResponse(
+                                        requestId,
+                                        ApprovalDecision.DENY,
+                                        toolUseId = toolUseId,
+                                        denialMessage =
+                                            "ScreenLink cannot render this interactive Claude tool",
+                                    )
+                                )
+                            }.onFailure {
+                                sink.offer(
+                                    AgentEvent.Error(
+                                        message = "Could not decline a Claude interactive tool request: ${it.message}"
+                                    )
+                                )
+                            }
+                            sink.offer(
+                                AgentEvent.Status(
+                                    text = "Claude requested an interactive tool that ScreenLink cannot render",
+                                    kind = AgentStatusKind.CLAUDE_INTERACTION_UNSUPPORTED,
+                                    arg1 = toolName,
+                                )
+                            )
+                            permissionToolUseIds.remove(requestId)
+                            return
+                        } else {
+                            val suggestions = ClaudeStreamJsonProtocol.permissionSuggestions(json)
+                            val suppress = request.optBoolean("suppress_always_allow_rule", false)
+                            if (suggestions != null && !suppress) {
+                                permissionSuggestions[requestId] = suggestions
+                            }
+                        }
+                    }
+                    request?.optString("subtype") == "elicitation" && requestId != null -> {
+                        runCatching {
+                            channel?.sendLine(ClaudeStreamJsonProtocol.elicitationDecline(requestId))
+                        }.onFailure {
+                            sink.offer(AgentEvent.Error(message = "Could not decline a Claude MCP input request"))
+                        }
+                        sink.offer(
+                            AgentEvent.Status(
+                                text = "Claude declined an MCP input request that ScreenLink does not render",
+                                kind = AgentStatusKind.CLAUDE_ELICITATION_DECLINED,
+                            )
+                        )
+                    }
+                }
+            }
+            "control_cancel_request" -> {
+                val requestId = json.optString("request_id").takeIf { it.isNotBlank() }
+                if (requestId != null) {
+                    permissionSuggestions.remove(requestId)
+                    permissionToolUseIds.remove(requestId)
+                    questionInputs.remove(requestId)
+                    questionTextById.remove(requestId)
+                }
+            }
+        }
+        val events = ClaudeStreamJsonProtocol.parse(json, state)
+        for (event in events) {
+            if (event is AgentEvent.ApprovalRequest &&
+                event.approval.kind == AgentApprovalKind.USER_INPUT
+            ) {
+                questionTextById[event.approval.id] = event.approval.questions
+                    .associate { it.id to it.question }
+            }
+            if (event is AgentEvent.ApprovalResolved && event.decision == null) {
+                permissionSuggestions.remove(event.approvalId)
+                permissionToolUseIds.remove(event.approvalId)
+                questionInputs.remove(event.approvalId)
+                questionTextById.remove(event.approvalId)
+            }
+            sink.offer(event)
+        }
+    }
+
+    /**
+     * Claude's initialize response re-arms in-flight permission, dialog and MCP
+     * elicitation requests when a client joins a session that is already blocked.
+     * Feed those envelopes through the same parser as live control requests.
+     */
+    private fun replayPendingControlRequests(response: JSONObject?) {
+        if (response == null) return
+        listOf(
+            "pending_permission_requests",
+            "pending_user_dialog_requests",
+            "pending_elicitation_requests",
+        ).forEach { key ->
+            val pending = response.optJSONArray(key) ?: return@forEach
+            for (i in 0 until pending.length()) {
+                val request = pending.optJSONObject(i) ?: continue
+                onLine(request.toString())
+            }
+        }
+    }
+
+    private fun onClosed() {
+        if (closed.get()) return
+        processClosed.set(true)
+        val tail = channel?.stderrTail().orEmpty()
+        val detail = tail.takeIf { it.isNotBlank() }?.let { ": ${it.take(2_000)}" }.orEmpty()
+        val exit = channel?.awaitExitStatus() ?: -1
+        if (exit == 0) {
+            sink.offer(
+                AgentEvent.Status(
+                    text = "Claude process ended",
+                    kind = AgentStatusKind.PROCESS_ENDED,
+                )
+            )
+        } else {
+            sink.offer(AgentEvent.Error(message = "Claude process closed$detail"))
+        }
+        sink.close()
+        // A transport closure is not coroutine cancellation. Complete the
+        // waiters exceptionally so startup/reconnect surfaces a real ERROR
+        // instead of looking like a user-requested shutdown.
+        pendingControl.values.forEach {
+            it.completeExceptionally(AgentException("Claude process closed"))
+        }
+        pendingControl.clear()
+        permissionSuggestions.clear()
+        permissionToolUseIds.clear()
+        questionInputs.clear()
+        questionTextById.clear()
+        connected = false
+    }
+
+    private suspend fun sendControlAndAwait(
+        line: String,
+        requestId: String,
+        timeoutMs: Long,
+    ): JSONObject? {
+        val lineChannel = channel ?: throw AgentException("Claude channel is not open")
+        val deferred = CompletableDeferred<JSONObject>()
+        pendingControl[requestId] = deferred
+        return try {
+            lineChannel.sendLine(line)
+            withTimeoutOrNull(timeoutMs) { deferred.await() }
+        } finally {
+            pendingControl.remove(requestId)
+        }
+    }
+}

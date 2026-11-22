@@ -11,20 +11,28 @@ ksp {
     arg("room.schemaLocation", "$projectDir/schemas")
 }
 
+// A release build is only signed when the caller supplies a private keystore.
+// The checked-in sideload key remains debug-only; without these properties the
+// release artifact is intentionally left unsigned.
+val releaseKeystorePath = providers.gradleProperty("screenlink.releaseKeystore")
+val releaseStorePassword = providers.gradleProperty("screenlink.releaseStorePassword")
+val releaseKeyAlias = providers.gradleProperty("screenlink.releaseKeyAlias")
+val releaseKeyPassword = providers.gradleProperty("screenlink.releaseKeyPassword")
+
 android {
     namespace = "com.sangiorgisrl.screenlink"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.sangiorgisrl.screenlink"
         minSdk = 26
-        targetSdk = 35
+        targetSdk = 36
         // The counter only ever goes up, so no installed build can look "newer" than
         // one published after it. Bump versionCode on every release; versionName is
         // what the v* tag has to match (release.yml checks it twice, source and built
         // APK). v1.0.0 was the first public release, at versionCode 1.
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 3
+        versionName = "1.1.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -52,6 +60,16 @@ android {
             keyAlias = "screenlink"
             keyPassword = storePassword
         }
+
+        // Optional private release signing. No key is checked in for this config.
+        if (releaseKeystorePath.isPresent) {
+            create("release") {
+                storeFile = rootProject.file(releaseKeystorePath.get())
+                storePassword = releaseStorePassword.get()
+                keyAlias = releaseKeyAlias.get()
+                keyPassword = releaseKeyPassword.orNull ?: releaseStorePassword.get()
+            }
+        }
     }
 
     buildTypes {
@@ -70,6 +88,9 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            if (releaseKeystorePath.isPresent) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 
@@ -113,9 +134,11 @@ android {
     }
 
     lint {
-        // These four checks are "a newer version exists" advisories; the SDK and
+        // These checks are "a newer version exists" advisories; the SDK and
         // dependency versions are a deliberate, separately-controlled choice (see
-        // README "Tech"), not lint defects. Every other warning/error fails the build.
+        // README "Tech"), not lint defects. targetSdk 36 is the latest stable API;
+        // API 37 is a preview and is intentionally not targeted. Every other
+        // warning/error fails the build.
         disable += setOf(
             "GradleDependency",
             "NewerVersionAvailable",
@@ -154,9 +177,9 @@ dependencies {
     ksp("androidx.room:room-compiler:2.8.4")
 
     // SSH (pure-Java SSH client, reused from the mwiede/jsch fork of JSch)
-    implementation("com.github.mwiede:jsch:0.2.26")
+    implementation("com.github.mwiede:jsch:2.28.8")
     // Portable crypto provider so SSH ciphers work reliably on stock Android runtimes.
-    implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
+    implementation("org.bouncycastle:bcprov-jdk18on:1.86")
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.1")
 
@@ -166,7 +189,6 @@ dependencies {
     // in the chain as the fallback (see speech/ChainedSpeechEngine.kt).
     implementation("com.google.mlkit:genai-speech-recognition:1.0.0-alpha1")
 
-    implementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-tooling")
 
     // --- Unit tests (JVM): JUnit 5 (Jupiter) ONLY - EPL-free classpath ---------
@@ -177,6 +199,9 @@ dependencies {
     // Android platform runner, a dev-only tool, never shipped.
     testImplementation(platform("org.junit:junit-bom:5.11.4"))
     testImplementation("org.junit.jupiter:junit-jupiter")
+    // Real org.json for pure-JVM protocol tests. Android's unit-test android.jar
+    // only carries stubs; the app's production implementation is the platform one.
+    testImplementation("org.json:json:20240303")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 
     // --- Instrumented tests (need a device/emulator + a reachable SSH server) ---
@@ -191,4 +216,20 @@ dependencies {
     // MigrationTestHelper + FrameworkSQLiteOpenHelperFactory for the Room migration suite.
     androidTestImplementation("androidx.room:room-testing:2.8.4")
     androidTestImplementation("androidx.sqlite:sqlite-framework:2.4.0")
+}
+
+// Room 2.8's migration-testing artifact uses kotlinx-serialization 1.8.1, while the
+// Compose BOM used by the instrumented test classpath constrains serialization to
+// 1.7.3. Mixing the generated 1.8.1 serializer metadata with the 1.7.3 runtime is
+// exactly what produced the AbstractMethodError in RoomMigrationTest. Keep the
+// production classpath untouched and align only the on-device test configurations.
+configurations.configureEach {
+    if (name.contains("AndroidTest", ignoreCase = true)) {
+        resolutionStrategy.force(
+            "org.jetbrains.kotlinx:kotlinx-serialization-core:1.8.1",
+            "org.jetbrains.kotlinx:kotlinx-serialization-core-jvm:1.8.1",
+            "org.jetbrains.kotlinx:kotlinx-serialization-json:1.8.1",
+            "org.jetbrains.kotlinx:kotlinx-serialization-json-jvm:1.8.1",
+        )
+    }
 }

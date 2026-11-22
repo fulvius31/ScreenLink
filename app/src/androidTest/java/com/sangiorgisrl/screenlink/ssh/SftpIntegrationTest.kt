@@ -71,7 +71,18 @@ class SftpIntegrationTest {
     )
 
     private fun serverReachable(): Boolean = try {
-        ssh.connect(conn()).let { session -> ssh.exec(session, "echo ok"); session.disconnect() }
+        // Probe with the same credential openLive() uses: conn() has no password,
+        // so a password-less connect would only prove the port is open, not that
+        // the key the tests depend on is accepted.
+        val session = ssh.connect(
+            conn(),
+            keys = listOf(keyCredential("it-ed25519", keyFromAssets("test_ed25519"))),
+        )
+        try {
+            ssh.exec(session, "echo ok")
+        } finally {
+            session.disconnect()
+        }
         true
     } catch (_: Exception) {
         false

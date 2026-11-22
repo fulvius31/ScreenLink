@@ -354,7 +354,11 @@ class TerminalSessionService : Service() {
                                     ),
                                 )
                             }
-                            stopSelfAndFinish()
+                            // The terminal has already marked itself finished and
+                            // started its own cleanup. shutdown() is idempotent and
+                            // makes sure the runner cannot be removed while the SSH
+                            // session/channel is still alive.
+                            shutdown()
                         },
                     )
                     openedTerminal = terminal
@@ -373,8 +377,10 @@ class TerminalSessionService : Service() {
                     termSession = null
                     throw e
                 } catch (e: Exception) {
+                    runCatching { openedTerminal?.finishIfRunning() }
                     runCatching { openedSession?.disconnect() }
                     jschSession = null
+                    termSession = null
                     LiveTerminalStore.updateTab(tabId, LiveTerminalStore.SessionState.Error(friendlySshError(e)))
                     stopSelfAndFinish()
                 }

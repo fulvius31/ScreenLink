@@ -33,6 +33,7 @@
     <application
         android:name=".ScreenLinkApp"
         android:allowBackup="false"
+        android:networkSecurityConfig="@xml/network_security_config"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
@@ -76,6 +77,13 @@
 
         <service
             android:name=".session.TerminalSessionService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <!-- Owns live Codex / Claude Code / OpenCode transports, separate from the
+             terminal service so an agent can keep running while a shell tab is open. -->
+        <service
+            android:name=".session.AgentSessionService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 

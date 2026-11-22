@@ -82,6 +82,9 @@ class SshTermSession(
     @Volatile
     private var finished = false
 
+    /** Ensures the channel/session/writer are torn down exactly once. */
+    private val cleanupStarted = AtomicBoolean(false)
+
     /** The initial command is sent exactly once, when the remote shell is confirmed alive. */
     private val initialCommandSent = AtomicBoolean(false)
 
@@ -93,7 +96,7 @@ class SshTermSession(
     }
 
     override fun onEmulatorInitialized() {
-        Log.d(LOG_TAG, "onEmulatorInitialized columns=${columns} rows=${rows} command=$initialCommand")
+        Log.d(LOG_TAG, "onEmulatorInitialized columns=${columns} rows=${rows}")
         pushPtySize()
         startReader()
         if (!initialCommand.isNullOrBlank()) {
@@ -163,9 +166,8 @@ class SshTermSession(
     private fun onTransportClosed() {
         if (finished) return
         finished = true
-        mainHandler.removeCallbacksAndMessages(null)
         Log.d(LOG_TAG, "onTransportClosed")
-        onFinished?.invoke()
+        cleanupTransport()
     }
 
     /** Send the initial (attach/create) command exactly once, off the main thread. */
@@ -174,7 +176,7 @@ class SshTermSession(
         if (command.isBlank()) return
         if (!initialCommandSent.compareAndSet(false, true)) return
         if (finished) return
-        Log.d(LOG_TAG, "sendRemoteCommand '$command'")
+        Log.d(LOG_TAG, "sendRemoteCommand")
         sendToRemote((command + "\r").toByteArray(Charsets.UTF_8))
     }
 
@@ -236,9 +238,8 @@ class SshTermSession(
     private fun closeOnStall() {
         if (finished) return
         finished = true
-        mainHandler.removeCallbacksAndMessages(null)
         Log.w(LOG_TAG, "closeOnStall")
-        mainHandler.post { onFinished?.invoke() }
+        cleanupTransport()
     }
 
     override fun write(data: ByteArray, offset: Int, count: Int) {
@@ -251,27 +252,29 @@ class SshTermSession(
     override fun finishIfRunning() {
         if (finished) return
         finished = true
-        mainHandler.removeCallbacksAndMessages(null)
         Log.d(LOG_TAG, "finishIfRunning")
-        try {
-            writer.execute {
-                try {
-                    channel.disconnect()
-                } catch (_: Exception) {
-                    // Ignore.
-                }
-                try {
-                    channel.session.disconnect()
-                } catch (_: Exception) {
-                    // Ignore.
-                }
-                mainHandler.post { onFinished?.invoke() }
-            }
-        } catch (e: Exception) {
-            // Writer already gone - signal completion anyway.
+        cleanupTransport()
+    }
+
+    /**
+     * Tear down the SSH transport off the main thread, then report completion once.
+     *
+     * This is shared by the stall path, the remote-close path, and explicit user
+     * disconnect. The old stall/remote-close paths only signalled [onFinished], which
+     * removed the runner without disconnecting the channel, session, or writer.
+     */
+    private fun cleanupTransport() {
+        if (!cleanupStarted.compareAndSet(false, true)) return
+        mainHandler.removeCallbacksAndMessages(null)
+        Thread {
+            runCatching { channel.disconnect() }
+            runCatching { channel.session.disconnect() }
+            writer.shutdownNow()
             mainHandler.post { onFinished?.invoke() }
-            Log.w(LOG_TAG, "final disconnect submit failed", e)
+        }.apply {
+            isDaemon = true
+            name = "screenlink-ssh-cleanup"
+            start()
         }
-        writer.shutdown()
     }
 }

@@ -35,4 +35,10 @@ object NotificationIntents {
 
     /** The "Stop all" action on the copy notification. */
     const val TRANSFERS_CANCEL_ALL: Int = 3
+
+    /** Tap the agent notification: open the agent sessions screen. */
+    const val OPEN_AGENTS: Int = 4
+
+    /** The "Stop all" action on the agent notification. */
+    const val AGENTS_STOP_ALL: Int = 5
 }

@@ -33,6 +33,7 @@ import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.SmartToy
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Check
@@ -107,6 +108,8 @@ fun HomeScreen(
      * carries the permanent top-bar entry with the badge.
      */
     onOpenTransfers: () -> Unit,
+    /** Open the native AI-agent hub (Codex / Claude Code / OpenCode). */
+    onOpenAgents: () -> Unit,
 ) {
     val connections by viewModel.connections.collectAsStateWithLifecycle()
     val transferJobs by viewModel.transfers.collectAsStateWithLifecycle()
@@ -170,6 +173,7 @@ fun HomeScreen(
                 onOpenTerminal = onOpenTerminal,
                 transferSummary = transferSummary,
                 onOpenTransfers = onOpenTransfers,
+                onOpenAgents = onOpenAgents,
             )
         }
     }
@@ -194,6 +198,7 @@ private fun HomeContent(
     onOpenTerminal: () -> Unit,
     transferSummary: TransferQueueView.Summary,
     onOpenTransfers: () -> Unit,
+    onOpenAgents: () -> Unit,
 ) {
     Column(modifier = modifier.padding(horizontal = 20.dp)) {
         Spacer(Modifier.height(24.dp))
@@ -339,6 +344,47 @@ private fun HomeContent(
             }
             Spacer(Modifier.height(16.dp))
         }
+
+        // --- Native AI agents -------------------------------------------------
+        // A permanent entry point, not only a "something is running" card: the
+        // harnesses and their saved sessions live on their own screen, and Home is
+        // where the user looks for them.
+        Card(
+            onClick = onOpenAgents,
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    Icons.Outlined.SmartToy,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.home_open_agents),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
+                    Text(
+                        text = stringResource(R.string.home_agents_help),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = Emphasis.MEDIUM_ALPHA),
+                    )
+                }
+                Icon(
+                    Icons.AutoMirrored.Outlined.ArrowForward,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                )
+            }
+        }
+        Spacer(Modifier.height(16.dp))
 
         if (recents.isNotEmpty()) {
             Text(

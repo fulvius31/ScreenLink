@@ -6,6 +6,7 @@ import com.jcraft.jsch.Session
 import com.sangiorgisrl.screenlink.data.SshConnection
 import com.sangiorgisrl.screenlink.data.SshKeyCredential
 import com.sangiorgisrl.screenlink.ssh.SshConnector
+import java.util.UUID
 import java.util.Vector
 
 /**
@@ -92,8 +93,41 @@ class SftpTransport(
     }
 
     override fun upload(source: LocalSource, remotePath: String, progress: ProgressListener) {
-        source.open().use { input ->
-            channel.put(CountingInputStream(input, progress), remotePath, ChannelSftp.OVERWRITE)
+        val parent = RemotePaths.parent(remotePath) ?: RemotePaths.ROOT
+        val leaf = RemotePaths.leafName(remotePath)
+        // Upload to a random app-owned name, then rename. A failed transfer leaves
+        // only this temporary file (which we remove), never a truncated destination.
+        val temporaryPath = RemotePaths.join(
+            parent,
+            ".$leaf.screenlink-${UUID.randomUUID()}.part",
+        )
+        try {
+            source.open().use { input ->
+                channel.put(
+                    CountingInputStream(input, progress),
+                    temporaryPath,
+                    ChannelSftp.OVERWRITE,
+                )
+            }
+            // The queue proved the name was free before starting, but another
+            // process can create it during the upload. Prefer the atomic OpenSSH
+            // hardlink extension; on servers without it, fall back to a last-moment
+            // existence check + rename (documented as a narrow residual race).
+            val method = SftpCommitPolicy.commit(
+                leaf = leaf,
+                hardlink = { channel.hardlink(temporaryPath, remotePath) },
+                exists = { exists(remotePath) },
+                rename = { channel.rename(temporaryPath, remotePath) },
+            )
+            if (method == SftpCommitMethod.Hardlink) {
+                // The destination now has the same inode; only the temporary name is
+                // left to remove. Failure here leaves an app-owned .part file, not a
+                // second copy of the user's data.
+                runCatching { channel.rm(temporaryPath) }
+            }
+        } catch (e: Exception) {
+            runCatching { channel.rm(temporaryPath) }
+            throw e
         }
     }
 

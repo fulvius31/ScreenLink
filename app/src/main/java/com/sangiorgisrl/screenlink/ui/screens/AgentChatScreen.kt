@@ -1,0 +1,2138 @@
+package com.sangiorgisrl.screenlink.ui.screens
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.ArrowUpward
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.LinkOff
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.SmartToy
+import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ScaffoldDefaults
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.paneTitle
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.union
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.sangiorgisrl.screenlink.R
+import com.sangiorgisrl.screenlink.agent.AgentApproval
+import com.sangiorgisrl.screenlink.agent.AgentApprovalKind
+import com.sangiorgisrl.screenlink.agent.AgentForm
+import com.sangiorgisrl.screenlink.agent.AgentFormError
+import com.sangiorgisrl.screenlink.agent.AgentFormField
+import com.sangiorgisrl.screenlink.agent.AgentFormFieldType
+import com.sangiorgisrl.screenlink.agent.AgentFormValue
+import com.sangiorgisrl.screenlink.agent.AgentFormValidation
+import com.sangiorgisrl.screenlink.agent.AgentSession
+import com.sangiorgisrl.screenlink.agent.AgentSessionStatus
+import com.sangiorgisrl.screenlink.agent.AgentTimeline
+import com.sangiorgisrl.screenlink.agent.AgentTimelineEntry
+import com.sangiorgisrl.screenlink.agent.ApprovalDecision
+import com.sangiorgisrl.screenlink.i18n.resolve
+import com.sangiorgisrl.screenlink.ui.adaptive.AdaptiveContent
+import com.sangiorgisrl.screenlink.ui.theme.Emphasis
+import com.sangiorgisrl.screenlink.ui.theme.statusColors
+import com.sangiorgisrl.screenlink.ui.viewmodel.AgentChatViewModel
+import java.text.DateFormat
+import java.util.Date
+import java.util.Locale
+import kotlinx.coroutines.launch
+
+private val StringMapSaver = listSaver<Map<String, String>, String>(
+    save = { map -> map.entries.flatMap { listOf(it.key, it.value) } },
+    restore = { values -> values.chunked(2).filter { it.size == 2 }.associate { it[0] to it[1] } },
+)
+
+private val StringListMapSaver = listSaver<Map<String, List<String>>, String>(
+    save = { map -> map.entries.flatMap { (key, values) ->
+        listOf(key, values.size.toString()) + values
+    } },
+    restore = { values ->
+        buildMap {
+            var i = 0
+            while (i + 1 < values.size) {
+                val key = values[i]
+                val count = values[i + 1].toIntOrNull()?.coerceAtLeast(0) ?: 0
+                i += 2
+                val items = (0 until count).mapNotNull { values.getOrNull(i + it) }
+                i += count
+                put(key, items)
+            }
+        }
+    },
+)
+
+/**
+ * Keep ordinary question drafts across rotation, but never persist secret answers
+ * into saved instance state.
+ */
+@Composable
+private fun rememberAnswerMap(
+    key: String,
+    persist: Boolean,
+    initial: Map<String, String> = emptyMap(),
+): MutableState<Map<String, String>> =
+    if (persist) {
+        rememberSaveable(key, stateSaver = StringMapSaver) { mutableStateOf(initial) }
+    } else {
+        remember(key) { mutableStateOf(initial) }
+    }
+
+@Composable
+private fun rememberSelectedOptions(
+    key: String,
+    persist: Boolean,
+    initial: Map<String, List<String>> = emptyMap(),
+): MutableState<Map<String, List<String>>> =
+    if (persist) {
+        rememberSaveable(key, stateSaver = StringListMapSaver) { mutableStateOf(initial) }
+    } else {
+        remember(key) { mutableStateOf(initial) }
+    }
+
+private val BooleanMapSaver = listSaver<Map<String, Boolean>, String>(
+    save = { map -> map.entries.flatMap { listOf(it.key, it.value.toString()) } },
+    restore = { values ->
+        values.chunked(2)
+            .filter { it.size == 2 }
+            .associate { it[0] to it[1].toBoolean() }
+    },
+)
+
+@Composable
+private fun rememberBooleanMap(
+    key: String,
+    persist: Boolean,
+    initial: Map<String, Boolean> = emptyMap(),
+): MutableState<Map<String, Boolean>> =
+    if (persist) {
+        rememberSaveable(key, stateSaver = BooleanMapSaver) { mutableStateOf(initial) }
+    } else {
+        remember(key) { mutableStateOf(initial) }
+    }
+
+/** Initial free-text/number/custom values for an OpenCode form. */
+private fun initialFormText(
+    form: AgentForm,
+    defaults: Map<String, AgentFormValue>,
+): Map<String, String> = buildMap {
+    for (field in form.fields) {
+        val value = defaults[field.key]
+        when (field.type) {
+            AgentFormFieldType.STRING -> {
+                val text = (value as? AgentFormValue.Text)?.value ?: continue
+                when {
+                    field.options.isEmpty() -> put(field.key, text)
+                    field.custom && field.options.none { it.value == text } ->
+                        put(field.key, text)
+                }
+            }
+            AgentFormFieldType.NUMBER,
+            AgentFormFieldType.INTEGER -> {
+                val number = (value as? AgentFormValue.NumberValue)?.value ?: continue
+                val formatted = formatFormNumber(number)
+                if (formatted.isNotEmpty()) put(field.key, formatted)
+            }
+            AgentFormFieldType.MULTISELECT -> {
+                val selections = (value as? AgentFormValue.Selections)?.values ?: continue
+                if (!field.custom) continue
+                val allowed = field.options.map { it.value }.toSet()
+                selections.firstOrNull { it !in allowed }?.let { put(field.key, it) }
+            }
+            AgentFormFieldType.BOOLEAN,
+            AgentFormFieldType.EXTERNAL -> Unit
+        }
+    }
+}
+
+/** Initial selected option values (including multiselect custom values). */
+private fun initialFormSelections(
+    form: AgentForm,
+    defaults: Map<String, AgentFormValue>,
+): Map<String, List<String>> = buildMap {
+    for (field in form.fields) {
+        val value = defaults[field.key]
+        when (field.type) {
+            AgentFormFieldType.STRING -> {
+                val text = (value as? AgentFormValue.Text)?.value ?: continue
+                if (field.options.any { it.value == text }) put(field.key, listOf(text))
+            }
+            AgentFormFieldType.MULTISELECT -> {
+                val values = (value as? AgentFormValue.Selections)?.values ?: continue
+                if (values.isNotEmpty()) put(field.key, values)
+            }
+            AgentFormFieldType.NUMBER,
+            AgentFormFieldType.INTEGER,
+            AgentFormFieldType.BOOLEAN,
+            AgentFormFieldType.EXTERNAL -> Unit
+        }
+    }
+}
+
+private fun initialFormBooleans(
+    form: AgentForm,
+    defaults: Map<String, AgentFormValue>,
+): Map<String, Boolean> = buildMap {
+    for (field in form.fields) {
+        if (field.type != AgentFormFieldType.BOOLEAN) continue
+        val value = (defaults[field.key] as? AgentFormValue.BooleanValue)?.value ?: continue
+        put(field.key, value)
+    }
+}
+
+/**
+ * Turn the UI's draft state into typed values. Missing optional fields are
+ * omitted; a required empty multiselect is kept as an empty selection so the
+ * user sees an inline error instead of a silently disabled button.
+ */
+private fun formAnswers(
+    form: AgentForm,
+    textValues: Map<String, String>,
+    selectedOptions: Map<String, List<String>>,
+    booleans: Map<String, Boolean>,
+): Map<String, AgentFormValue> = buildMap {
+    for (field in form.fields) {
+        when (field.type) {
+            AgentFormFieldType.STRING -> {
+                val selected = selectedOptions[field.key]?.firstOrNull()
+                val typed = textValues[field.key]
+                // A present-but-empty text value means the user explicitly
+                // cleared the field; it must not fall back to a default.
+                val value = when {
+                    field.options.isEmpty() -> typed?.let { AgentFormValue.Text(it) }
+                    field.custom && typed != null -> AgentFormValue.Text(typed)
+                    selected != null -> AgentFormValue.Text(selected)
+                    else -> null
+                }
+                value?.let { put(field.key, it) }
+            }
+            AgentFormFieldType.NUMBER,
+            AgentFormFieldType.INTEGER -> {
+                parseFormNumber(textValues[field.key].orEmpty())
+                    ?.let { put(field.key, AgentFormValue.NumberValue(it)) }
+            }
+            AgentFormFieldType.BOOLEAN ->
+                booleans[field.key]?.let { put(field.key, AgentFormValue.BooleanValue(it)) }
+            AgentFormFieldType.MULTISELECT -> {
+                val values = selectedOptions[field.key].orEmpty()
+                    .filter { it.isNotBlank() }
+                    .distinct()
+                if (values.isNotEmpty() || field.required) {
+                    put(field.key, AgentFormValue.Selections(values))
+                }
+            }
+            AgentFormFieldType.EXTERNAL ->
+                if (booleans[field.key] == true) {
+                    put(field.key, AgentFormValue.BooleanValue(true))
+                }
+        }
+    }
+}
+
+/** Numbers that cannot be parsed are UI errors, not missing answers. */
+private fun formParseErrors(
+    form: AgentForm,
+    textValues: Map<String, String>,
+): Map<String, AgentFormError> = buildMap {
+    for (field in form.fields) {
+        if (field.type != AgentFormFieldType.NUMBER &&
+            field.type != AgentFormFieldType.INTEGER
+        ) {
+            continue
+        }
+        val raw = textValues[field.key]?.trim().orEmpty()
+        if (raw.isNotEmpty() && parseFormNumber(raw) == null) {
+            put(field.key, AgentFormError.INVALID_NUMBER)
+        }
+    }
+}
+
+/** Accept both "1.5" and the comma decimal separator some IMEs offer. */
+private fun parseFormNumber(raw: String): Double? {
+    val value = raw.trim()
+    if (value.isEmpty()) return null
+    value.toDoubleOrNull()?.let { return it }
+    return if (value.count { it == ',' } == 1 && !value.contains('.')) {
+        value.replace(',', '.').toDoubleOrNull()
+    } else {
+        null
+    }
+}
+
+private fun formatFormNumber(value: Double): String {
+    if (!value.isFinite()) return ""
+    if (value == Math.rint(value) && Math.abs(value) < 1e15) {
+        return value.toLong().toString()
+    }
+    return value.toString()
+}
+
+/**
+ * Native transcript for one agent session. There is no terminal emulator here:
+ * the normalized event stream is rendered as messages, tool cards, diffs and
+ * approval cards. Input goes back over the same structured protocol.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AgentChatScreen(
+    viewModel: AgentChatViewModel,
+    onBack: () -> Unit,
+    onDeleted: () -> Unit,
+) {
+    val session by viewModel.session.collectAsStateWithLifecycle()
+    val timeline by viewModel.timeline.collectAsStateWithLifecycle()
+    val sending by viewModel.sending.collectAsStateWithLifecycle()
+    val approvalsInFlight by viewModel.approvalsInFlight.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val resources = LocalResources.current
+    val locale: Locale = LocalConfiguration.current.locales[0] ?: Locale.getDefault()
+    val context = LocalContext.current
+    val clipboard = context.getSystemService(ClipboardManager::class.java)
+    val copyScope = rememberCoroutineScope()
+    var prompt by rememberSaveable { mutableStateOf("") }
+    var showDetails by rememberSaveable { mutableStateOf(false) }
+    var showDelete by rememberSaveable { mutableStateOf(false) }
+    var menuOpen by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+    var autoScroll by rememberSaveable { mutableStateOf(true) }
+
+    LaunchedEffect(Unit) {
+        for (message in viewModel.messages) {
+            snackbarHostState.showSnackbar(message.resolve(resources))
+        }
+    }
+
+    // Follow the newest item while the user is at the bottom; the moment they
+    // scroll up to read history, streaming tokens must not drag them back.
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress to listState.canScrollForward }
+            .collect { (scrolling, canScrollForward) ->
+                if (scrolling) autoScroll = !canScrollForward
+            }
+    }
+    val lastEntry = timeline.entries.lastOrNull()
+    val lastTextLength = when (lastEntry) {
+        is AgentTimelineEntry.AssistantMessage -> lastEntry.text.length
+        is AgentTimelineEntry.ReasoningMessage -> lastEntry.text.length
+        is AgentTimelineEntry.ToolCall ->
+            (lastEntry.input?.length ?: 0) + (lastEntry.output?.length ?: 0)
+        is AgentTimelineEntry.Diff -> lastEntry.patch.length
+        else -> 0
+    }
+    LaunchedEffect(timeline.entries.size, lastTextLength) {
+        if (autoScroll && timeline.entries.isNotEmpty()) {
+            listState.scrollToItem(timeline.entries.lastIndex)
+        }
+    }
+
+    val status = statusColors()
+    val statusColor = session?.let { statusColor(it.status) } ?: MaterialTheme.colorScheme.error
+    val title = session?.title ?: stringResource(R.string.agent_title)
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = {
+                    Column {
+                        Text(
+                            text = title,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = session?.let {
+                                "${stringResource(it.harness.labelRes)} · ${it.connectionName}"
+                            } ?: stringResource(R.string.agent_error_session_missing),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(
+                            Icons.AutoMirrored.Outlined.ArrowBack,
+                            contentDescription = stringResource(R.string.action_back),
+                        )
+                    }
+                },
+                actions = {
+                    if (session?.status == AgentSessionStatus.RUNNING ||
+                        session?.status == AgentSessionStatus.WAITING_APPROVAL
+                    ) {
+                        IconButton(onClick = viewModel::stop) {
+                            Icon(
+                                Icons.Outlined.Stop,
+                                contentDescription = stringResource(R.string.agent_stop),
+                            )
+                        }
+                    }
+                    Box {
+                        IconButton(onClick = { menuOpen = true }) {
+                            Icon(
+                                Icons.Outlined.MoreVert,
+                                contentDescription = stringResource(R.string.action_more_actions),
+                            )
+                        }
+                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.agent_details)) },
+                                leadingIcon = { Icon(Icons.Outlined.Info, contentDescription = null) },
+                                onClick = {
+                                    menuOpen = false
+                                    showDetails = true
+                                },
+                            )
+                            if (session?.isLive == true) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.agent_disconnect)) },
+                                    leadingIcon = { Icon(Icons.Outlined.LinkOff, contentDescription = null) },
+                                    onClick = {
+                                        menuOpen = false
+                                        viewModel.disconnect()
+                                    },
+                                )
+                            } else {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.agent_reconnect)) },
+                                    leadingIcon = { Icon(Icons.Outlined.Refresh, contentDescription = null) },
+                                    onClick = {
+                                        menuOpen = false
+                                        viewModel.reconnect()
+                                    },
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = stringResource(R.string.agent_delete),
+                                        color = MaterialTheme.colorScheme.error,
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Outlined.Delete,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.error,
+                                    )
+                                },
+                                onClick = {
+                                    menuOpen = false
+                                    showDelete = true
+                                },
+                            )
+                        }
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background,
+                ),
+            )
+        },
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = ScaffoldDefaults.contentWindowInsets.union(WindowInsets.ime),
+    ) { padding ->
+        if (session == null) {
+            Box(
+                modifier = Modifier
+                    .padding(padding)
+                    .fillMaxSize(),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(
+                    modifier = Modifier.padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Icon(
+                        Icons.Outlined.ErrorOutline,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(56.dp),
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    Text(
+                        text = stringResource(R.string.agent_error_session_missing),
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    Button(onClick = onBack) {
+                        Text(stringResource(R.string.action_back))
+                    }
+                }
+            }
+            return@Scaffold
+        }
+
+        AdaptiveContent(modifier = Modifier.padding(padding)) { _, contentModifier ->
+            Column(modifier = contentModifier) {
+                SessionHeader(
+                    session = session!!,
+                    timeline = timeline,
+                    statusColor = statusColor,
+                )
+                LazyColumn(
+                    state = listState,
+                    modifier = contentModifier
+                        .weight(1f)
+                        .semantics { paneTitle = title },
+                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (timeline.entries.isEmpty()) {
+                        item(key = "empty") {
+                            EmptyTranscriptCard()
+                        }
+                    }
+                    items(timeline.entries, key = { timelineKey(it) }) { entry ->
+                        TimelineEntry(
+                            entry = entry,
+                            session = session!!,
+                            approvalsInFlight = approvalsInFlight,
+                            onApproval = viewModel::respondApproval,
+                            onUserInput = viewModel::respondUserInput,
+                            onForm = viewModel::respondForm,
+                            onCancelForm = viewModel::cancelForm,
+                            onCopy = { text ->
+                                clipboard?.setPrimaryClip(ClipData.newPlainText("ScreenLink", text))
+                                copyScope.launch {
+                                    snackbarHostState.showSnackbar(
+                                        resources.getString(R.string.agent_copied)
+                                    )
+                                }
+                            },
+                        )
+                    }
+                }
+                Composer(
+                    prompt = prompt,
+                    onPrompt = { prompt = it },
+                    sending = sending,
+                    live = session!!.isLive &&
+                        session!!.status != AgentSessionStatus.CONNECTING,
+                    connecting = session!!.status == AgentSessionStatus.CONNECTING,
+                    onSend = {
+                        val text = prompt
+                        prompt = ""
+                        viewModel.send(text)
+                    },
+                    onReconnect = viewModel::reconnect,
+                )
+            }
+        }
+    }
+
+    if (showDetails && session != null) {
+        SessionDetailsDialog(
+            session = session!!,
+            locale = locale,
+            onDismiss = { showDetails = false },
+        )
+    }
+
+    if (showDelete && session != null) {
+        AlertDialog(
+            onDismissRequest = { showDelete = false },
+            icon = { Icon(Icons.Outlined.Delete, contentDescription = null) },
+            title = { Text(stringResource(R.string.agent_delete_title)) },
+            text = { Text(stringResource(R.string.agent_delete_body, session!!.title)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDelete = false
+                        viewModel.delete(onDeleted)
+                    },
+                ) {
+                    Text(
+                        text = stringResource(R.string.agent_delete_confirm),
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDelete = false }) {
+                    Text(stringResource(R.string.agent_cancel))
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun statusColor(status: AgentSessionStatus): Color {
+    val tones = statusColors()
+    return when (status) {
+        AgentSessionStatus.RUNNING, AgentSessionStatus.CONNECTED -> tones.active
+        AgentSessionStatus.CONNECTING, AgentSessionStatus.WAITING_APPROVAL -> tones.connecting
+        AgentSessionStatus.ERROR -> MaterialTheme.colorScheme.error
+        else -> tones.idle
+    }
+}
+
+@Composable
+private fun SessionHeader(
+    session: AgentSession,
+    timeline: AgentTimeline,
+    statusColor: Color,
+) {
+    val status = statusColors()
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 10.dp),
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(MaterialTheme.shapes.small)
+                        .background(MaterialTheme.colorScheme.primaryContainer),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.Outlined.SmartToy,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(session.harness.labelRes),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = session.workspace,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .clip(MaterialTheme.shapes.small)
+                        .background(statusColor.copy(alpha = 0.12f))
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(statusColor),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = stringResource(session.status.labelRes),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = statusColor,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+            if (timeline.isStreaming && session.isLive) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = stringResource(R.string.agent_streaming),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = status.connecting,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
+            } else if (session.status == AgentSessionStatus.WAITING_APPROVAL) {
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        Icons.Outlined.WarningAmber,
+                        contentDescription = null,
+                        tint = status.connecting,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = stringResource(R.string.agent_approval_pending),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = status.connecting,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                }
+            }
+            session.lastError?.let { error ->
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = error,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun EmptyTranscriptCard() {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Icon(
+                Icons.Outlined.SmartToy,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(40.dp),
+            )
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = stringResource(R.string.agent_empty_transcript),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+/**
+ * LazyColumn keys must be unique across entry kinds. Harness tool ids and
+ * permission ids come from different namespaces and could theoretically
+ * collide, so namespace them here without changing the wire id used for
+ * approval responses.
+ */
+private fun timelineKey(entry: AgentTimelineEntry): String = when (entry) {
+    is AgentTimelineEntry.UserMessage -> "user:${entry.id}"
+    is AgentTimelineEntry.AssistantMessage -> "assistant:${entry.id}"
+    is AgentTimelineEntry.ReasoningMessage -> "reasoning:${entry.id}"
+    is AgentTimelineEntry.ToolCall -> "tool:${entry.id}"
+    is AgentTimelineEntry.Diff -> "diff:${entry.id}"
+    is AgentTimelineEntry.Approval -> "approval:${entry.id}"
+    is AgentTimelineEntry.Notice -> "notice:${entry.id}"
+    is AgentTimelineEntry.Error -> "error:${entry.id}"
+    is AgentTimelineEntry.TurnBoundary -> "turn:${entry.id}"
+}
+
+@Composable
+private fun TimelineEntry(
+    entry: AgentTimelineEntry,
+    session: AgentSession,
+    approvalsInFlight: Set<String>,
+    onApproval: (String, ApprovalDecision) -> Unit,
+    onUserInput: (String, Map<String, List<String>>) -> Unit,
+    onForm: (String, Map<String, AgentFormValue>) -> Unit,
+    onCancelForm: (String) -> Unit,
+    onCopy: (String) -> Unit,
+) {
+    when (entry) {
+        is AgentTimelineEntry.UserMessage -> UserMessageCard(entry)
+        is AgentTimelineEntry.AssistantMessage -> AssistantMessageCard(entry, onCopy)
+        is AgentTimelineEntry.ReasoningMessage -> ReasoningMessageCard(entry, onCopy)
+        is AgentTimelineEntry.ToolCall -> ToolCallCard(entry, onCopy)
+        is AgentTimelineEntry.Diff -> DiffCard(entry, onCopy)
+        is AgentTimelineEntry.Approval -> ApprovalCard(
+            entry = entry,
+            live = session.isLive &&
+                session.status != AgentSessionStatus.CONNECTING,
+            inFlight = entry.id in approvalsInFlight,
+            onDecision = onApproval,
+            onUserInput = onUserInput,
+            onForm = onForm,
+            onCancelForm = onCancelForm,
+        )
+        is AgentTimelineEntry.Notice -> NoticeRow(entry)
+        is AgentTimelineEntry.Error -> ErrorRow(entry)
+        is AgentTimelineEntry.TurnBoundary -> TurnBoundaryRow(entry)
+    }
+}
+
+@Composable
+private fun UserMessageCard(entry: AgentTimelineEntry.UserMessage) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        SelectionContainer {
+            Text(
+                text = entry.text,
+                modifier = Modifier.padding(16.dp),
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+            )
+        }
+    }
+}
+
+@Composable
+private fun AssistantMessageCard(
+    entry: AgentTimelineEntry.AssistantMessage,
+    onCopy: (String) -> Unit,
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            SelectionContainer {
+                Text(
+                    text = entry.text,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+            if (entry.streaming) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = stringResource(R.string.agent_streaming),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else if (entry.text.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                CopyButton(text = entry.text, onCopy = onCopy)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReasoningMessageCard(
+    entry: AgentTimelineEntry.ReasoningMessage,
+    onCopy: (String) -> Unit,
+) {
+    var expanded by rememberSaveable(entry.id) { mutableStateOf(false) }
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    Icons.Outlined.Info,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = stringResource(R.string.agent_reasoning),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                if (entry.streaming) {
+                    Text(
+                        text = stringResource(R.string.agent_streaming),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                IconButton(onClick = { expanded = !expanded }) {
+                    Icon(
+                        if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                        contentDescription = stringResource(
+                            if (expanded) R.string.agent_show_less else R.string.agent_show_more
+                        ),
+                    )
+                }
+            }
+            if (expanded) {
+                Spacer(Modifier.height(8.dp))
+                SelectionContainer {
+                    Text(
+                        text = entry.text,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                CopyButton(text = entry.text, onCopy = onCopy)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ToolCallCard(
+    entry: AgentTimelineEntry.ToolCall,
+    onCopy: (String) -> Unit,
+) {
+    var expanded by rememberSaveable(entry.id) { mutableStateOf(false) }
+    val failed = entry.status.contains("fail", ignoreCase = true) ||
+        entry.status.contains("declin", ignoreCase = true) ||
+        entry.status.contains("error", ignoreCase = true)
+    val done = !failed && (
+        entry.status.contains("complete", ignoreCase = true) ||
+            entry.status.contains("done", ignoreCase = true) ||
+            entry.status.contains("success", ignoreCase = true) ||
+            entry.status.contains("succeed", ignoreCase = true)
+        )
+    val statusColor = when {
+        failed -> MaterialTheme.colorScheme.error
+        done -> statusColors().active
+        else -> statusColors().connecting
+    }
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    Icons.Outlined.SmartToy,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = entry.name,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = when {
+                            failed -> stringResource(R.string.agent_tool_failed)
+                            done -> stringResource(R.string.agent_tool_done)
+                            else -> stringResource(R.string.agent_tool_running)
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = statusColor,
+                    )
+                }
+                entry.exitCode?.let {
+                    Text(
+                        text = stringResource(R.string.agent_exit_code, it),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                }
+                IconButton(onClick = { expanded = !expanded }) {
+                    Icon(
+                        if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                        contentDescription = stringResource(
+                            if (expanded) R.string.agent_hide_details else R.string.agent_show_details
+                        ),
+                    )
+                }
+            }
+            if (expanded) {
+                entry.input?.takeIf { it.isNotBlank() }?.let { input ->
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = stringResource(R.string.agent_tool_input),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    SelectionContainer {
+                        Text(
+                            text = input,
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                        )
+                    }
+                    CopyButton(text = input, onCopy = onCopy)
+                }
+                entry.output?.takeIf { it.isNotBlank() }?.let { output ->
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = stringResource(R.string.agent_tool_output),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    SelectionContainer {
+                        Text(
+                            text = output,
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                        )
+                    }
+                    CopyButton(text = output, onCopy = onCopy)
+                }
+                if (entry.input.isNullOrBlank() && entry.output.isNullOrBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = stringResource(R.string.agent_no_output),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiffCard(
+    entry: AgentTimelineEntry.Diff,
+    onCopy: (String) -> Unit,
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Text(
+                text = entry.path ?: stringResource(R.string.agent_diff),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Spacer(Modifier.height(8.dp))
+            SelectionContainer {
+                Text(
+                    text = entry.patch,
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            CopyButton(text = entry.patch, onCopy = onCopy)
+        }
+    }
+}
+
+@Composable
+private fun ApprovalCard(
+    entry: AgentTimelineEntry.Approval,
+    live: Boolean,
+    inFlight: Boolean,
+    onDecision: (String, ApprovalDecision) -> Unit,
+    onUserInput: (String, Map<String, List<String>>) -> Unit,
+    onForm: (String, Map<String, AgentFormValue>) -> Unit,
+    onCancelForm: (String) -> Unit,
+) {
+    val approval = entry.approval
+    val pending = !entry.resolved
+    val container = if (pending) {
+        MaterialTheme.colorScheme.tertiaryContainer
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerHigh
+    }
+    val onContainer = if (pending) {
+        MaterialTheme.colorScheme.onTertiaryContainer
+    } else {
+        MaterialTheme.colorScheme.onSurface
+    }
+    Card(
+        colors = CardDefaults.cardColors(containerColor = container),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    if (pending) Icons.Outlined.WarningAmber else Icons.Outlined.CheckCircle,
+                    contentDescription = null,
+                    tint = if (pending) onContainer else statusColors().active,
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = approval.title.ifBlank {
+                            when (approval.kind) {
+                                AgentApprovalKind.USER_INPUT ->
+                                    stringResource(R.string.agent_question_title)
+                                AgentApprovalKind.FORM ->
+                                    approval.form?.title?.takeIf { it.isNotBlank() }
+                                        ?: stringResource(R.string.agent_form_title)
+                                AgentApprovalKind.PERMISSION ->
+                                    approval.toolName?.let {
+                                        stringResource(R.string.agent_approval_tool_wants, it)
+                                    } ?: stringResource(R.string.agent_approval_required)
+                            }
+                        },
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = onContainer,
+                    )
+                    if (pending) {
+                        Text(
+                            text = stringResource(R.string.agent_approval_pending),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = onContainer.copy(alpha = Emphasis.MEDIUM_ALPHA),
+                        )
+                    }
+                }
+            }
+            approval.toolName?.takeIf { it.isNotBlank() }?.let {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = it,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = onContainer,
+                )
+            }
+            approval.description?.takeIf { it.isNotBlank() }?.let { description ->
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = stringResource(R.string.agent_approval_description),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = onContainer.copy(alpha = Emphasis.MEDIUM_ALPHA),
+                )
+                Text(
+                    text = description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = onContainer,
+                )
+            }
+            approval.command?.takeIf { it.isNotBlank() }?.let { command ->
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = stringResource(R.string.agent_approval_command),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = onContainer.copy(alpha = Emphasis.MEDIUM_ALPHA),
+                )
+                Spacer(Modifier.height(4.dp))
+                SelectionContainer {
+                    Text(
+                        text = command,
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        color = onContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                    )
+                }
+            }
+            approval.input?.takeIf { it.isNotBlank() }?.let { input ->
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = stringResource(R.string.agent_approval_input),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = onContainer.copy(alpha = Emphasis.MEDIUM_ALPHA),
+                )
+                Spacer(Modifier.height(4.dp))
+                SelectionContainer {
+                    Text(
+                        text = input,
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        color = onContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                    )
+                }
+            }
+            if (approval.suggestions.isNotEmpty()) {
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = stringResource(R.string.agent_approval_suggestions),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = onContainer.copy(alpha = Emphasis.MEDIUM_ALPHA),
+                )
+                approval.suggestions.forEach { suggestion ->
+                    Text(
+                        text = "• $suggestion",
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        color = onContainer,
+                    )
+                }
+            }
+            if (pending) {
+                Spacer(Modifier.height(14.dp))
+                if (!live) {
+                    Text(
+                        text = stringResource(R.string.agent_error_no_live),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                } else if (approval.kind == AgentApprovalKind.USER_INPUT) {
+                    UserInputAnswerForm(
+                        approval = approval,
+                        entryId = entry.id,
+                        inFlight = inFlight,
+                        onUserInput = onUserInput,
+                        onContainer = onContainer,
+                    )
+                } else if (approval.kind == AgentApprovalKind.FORM) {
+                    FormAnswerForm(
+                        approval = approval,
+                        entryId = entry.id,
+                        inFlight = inFlight,
+                        onForm = onForm,
+                        onCancelForm = onCancelForm,
+                        onContainer = onContainer,
+                    )
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilledTonalButton(
+                            onClick = { onDecision(entry.id, ApprovalDecision.ALLOW_ONCE) },
+                            enabled = !inFlight,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(stringResource(R.string.agent_approval_allow_once))
+                        }
+                        if (approval.allowSession) {
+                            OutlinedButton(
+                                onClick = { onDecision(entry.id, ApprovalDecision.ALLOW_SESSION) },
+                                enabled = !inFlight,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(stringResource(R.string.agent_approval_allow_session))
+                            }
+                        }
+                        TextButton(
+                            onClick = { onDecision(entry.id, ApprovalDecision.DENY) },
+                            enabled = !inFlight,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.agent_approval_deny),
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                        if (inFlight) {
+                            ApprovalProgress(onContainer)
+                        }
+                    }
+                }
+            } else {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = entry.decision?.let {
+                        when (it) {
+                            ApprovalDecision.ALLOW_ONCE ->
+                                stringResource(R.string.agent_approval_allow_once)
+                            ApprovalDecision.ALLOW_SESSION ->
+                                stringResource(R.string.agent_approval_allow_session)
+                            ApprovalDecision.DENY -> stringResource(R.string.agent_approval_deny)
+                        }
+                    } ?: when {
+                        approval.kind == AgentApprovalKind.USER_INPUT && entry.resolvedByUser ->
+                            stringResource(R.string.agent_question_answered)
+                        approval.kind == AgentApprovalKind.FORM && entry.cancelledByUser ->
+                            stringResource(R.string.agent_form_cancelled)
+                        approval.kind == AgentApprovalKind.FORM && entry.resolvedByUser ->
+                            stringResource(R.string.agent_form_answered)
+                        !entry.resolvedByUser -> stringResource(R.string.agent_approval_cleared)
+                        else -> stringResource(R.string.agent_approval_resolved)
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = onContainer,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun UserInputAnswerForm(
+    approval: com.sangiorgisrl.screenlink.agent.AgentApproval,
+    entryId: String,
+    inFlight: Boolean,
+    onUserInput: (String, Map<String, List<String>>) -> Unit,
+    onContainer: Color,
+) {
+    val persistAnswers = approval.questions.none { it.isSecret }
+    var selectedOptions by rememberSelectedOptions("$entryId-options", persistAnswers)
+    var freeText by rememberAnswerMap("$entryId-text", persistAnswers)
+    val answers = approval.questions.mapNotNull { question ->
+        val selected = selectedOptions[question.id].orEmpty()
+        val typed = freeText[question.id]?.trim().orEmpty()
+        val values = if (question.multiSelect) {
+            (selected + typed.takeIf { it.isNotBlank() }.orEmpty())
+                .filter { it.isNotBlank() }
+                .distinct()
+        } else {
+            listOfNotNull(typed.takeIf { it.isNotBlank() } ?: selected.firstOrNull())
+        }
+        if (values.isEmpty()) null else question.id to values
+    }.toMap()
+    val complete = approval.questions.isNotEmpty() && answers.size == approval.questions.size
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (approval.questions.isEmpty()) {
+            Text(
+                text = stringResource(R.string.agent_question_unsupported),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+        approval.questions.forEach { question ->
+            Text(
+                text = question.header.ifBlank {
+                    stringResource(R.string.agent_question_header)
+                },
+                style = MaterialTheme.typography.labelMedium,
+                color = onContainer.copy(alpha = Emphasis.MEDIUM_ALPHA),
+            )
+            Text(
+                text = question.question.ifBlank {
+                    stringResource(R.string.agent_question_title)
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = onContainer,
+            )
+            question.options.forEach { option ->
+                val current = selectedOptions[question.id].orEmpty()
+                FilterChip(
+                    selected = option.label in current,
+                    onClick = {
+                        if (question.multiSelect) {
+                            selectedOptions = selectedOptions + (question.id to
+                                if (option.label in current) current - option.label
+                                else current + option.label)
+                        } else {
+                            selectedOptions = selectedOptions + (question.id to listOf(option.label))
+                            freeText = freeText - question.id
+                        }
+                    },
+                    enabled = !inFlight,
+                    modifier = Modifier.fillMaxWidth(),
+                    label = {
+                        Column {
+                            Text(option.label)
+                            option.description?.takeIf { it.isNotBlank() }?.let {
+                                Text(
+                                    text = it,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = onContainer.copy(alpha = Emphasis.MEDIUM_ALPHA),
+                                )
+                            }
+                        }
+                    },
+                )
+            }
+            if (question.options.isEmpty() || question.isOther) {
+                OutlinedTextField(
+                    value = freeText[question.id].orEmpty(),
+                    onValueChange = { value ->
+                        freeText = freeText + (question.id to value)
+                        if (!question.multiSelect) selectedOptions = selectedOptions - question.id
+                    },
+                    enabled = !inFlight,
+                    modifier = Modifier.fillMaxWidth(),
+                    label = {
+                        Text(
+                            stringResource(
+                                if (question.isOther) {
+                                    R.string.agent_question_other
+                                } else {
+                                    R.string.agent_question_answer
+                                }
+                            )
+                        )
+                    },
+                    singleLine = true,
+                    visualTransformation = if (question.isSecret) {
+                        PasswordVisualTransformation()
+                    } else {
+                        VisualTransformation.None
+                    },
+                )
+            }
+        }
+        if (approval.questions.isNotEmpty() && !complete) {
+            Text(
+                text = stringResource(R.string.agent_question_required),
+                style = MaterialTheme.typography.bodySmall,
+                color = onContainer.copy(alpha = Emphasis.MEDIUM_ALPHA),
+            )
+        }
+        if (approval.questions.isNotEmpty()) {
+            FilledTonalButton(
+                onClick = { onUserInput(entryId, answers) },
+                enabled = complete && !inFlight,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(stringResource(R.string.agent_question_send))
+            }
+        }
+        if (inFlight) {
+            ApprovalProgress(onContainer)
+        }
+    }
+}
+
+@Composable
+private fun FormAnswerForm(
+    approval: AgentApproval,
+    entryId: String,
+    inFlight: Boolean,
+    onForm: (String, Map<String, AgentFormValue>) -> Unit,
+    onCancelForm: (String) -> Unit,
+    onContainer: Color,
+) {
+    val form = approval.form
+    if (form == null || form.fields.isEmpty()) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(
+                text = stringResource(R.string.agent_form_unsupported),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.error,
+            )
+            OutlinedButton(
+                onClick = { onCancelForm(entryId) },
+                enabled = !inFlight,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(stringResource(R.string.agent_form_cancel))
+            }
+            if (inFlight) ApprovalProgress(onContainer)
+        }
+        return
+    }
+
+    // OpenCode forms carry no secret marker. Keep free-text/number answers out
+    // of saved instance state so a credential cannot be written to disk;
+    // choice-only forms can still survive rotation.
+    val persistAnswers = form.fields.none { field ->
+        field.type == AgentFormFieldType.NUMBER ||
+            field.type == AgentFormFieldType.INTEGER ||
+            (field.type == AgentFormFieldType.STRING &&
+                (field.options.isEmpty() || field.custom)) ||
+            (field.type == AgentFormFieldType.MULTISELECT && field.custom)
+    }
+    val defaults = remember(form.id) { AgentFormValidation.initialAnswers(form) }
+    var textValues by rememberAnswerMap(
+        "$entryId-form-text",
+        persistAnswers,
+        remember(form.id) { initialFormText(form, defaults) },
+    )
+    var selectedOptions by rememberSelectedOptions(
+        "$entryId-form-options",
+        persistAnswers,
+        remember(form.id) { initialFormSelections(form, defaults) },
+    )
+    // Booleans and "link opened" flags carry no free text, so they are safe to
+    // keep across rotation even when the form also has a credential-like field.
+    var booleans by rememberBooleanMap(
+        key = "$entryId-form-booleans",
+        persist = true,
+        initial = remember(form.id) { initialFormBooleans(form, defaults) },
+    )
+    var openedLinks by rememberBooleanMap(key = "$entryId-form-links", persist = true)
+    var linkError by remember { mutableStateOf<String?>(null) }
+    var copiedLink by remember { mutableStateOf<String?>(null) }
+    val uriHandler = LocalUriHandler.current
+    val clipboard = LocalContext.current.getSystemService(ClipboardManager::class.java)
+
+    val answers = formAnswers(form, textValues, selectedOptions, booleans)
+    val active = AgentFormValidation.activeFields(form, answers)
+    val activeKeys = active.map { it.key }.toSet()
+    val visible = AgentFormValidation.visibleFields(form, answers)
+    val complete = AgentFormValidation.completeAnswers(form, answers)
+    val parseErrors = formParseErrors(form, textValues).filterKeys { it in activeKeys }
+    val fieldErrors = buildMap {
+        for (field in visible) {
+            if (parseErrors.containsKey(field.key)) {
+                put(field.key, parseErrors.getValue(field.key))
+                continue
+            }
+            AgentFormValidation.errorFor(field, complete)?.let { put(field.key, it) }
+        }
+    }
+    val ready = parseErrors.isEmpty() &&
+        fieldErrors.isEmpty() &&
+        AgentFormValidation.validate(form, complete) == null
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        // The approval card already renders `approval.description`, which is
+        // the form message for OpenCode. Only render it here when a restored
+        // event did not carry the description.
+        form.message?.takeIf { it.isNotBlank() && it != approval.description }?.let { message ->
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodySmall,
+                color = onContainer,
+            )
+        }
+        visible.forEach { field ->
+            when (field.type) {
+                AgentFormFieldType.STRING -> {
+                    FormFieldHeader(field, onContainer)
+                    if (field.options.isNotEmpty()) {
+                        field.options.forEach { option ->
+                            FilterChip(
+                                selected = selectedOptions[field.key]
+                                    ?.firstOrNull() == option.value,
+                                onClick = {
+                                    selectedOptions = selectedOptions +
+                                        (field.key to listOf(option.value))
+                                    textValues = textValues - field.key
+                                },
+                                enabled = !inFlight,
+                                modifier = Modifier.fillMaxWidth(),
+                                label = {
+                                    Column {
+                                        Text(option.label)
+                                        option.description?.takeIf { it.isNotBlank() }?.let {
+                                            Text(
+                                                text = it,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = onContainer.copy(
+                                                    alpha = Emphasis.MEDIUM_ALPHA
+                                                ),
+                                            )
+                                        }
+                                    }
+                                },
+                            )
+                        }
+                    }
+                    if (field.options.isEmpty() || field.custom) {
+                        OutlinedTextField(
+                            value = textValues[field.key].orEmpty(),
+                            onValueChange = { value ->
+                                textValues = textValues + (field.key to value)
+                                if (field.options.isNotEmpty()) {
+                                    selectedOptions = selectedOptions - field.key
+                                }
+                            },
+                            enabled = !inFlight,
+                            modifier = Modifier.fillMaxWidth(),
+                            label = {
+                                Text(
+                                    stringResource(
+                                        if (field.options.isEmpty()) {
+                                            R.string.agent_question_answer
+                                        } else {
+                                            R.string.agent_form_custom
+                                        }
+                                    )
+                                )
+                            },
+                            placeholder = field.placeholder?.let { hint ->
+                                { Text(hint) }
+                            },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                        )
+                    }
+                }
+
+                AgentFormFieldType.NUMBER,
+                AgentFormFieldType.INTEGER -> {
+                    FormFieldHeader(field, onContainer)
+                    OutlinedTextField(
+                        value = textValues[field.key].orEmpty(),
+                        onValueChange = { value ->
+                            textValues = textValues + (field.key to value)
+                        },
+                        enabled = !inFlight,
+                        modifier = Modifier.fillMaxWidth(),
+                        label = {
+                            Text(
+                                stringResource(
+                                    if (field.type == AgentFormFieldType.INTEGER) {
+                                        R.string.agent_form_integer
+                                    } else {
+                                        R.string.agent_form_number
+                                    }
+                                )
+                            )
+                        },
+                        placeholder = field.placeholder?.let { hint ->
+                            { Text(hint) }
+                        },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = if (field.type == AgentFormFieldType.INTEGER) {
+                                KeyboardType.Number
+                            } else {
+                                KeyboardType.Decimal
+                            },
+                            imeAction = ImeAction.Next,
+                        ),
+                    )
+                }
+
+                AgentFormFieldType.BOOLEAN -> {
+                    FormFieldHeader(field, onContainer)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = booleans[field.key] == true,
+                            onClick = { booleans = booleans + (field.key to true) },
+                            enabled = !inFlight,
+                            label = { Text(stringResource(R.string.agent_form_boolean_yes)) },
+                        )
+                        FilterChip(
+                            selected = booleans[field.key] == false,
+                            onClick = { booleans = booleans + (field.key to false) },
+                            enabled = !inFlight,
+                            label = { Text(stringResource(R.string.agent_form_boolean_no)) },
+                        )
+                    }
+                }
+
+                AgentFormFieldType.MULTISELECT -> {
+                    FormFieldHeader(field, onContainer)
+                    val current = selectedOptions[field.key].orEmpty()
+                    field.options.forEach { option ->
+                        FilterChip(
+                            selected = option.value in current,
+                            onClick = {
+                                val next = if (option.value in current) {
+                                    current - option.value
+                                } else {
+                                    current + option.value
+                                }
+                                selectedOptions = selectedOptions + (field.key to next)
+                            },
+                            enabled = !inFlight,
+                            modifier = Modifier.fillMaxWidth(),
+                            label = {
+                                Column {
+                                    Text(option.label)
+                                    option.description?.takeIf { it.isNotBlank() }?.let {
+                                        Text(
+                                            text = it,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = onContainer.copy(
+                                                alpha = Emphasis.MEDIUM_ALPHA
+                                            ),
+                                        )
+                                    }
+                                }
+                            },
+                        )
+                    }
+                    if (field.custom) {
+                        val allowed = field.options.map { it.value }.toSet()
+                        OutlinedTextField(
+                            value = textValues[field.key].orEmpty(),
+                            onValueChange = { value ->
+                                textValues = textValues + (field.key to value)
+                                val base = current.filter { it in allowed }
+                                val next = if (value.isBlank()) {
+                                    base
+                                } else {
+                                    (base + value).distinct()
+                                }
+                                selectedOptions = selectedOptions + (field.key to next)
+                            },
+                            enabled = !inFlight,
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text(stringResource(R.string.agent_form_custom_multiselect)) },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                        )
+                    }
+                }
+
+                AgentFormFieldType.EXTERNAL -> {
+                    FormFieldHeader(field, onContainer)
+                    val url = field.url.orEmpty()
+                    Text(
+                        text = url,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontFamily = FontFamily.Monospace
+                        ),
+                        color = onContainer,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text(
+                        text = stringResource(R.string.agent_form_external_help),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = onContainer.copy(alpha = Emphasis.MEDIUM_ALPHA),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                linkError = null
+                                copiedLink = null
+                                runCatching { uriHandler.openUri(url) }
+                                    .onSuccess {
+                                        openedLinks = openedLinks + (field.key to true)
+                                    }
+                                    .onFailure {
+                                        linkError = field.key
+                                    }
+                            },
+                            enabled = !inFlight &&
+                                AgentFormValidation.isSafeExternalUrl(url),
+                        ) {
+                            Text(stringResource(R.string.agent_form_open_link))
+                        }
+                        TextButton(
+                            onClick = {
+                                linkError = null
+                                clipboard?.setPrimaryClip(
+                                    ClipData.newPlainText("ScreenLink", url)
+                                )
+                                openedLinks = openedLinks + (field.key to true)
+                                copiedLink = field.key
+                            },
+                            enabled = !inFlight && url.isNotBlank(),
+                        ) {
+                            Text(stringResource(R.string.agent_form_copy_link))
+                        }
+                    }
+                    if (linkError == field.key) {
+                        Text(
+                            text = stringResource(R.string.agent_form_link_unavailable),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    } else if (copiedLink == field.key) {
+                        Text(
+                            text = stringResource(R.string.agent_form_link_copied),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = onContainer.copy(alpha = Emphasis.MEDIUM_ALPHA),
+                        )
+                    }
+                    FilterChip(
+                        selected = booleans[field.key] == true,
+                        onClick = { booleans = booleans + (field.key to true) },
+                        enabled = !inFlight &&
+                            (openedLinks[field.key] == true || booleans[field.key] == true),
+                        label = { Text(stringResource(R.string.agent_form_external_confirm)) },
+                    )
+                }
+            }
+            fieldErrors[field.key]?.let { error ->
+                Text(
+                    text = stringResource(error.textRes),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+        }
+        if (fieldErrors.isNotEmpty()) {
+            Text(
+                text = stringResource(R.string.agent_form_required_hint),
+                style = MaterialTheme.typography.bodySmall,
+                color = onContainer.copy(alpha = Emphasis.MEDIUM_ALPHA),
+            )
+        }
+        if (inFlight) ApprovalProgress(onContainer)
+        FilledTonalButton(
+            onClick = { onForm(entryId, complete) },
+            enabled = ready && !inFlight,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(stringResource(R.string.agent_form_submit))
+        }
+        OutlinedButton(
+            onClick = { onCancelForm(entryId) },
+            enabled = !inFlight,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(stringResource(R.string.agent_form_cancel))
+        }
+    }
+}
+
+@Composable
+private fun FormFieldHeader(field: AgentFormField, onContainer: Color) {
+    Text(
+        text = field.title.ifBlank { field.key },
+        style = MaterialTheme.typography.labelMedium,
+        color = onContainer.copy(alpha = Emphasis.MEDIUM_ALPHA),
+    )
+    field.description?.takeIf { it.isNotBlank() }?.let { description ->
+        Text(
+            text = description,
+            style = MaterialTheme.typography.bodySmall,
+            color = onContainer,
+        )
+    }
+}
+
+@Composable
+private fun ApprovalProgress(onContainer: Color) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        CircularProgressIndicator(
+            modifier = Modifier.size(18.dp),
+            strokeWidth = 2.dp,
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = stringResource(R.string.agent_approval_pending),
+            style = MaterialTheme.typography.labelSmall,
+            color = onContainer,
+        )
+    }
+}
+
+@Composable
+private fun NoticeRow(entry: AgentTimelineEntry.Notice) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            Icons.Outlined.Info,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(16.dp),
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(
+            text = entry.kind?.let { kind ->
+                stringResource(kind.textRes, entry.arg1.orEmpty(), entry.arg2.orEmpty())
+            } ?: entry.text,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun ErrorRow(entry: AgentTimelineEntry.Error) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(14.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            Icon(
+                Icons.Outlined.ErrorOutline,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onErrorContainer,
+            )
+            Spacer(Modifier.width(10.dp))
+            SelectionContainer {
+                Text(
+                    text = entry.message,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TurnBoundaryRow(entry: AgentTimelineEntry.TurnBoundary) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        Spacer(Modifier.height(6.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = when {
+                    entry.status == "completed" || entry.status == "success" ||
+                        entry.status == "succeeded" -> stringResource(R.string.agent_turn_done)
+                    entry.status == "idle" -> stringResource(R.string.agent_turn_idle)
+                    entry.status == "interrupted" -> stringResource(R.string.agent_turn_interrupted)
+                    entry.status.contains("fail", ignoreCase = true) ||
+                        entry.status.contains("error", ignoreCase = true) ->
+                        stringResource(R.string.agent_turn_failed)
+                    else -> stringResource(R.string.agent_turn_status, entry.status)
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            entry.usage?.let { usage ->
+                val input = usage.inputTokens
+                val output = usage.outputTokens
+                if (input != null && output != null) {
+                    Text(
+                        text = stringResource(R.string.agent_usage, input, output),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else if (usage.costUsd != null) {
+                    Text(
+                        text = "\$${String.format(Locale.US, "%.4f", usage.costUsd)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CopyButton(text: String, onCopy: (String) -> Unit) {
+    TextButton(onClick = { onCopy(text) }) {
+        Icon(
+            Icons.Outlined.ContentCopy,
+            contentDescription = null,
+            modifier = Modifier.size(16.dp),
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(stringResource(R.string.agent_copy))
+    }
+}
+
+@Composable
+private fun Composer(
+    prompt: String,
+    onPrompt: (String) -> Unit,
+    sending: Boolean,
+    live: Boolean,
+    connecting: Boolean,
+    onSend: () -> Unit,
+    onReconnect: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+    ) {
+        if (connecting) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(20.dp),
+                    strokeWidth = 2.dp,
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = stringResource(R.string.agent_status_connecting),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = stringResource(R.string.agent_error_connecting),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else if (!live) {
+            OutlinedButton(
+                onClick = onReconnect,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Icon(Icons.Outlined.Refresh, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text(stringResource(R.string.agent_reconnect))
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = stringResource(R.string.agent_error_no_live),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedTextField(
+                    value = prompt,
+                    onValueChange = onPrompt,
+                    modifier = Modifier.weight(1f),
+                    placeholder = { Text(stringResource(R.string.agent_prompt_hint)) },
+                    enabled = !sending,
+                    maxLines = 5,
+                    shape = MaterialTheme.shapes.large,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(
+                        onSend = {
+                            if (prompt.isNotBlank() && !sending) onSend()
+                        },
+                    ),
+                )
+                FilledIconButton(
+                    onClick = {
+                        if (prompt.isNotBlank() && !sending) onSend()
+                    },
+                    enabled = prompt.isNotBlank() && !sending,
+                    modifier = Modifier.size(52.dp),
+                ) {
+                    if (sending) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.dp,
+                        )
+                    } else {
+                        Icon(
+                            Icons.Outlined.ArrowUpward,
+                            contentDescription = stringResource(R.string.agent_send),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SessionDetailsDialog(
+    session: AgentSession,
+    locale: Locale,
+    onDismiss: () -> Unit,
+) {
+    val dateFormat = remember(locale) {
+        DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT, locale)
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.agent_session_details)) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 520.dp)
+                    .horizontalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                DetailRow(stringResource(R.string.agent_harness), stringResource(session.harness.labelRes))
+                DetailRow(stringResource(R.string.agent_connection_label), session.connectionName)
+                DetailRow(stringResource(R.string.agent_workspace_label), session.workspace)
+                DetailRow(
+                    stringResource(R.string.agent_model_label),
+                    session.model ?: stringResource(R.string.agent_error_no_model),
+                )
+                DetailRow(
+                    stringResource(R.string.agent_permission_mode),
+                    stringResource(session.permissionMode.labelRes),
+                )
+                DetailRow(stringResource(R.string.agent_status), stringResource(session.status.labelRes))
+                session.version?.let { DetailRow(stringResource(R.string.agent_version), it) }
+                session.remoteSessionId?.let {
+                    DetailRow(stringResource(R.string.agent_remote_session), it)
+                }
+                DetailRow(
+                    stringResource(R.string.agent_created),
+                    dateFormat.format(Date(session.createdAt)),
+                )
+                DetailRow(
+                    stringResource(R.string.agent_updated),
+                    dateFormat.format(Date(session.updatedAt)),
+                )
+                session.lastError?.let { DetailRow(stringResource(R.string.agent_last_error), it) }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.agent_close))
+            }
+        },
+    )
+}
+
+@Composable
+private fun DetailRow(label: String, value: String) {
+    Column {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+    }
+}

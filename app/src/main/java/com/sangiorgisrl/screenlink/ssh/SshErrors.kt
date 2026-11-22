@@ -2,6 +2,7 @@ package com.sangiorgisrl.screenlink.ssh
 
 import com.jcraft.jsch.JSchException
 import com.sangiorgisrl.screenlink.R
+import com.sangiorgisrl.screenlink.security.SecretDecryptionException
 import com.sangiorgisrl.screenlink.i18n.UiText
 import java.net.ConnectException
 import java.net.SocketTimeoutException
@@ -18,6 +19,9 @@ import java.net.UnknownHostException
 fun friendlySshError(error: Throwable): UiText {
     val message = error.message ?: ""
     return when (error) {
+        // Stored ciphertext or the Keystore key is unusable. This is a local
+        // credential problem, not a server problem; tell the user to re-enter it.
+        is SecretDecryptionException -> UiText.Resource(R.string.err_credentials_unavailable)
         // Our own trust decisions first: these are not failures to retry, they are
         // the app refusing to send a credential, and the screen has to say so plainly.
         is HostKeyNotConfirmedException ->

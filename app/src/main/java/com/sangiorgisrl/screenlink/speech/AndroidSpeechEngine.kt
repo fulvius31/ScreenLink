@@ -52,7 +52,12 @@ class AndroidSpeechEngine(context: Context) : SpeechEngine {
      * [MlKitSpeechEngine]'s job, and [ChainedSpeechEngine] decides which of the two
      * is actually listening.
      */
-    override val backend: SpeechBackend get() = SpeechBackend.DeviceRecognizer
+    override val backend: SpeechBackend
+        get() = if (recognizerKind == RecognizerBackend.Cloud) {
+            SpeechBackend.CloudRecognizer
+        } else {
+            SpeechBackend.DeviceRecognizer
+        }
 
     /**
      * Which recognizer the NEXT attempt should build. Starts on the on-device one

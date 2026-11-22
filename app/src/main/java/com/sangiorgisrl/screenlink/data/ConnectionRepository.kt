@@ -17,6 +17,7 @@ class ConnectionRepository(
     private val dao: ConnectionDao,
     private val keyDao: SshKeyDao,
     private val crypto: CryptoService = CryptoManager,
+    private val transactionRunner: TransactionRunner = DirectTransactionRunner,
 ) {
     val connections: Flow<List<ConnectionEntity>> = dao.observeAll()
     val sshKeys: Flow<List<SshKeyEntity>> = keyDao.observeAll()
@@ -44,55 +45,74 @@ class ConnectionRepository(
         clearPassword: Boolean = false,
     ): Long {
         val now = System.currentTimeMillis()
+        val normalizedHost = host.trim()
+        val normalizedUsername = username.trim()
+        val normalizedDisplayName = displayName.trim()
+        val normalizedSessionName = screenSessionName?.trim()?.takeIf { it.isNotEmpty() }
         val existing = if (id != 0L) dao.getById(id) else null
+        // A host key is a trust statement about an endpoint, not just about this
+        // profile row. Editing host/port therefore invalidates the old TOFU pin:
+        // carrying it across would either silently trust a different endpoint with
+        // the same key or produce a misleading "host key changed" error.
+        val endpointChanged = existing != null &&
+            (existing.host != normalizedHost || existing.port != port)
         val passwordEnc = when {
             clearPassword -> ""
             passwordPlain.isNotEmpty() -> crypto.encrypt(passwordPlain)
             else -> existing?.passwordEnc ?: ""
         }
-        val connectionId = if (id != 0L) {
-            dao.update(
-                ConnectionEntity(
-                    id = id,
-                    displayName = displayName.trim(),
-                    username = username.trim(),
-                    host = host.trim(),
-                    port = port,
-                    passwordEnc = passwordEnc,
-                    screenSessionName = screenSessionName?.trim()?.takeIf { it.isNotEmpty() },
-                    serverFingerprint = existing?.serverFingerprint,
-                    createdAt = existing?.createdAt ?: now,
-                    updatedAt = now,
+        return transactionRunner.inTransaction {
+            val connectionId = if (id != 0L) {
+                val updated = dao.update(
+                    ConnectionEntity(
+                        id = id,
+                        displayName = normalizedDisplayName,
+                        username = normalizedUsername,
+                        host = normalizedHost,
+                        port = port,
+                        passwordEnc = passwordEnc,
+                        screenSessionName = normalizedSessionName,
+                        serverFingerprint = if (endpointChanged) null else existing?.serverFingerprint,
+                        createdAt = existing?.createdAt ?: now,
+                        updatedAt = now,
+                    )
                 )
-            )
-            id
-        } else {
-            dao.insert(
-                ConnectionEntity(
-                    id = 0L,
-                    displayName = displayName.trim(),
-                    username = username.trim(),
-                    host = host.trim(),
-                    port = port,
-                    passwordEnc = passwordEnc,
-                    screenSessionName = screenSessionName?.trim()?.takeIf { it.isNotEmpty() },
-                    serverFingerprint = null,
-                    createdAt = now,
-                    updatedAt = now,
+                // The form was editing a row that vanished (another screen deleted
+                // it, or the process raced a restore). Returning the id would claim
+                // a save that never happened; surface it so the form can say so.
+                check(updated == 1) { "connection $id no longer exists" }
+                id
+            } else {
+                dao.insert(
+                    ConnectionEntity(
+                        id = 0L,
+                        displayName = normalizedDisplayName,
+                        username = normalizedUsername,
+                        host = normalizedHost,
+                        port = port,
+                        passwordEnc = passwordEnc,
+                        screenSessionName = normalizedSessionName,
+                        serverFingerprint = null,
+                        createdAt = now,
+                        updatedAt = now,
+                    )
                 )
-            )
+            }
+            // Replace the associated key set in the same transaction as the row
+            // update, so a failure cannot leave a connection with no key links.
+            keyDao.clearConnectionKeys(connectionId)
+            keyIds.distinct().forEach { keyId ->
+                keyDao.insertCrossRef(ConnectionKeyCrossRef(connectionId, keyId))
+            }
+            connectionId
         }
-        // Replace the associated key set.
-        keyDao.clearConnectionKeys(connectionId)
-        keyIds.distinct().forEach { keyId ->
-            keyDao.insertCrossRef(ConnectionKeyCrossRef(connectionId, keyId))
-        }
-        return connectionId
     }
 
     suspend fun delete(connection: ConnectionEntity) {
-        keyDao.clearConnectionKeys(connection.id)
-        dao.delete(connection)
+        transactionRunner.inTransaction {
+            keyDao.clearConnectionKeys(connection.id)
+            dao.delete(connection)
+        }
     }
 
     /**
@@ -104,12 +124,14 @@ class ConnectionRepository(
      * and live terminal tabs reference the connection by id.
      */
     suspend fun restore(connection: ConnectionEntity, keyIds: List<Long>) {
-        // Update first: it preserves the primary key. Only if the row really is
-        // gone do we re-insert it (Room keeps an explicit non-zero id on insert).
-        if (dao.update(connection) == 0) dao.insert(connection)
-        keyDao.clearConnectionKeys(connection.id)
-        keyIds.distinct().forEach { keyId ->
-            keyDao.insertCrossRef(ConnectionKeyCrossRef(connection.id, keyId))
+        transactionRunner.inTransaction {
+            // Update first: it preserves the primary key. Only if the row really is
+            // gone do we re-insert it (Room keeps an explicit non-zero id on insert).
+            if (dao.update(connection) == 0) dao.insert(connection)
+            keyDao.clearConnectionKeys(connection.id)
+            keyIds.distinct().forEach { keyId ->
+                keyDao.insertCrossRef(ConnectionKeyCrossRef(connection.id, keyId))
+            }
         }
     }
 
@@ -181,8 +203,10 @@ class ConnectionRepository(
 
     /** Delete a key and remove it from all connections. */
     suspend fun deleteKey(key: SshKeyEntity) {
-        keyDao.deleteConnectionKeysByKeyId(key.id)
-        keyDao.delete(key)
+        transactionRunner.inTransaction {
+            keyDao.deleteConnectionKeysByKeyId(key.id)
+            keyDao.delete(key)
+        }
     }
 
     private fun SshKeyEntity.toCredential(crypto: CryptoService) = SshKeyCredential(

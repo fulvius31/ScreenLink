@@ -3,10 +3,12 @@ package com.sangiorgisrl.screenlink.ui.viewmodel
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.sangiorgisrl.screenlink.R
 import com.sangiorgisrl.screenlink.ScreenLinkApp
 import com.sangiorgisrl.screenlink.i18n.UiText
 import com.sangiorgisrl.screenlink.data.ConnectionValidation
 import com.sangiorgisrl.screenlink.data.SshKeyEntity
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -52,7 +54,16 @@ class ConnectionFormViewModel(
         val showFieldErrors: Boolean = false,
         val sshKeys: List<SshKeyEntity> = emptyList(),
         val selectedKeyIds: Set<Long> = emptySet(),
-    )
+    ) {
+        /** Keep the typed password out of debugger dumps and crash reports. */
+        override fun toString(): String =
+            "FormState(displayName=$displayName, username=$username, host=$host, " +
+                "port=$port, password=<redacted>, screenSessionName=$screenSessionName, " +
+                "showPassword=$showPassword, hasSavedPassword=$hasSavedPassword, " +
+                "clearPassword=$clearPassword, isLoading=$isLoading, error=$error, " +
+                "showFieldErrors=$showFieldErrors, sshKeyCount=${sshKeys.size}, " +
+                "selectedKeyIds=$selectedKeyIds)"
+    }
 
     private val _state = MutableStateFlow(FormState())
     val state: StateFlow<FormState> = _state.asStateFlow()
@@ -135,18 +146,34 @@ class ConnectionFormViewModel(
         viewModelScope.launch {
             _state.update { it.copy(error = null, showFieldErrors = false, isLoading = true) }
             val s = _state.value
-            val id = withContext(Dispatchers.IO) {
-                repository.save(
-                    id = connectionId,
-                    displayName = s.displayName,
-                    username = s.username,
-                    host = s.host,
-                    port = s.port.toInt(),
-                    passwordPlain = s.password,
-                    screenSessionName = s.screenSessionName.ifBlank { null },
-                    keyIds = s.selectedKeyIds.toList(),
-                    clearPassword = s.clearPassword,
-                )
+            val id = try {
+                withContext(Dispatchers.IO) {
+                    repository.save(
+                        id = connectionId,
+                        displayName = s.displayName,
+                        username = s.username,
+                        host = s.host,
+                        port = s.port.toInt(),
+                        passwordPlain = s.password,
+                        screenSessionName = s.screenSessionName.ifBlank { null },
+                        keyIds = s.selectedKeyIds.toList(),
+                        clearPassword = s.clearPassword,
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        isLoading = false,
+                        error = UiText.Resource(
+                            R.string.err_save_failed,
+                            UiText.Literal(e.message ?: e.javaClass.simpleName),
+                        ),
+                    )
+                }
+                onDone(null)
+                return@launch
             }
             _state.update { it.copy(isLoading = false) }
             onDone(id)

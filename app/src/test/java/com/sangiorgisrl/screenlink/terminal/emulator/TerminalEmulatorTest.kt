@@ -17,8 +17,8 @@ import org.junit.jupiter.api.Test
  * `TerminalView` renders - plus the bytes the emulator sends back over the transport
  * (mouse reports, paste, title changes).
  *
- * Deliberately not covered: OSC 52 (clipboard), which goes through `android.util.Base64`
- * and therefore cannot run on the JVM.
+ * OSC 52 is covered as a security policy: remote output must never write the
+ * clipboard without a local user action.
  */
 class TerminalEmulatorTest {
 
@@ -380,6 +380,16 @@ class TerminalEmulatorTest {
         h.feed("${ESC}]2;second${ESC}\\")
         assertEquals("second", h.emulator.title)
         assertEquals(1, h.output.titles.size)
+    }
+
+    @Test
+    fun `OSC 52 never writes the remote payload to the clipboard`() {
+        val h = EmulatorHarness()
+        // "c2VjcmV0" is base64 for "secret"; the emulator must ignore the whole
+        // sequence rather than hand it to the system clipboard.
+        h.feed("${ESC}]52;c;c2VjcmV0\u0007")
+        assertEquals(0, h.output.clipboardWrites)
+        assertEquals(0, h.output.clipboardRequests)
     }
 
     // --- colours ------------------------------------------------------------------------

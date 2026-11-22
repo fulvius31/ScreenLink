@@ -116,6 +116,12 @@ interface LocalFileGateway {
      * settled.
      */
     fun releaseReadGrant(uri: String) = Unit
+
+    /** Give back a persistable write grant for a device folder no longer in use. */
+    fun releaseWriteGrant(uri: String) = Unit
+
+    /** Delete an app-owned staged share copy once no queue row can retry it. */
+    fun deleteStaged(uri: String) = Unit
 }
 
 /**

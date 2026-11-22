@@ -2,13 +2,16 @@ package com.sangiorgisrl.screenlink
 
 import android.content.Context
 import android.app.Application
-import com.jcraft.jsch.JSch
 import com.sangiorgisrl.screenlink.data.ConnectionDatabase
 import com.sangiorgisrl.screenlink.data.ConnectionRepository
+import com.sangiorgisrl.screenlink.data.RoomTransactionRunner
 import com.sangiorgisrl.screenlink.i18n.AppLocale
+import com.sangiorgisrl.screenlink.ssh.SshAlgorithmPolicy
 import com.sangiorgisrl.screenlink.ssh.SshClient
 import com.sangiorgisrl.screenlink.ssh.HostKeyTrustPrompt
 import com.sangiorgisrl.screenlink.ssh.SshConnector
+import com.sangiorgisrl.screenlink.agent.AgentAdapterFactory
+import com.sangiorgisrl.screenlink.agent.AgentSessionStore
 import com.sangiorgisrl.screenlink.transfer.ContentLocalFiles
 import com.sangiorgisrl.screenlink.transfer.SftpTransportFactory
 import com.sangiorgisrl.screenlink.transfer.ShareInbox
@@ -25,7 +28,11 @@ class ScreenLinkApp : Application() {
 
     val database: ConnectionDatabase by lazy { ConnectionDatabase.getInstance(this) }
     val repository: ConnectionRepository by lazy {
-        ConnectionRepository(database.connectionDao(), database.sshKeyDao())
+        ConnectionRepository(
+            database.connectionDao(),
+            database.sshKeyDao(),
+            transactionRunner = RoomTransactionRunner(database),
+        )
     }
     val sshClient: SshClient by lazy { SshClient() }
 
@@ -53,6 +60,11 @@ class ScreenLinkApp : Application() {
      * copies and the copies staged from the share sheet.
      */
     val appScope: CoroutineScope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.IO) }
+
+    // --- AI agents (Codex / Claude Code / OpenCode) ---------------------------
+    /** Persisted metadata + normalized transcript; live transports live in the service. */
+    val agents: AgentSessionStore by lazy { AgentSessionStore(this) }
+    val agentAdapters: AgentAdapterFactory by lazy { AgentAdapterFactory(sshClient) }
 
     // --- file transfer ("scp") ------------------------------------------------
     val localFiles: ContentLocalFiles by lazy { ContentLocalFiles(this) }
@@ -95,6 +107,11 @@ class ScreenLinkApp : Application() {
         // A share-sheet grant cannot outlive the process, so staged copies left
         // behind by an earlier run are unreachable garbage in the cache.
         ShareInbox.pruneStaged(this)
+        // Persisted read/write grants are scoped to an in-process transfer queue.
+        // A new process has none, so anything left over from the previous run is a
+        // permission held for nothing. This runs before any screen can take a new
+        // grant, which avoids racing a startup cleanup against a fresh folder pick.
+        localFiles.releaseAllGrants()
     }
 
     private fun bootstrapCryptoAndSsh() {
@@ -106,25 +123,10 @@ class ScreenLinkApp : Application() {
             // BouncyCastle unavailable - stock providers will still cover common ciphers.
         }
 
-        // Explicit, broad cipher/kex/mac sets for talking to a wide range of servers.
-        try {
-            JSch.setConfig("server_host_key",
-                "ssh-ed25519,ecdsa-sha2-nistp256,ecdsa-sha2-nistp384,ecdsa-sha2-nistp521,rsa-sha2-512,rsa-sha2-256,ssh-rsa")
-            JSch.setConfig("kex",
-                "curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group-exchange-sha256,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512,diffie-hellman-group14-sha256,diffie-hellman-group14-sha1")
-            JSch.setConfig("cipher.s2c",
-                "aes128-ctr,aes192-ctr,aes256-ctr,aes128-cbc,aes192-cbc,aes256-cbc,3des-cbc,chacha20-poly1305@openssh.com")
-            JSch.setConfig("cipher.c2s",
-                "aes128-ctr,aes192-ctr,aes256-ctr,aes128-cbc,aes192-cbc,aes256-cbc,3des-cbc,chacha20-poly1305@openssh.com")
-            JSch.setConfig("mac.s2c", "hmac-sha2-256,hmac-sha2-512,hmac-sha1,hmac-sha1-96")
-            JSch.setConfig("mac.c2s", "hmac-sha2-256,hmac-sha2-512,hmac-sha1,hmac-sha1-96")
-            // Key types the client is willing to present to the server (rsa-sha2 needed for modern OpenSSH).
-            JSch.setConfig("pubkey.accept.types",
-                "ssh-ed25519,ecdsa-sha2-nistp256,ecdsa-sha2-nistp384,ecdsa-sha2-nistp521,rsa-sha2-512,rsa-sha2-256,ssh-rsa")
-            JSch.setConfig("compression.s2c", "zlib@openssh.com,zlib,none")
-            JSch.setConfig("compression.c2s", "zlib@openssh.com,zlib,none")
-        } catch (_: Throwable) {
-            // Fall back to JSch defaults.
-        }
+        // JSch's defaults are modern except for its MAC list, which still offers
+        // HMAC-SHA1. Pin the complete algorithm policy before any session exists;
+        // servers that cannot negotiate these algorithms are refused rather than
+        // silently downgraded. See ssh/SshAlgorithmPolicy.kt.
+        SshAlgorithmPolicy.apply()
     }
 }

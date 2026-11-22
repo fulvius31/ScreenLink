@@ -4,6 +4,7 @@ import com.jcraft.jsch.ChannelSftp
 import com.jcraft.jsch.JSchException
 import com.jcraft.jsch.SftpException
 import com.sangiorgisrl.screenlink.R
+import com.sangiorgisrl.screenlink.security.SecretDecryptionException
 import com.sangiorgisrl.screenlink.i18n.UiText
 import com.sangiorgisrl.screenlink.ssh.friendlySshError
 import com.sangiorgisrl.screenlink.ssh.isDeadTransportSignal
@@ -112,6 +113,9 @@ private fun friendlyError(error: Throwable, wording: ErrorWording): UiText {
     var cause: Throwable? = error
     while (cause != null) {
         when (cause) {
+            // Saved credentials could not be decrypted; this is not an SFTP failure.
+            is SecretDecryptionException ->
+                return UiText.Resource(R.string.err_credentials_unavailable)
             // JSch rethrows our cancel signal as the cause of an SftpException, so
             // "you cancelled this" must win over the generic failure code.
             is TransferCancelledException ->

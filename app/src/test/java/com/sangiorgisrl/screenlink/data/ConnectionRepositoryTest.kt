@@ -7,6 +7,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
@@ -191,6 +192,58 @@ class ConnectionRepositoryTest {
         assertEquals(1, repository.count())
         assertEquals("Lab 2", repository.get(id)!!.displayName)
         assertEquals(listOf(keyB), repository.getKeyIdsForConnection(id))
+    }
+
+    @Test
+    fun `saving a missing existing id fails instead of claiming success`() = runBlocking {
+        val repository = repo()
+        assertThrows(IllegalStateException::class.java) {
+            runBlocking {
+                repository.save(
+                    id = 999L, displayName = "Gone", username = "ops", host = "lab",
+                    port = 22, passwordPlain = "", screenSessionName = null,
+                )
+            }
+        }
+    }
+
+    @Test
+    fun `editing the host or port clears the old host-key pin`() = runBlocking {
+        val repository = repo()
+        val id = repository.save(
+            id = 0L, displayName = "Lab", username = "ops", host = "old.example",
+            port = 22, passwordPlain = "", screenSessionName = null,
+        )
+        repository.rebindFingerprint(id, "SHA256:OLD")
+
+        repository.save(
+            id = id, displayName = "Lab", username = "ops", host = "new.example",
+            port = 22, passwordPlain = "", screenSessionName = null,
+        )
+        assertNull(repository.get(id)!!.serverFingerprint)
+
+        repository.rebindFingerprint(id, "SHA256:NEW")
+        repository.save(
+            id = id, displayName = "Lab", username = "ops", host = "new.example",
+            port = 2222, passwordPlain = "", screenSessionName = null,
+        )
+        assertNull(repository.get(id)!!.serverFingerprint)
+    }
+
+    @Test
+    fun `editing only display metadata keeps the host-key pin`() = runBlocking {
+        val repository = repo()
+        val id = repository.save(
+            id = 0L, displayName = "Lab", username = "ops", host = "lab.example",
+            port = 22, passwordPlain = "", screenSessionName = null,
+        )
+        repository.rebindFingerprint(id, "SHA256:KEEP")
+
+        repository.save(
+            id = id, displayName = "Lab renamed", username = "ops2", host = "lab.example",
+            port = 22, passwordPlain = "", screenSessionName = "work",
+        )
+        assertEquals("SHA256:KEEP", repository.get(id)!!.serverFingerprint)
     }
 
     @Test

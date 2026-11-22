@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+import json
+import os
+import sys
+
+STATE = os.path.join(os.environ.get("SCREENLINK_E2E_STATE_DIR", "/tmp"), "screenlink-mock-claude-state.json")
+
+def reset_state():
+    try:
+        os.remove(STATE)
+    except FileNotFoundError:
+        pass
+
+def record(key, value):
+    state = {}
+    try:
+        with open(STATE, "r", encoding="utf-8") as f:
+            state = json.load(f)
+    except Exception:
+        state = {}
+    state.setdefault(key, []).append(value)
+    tmp = STATE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(state, f)
+    os.replace(tmp, STATE)
+
+def send(obj):
+    print(json.dumps(obj), flush=True)
+
+def response(request_id, response):
+    return {
+        "type": "control_response",
+        "response": {
+            "subtype": "success",
+            "request_id": request_id,
+            "response": response,
+        },
+    }
+
+def final_frames(text):
+    send({"type": "stream_event", "event": {"type": "message_start"}})
+    send({"type": "stream_event", "event": {
+        "type": "content_block_delta", "index": 0,
+        "delta": {"type": "text_delta", "text": text},
+    }})
+    send({"type": "assistant", "message": {
+        "role": "assistant",
+        "content": [{"type": "text", "text": text}],
+        "model": "mock-model",
+        "session_id": "session_mock",
+    }})
+    send({"type": "result", "subtype": "success", "is_error": False,
+          "session_id": "session_mock", "result": text,
+          "usage": {"input_tokens": 10, "output_tokens": 5}})
+
+def main():
+    if "-p" not in sys.argv:
+        print("mock claude only supports -p stream-json", file=sys.stderr)
+        return 1
+    reset_state()
+    pending_control = None
+    for raw in sys.stdin:
+        raw = raw.strip()
+        if not raw:
+            continue
+        try:
+            msg = json.loads(raw)
+        except Exception:
+            continue
+        mtype = msg.get("type")
+        if mtype == "control_request":
+            req = msg.get("request") or {}
+            rid = msg.get("request_id")
+            if req.get("subtype") == "initialize":
+                send(response(rid, {"session_state": "idle"}))
+            elif req.get("subtype") == "interrupt":
+                send(response(rid, {"subtype": "interrupt"}))
+            elif req.get("subtype") == "can_use_tool":
+                pending_control = rid
+                tool = req.get("tool_name")
+                if tool == "AskUserQuestion":
+                    send({"type": "control_request", "request_id": "q-1", "request": {
+                        "subtype": "can_use_tool",
+                        "tool_name": "AskUserQuestion",
+                        "tool_use_id": "toolu_q",
+                        "input": {"questions": [{
+                            "question": "Which environment?",
+                            "header": "Target",
+                            "options": [
+                                {"label": "staging", "description": "Staging server"},
+                                {"label": "prod", "description": "Production"},
+                            ],
+                            "multiSelect": False,
+                        }]},
+                    }})
+                    pending_control = "q-1"
+                else:
+                    send({"type": "control_request", "request_id": "perm-1", "request": {
+                        "subtype": "can_use_tool",
+                        "tool_name": "Bash",
+                        "tool_use_id": "toolu_perm",
+                        "input": {"command": "echo claude-mock"},
+                        "title": "Run the mock command",
+                        "description": "Mock permission",
+                        "permission_suggestions": [{
+                            "type": "addRules",
+                            "rules": [{"toolName": "Bash", "ruleContent": "echo claude-mock"}],
+                            "behavior": "allow",
+                            "destination": "session",
+                        }],
+                    }})
+                    pending_control = "perm-1"
+        elif mtype == "control_response":
+            resp = msg.get("response") or {}
+            if resp.get("request_id") == pending_control:
+                record("control_responses", resp.get("response") or {})
+                pending_control = None
+                final_frames("Hello from Claude mock")
+        elif mtype == "user":
+            record("prompts", msg)
+            send({"type": "system", "subtype": "init", "session_id": "session_mock",
+                  "model": "mock-model", "cwd": "/srv/mock-project", "tools": ["Bash", "AskUserQuestion"]})
+            send({"type": "user", "message": msg.get("message"),
+                  "session_id": "session_mock", "parent_tool_use_id": None, "isReplay": True})
+            text = ""
+            content = (msg.get("message") or {}).get("content") or []
+            for block in content:
+                if isinstance(block, dict) and block.get("type") == "text":
+                    text += block.get("text") or ""
+            if "question" in text.lower():
+                send({"type": "control_request", "request_id": "q-1", "request": {
+                    "subtype": "can_use_tool",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_q",
+                    "input": {"questions": [{
+                        "question": "Which environment?",
+                        "header": "Target",
+                        "options": [
+                            {"label": "staging", "description": "Staging server"},
+                            {"label": "prod", "description": "Production"},
+                        ],
+                        "multiSelect": False,
+                    }]},
+                }})
+                pending_control = "q-1"
+            elif "permission" in text.lower():
+                send({"type": "control_request", "request_id": "perm-1", "request": {
+                    "subtype": "can_use_tool",
+                    "tool_name": "Bash",
+                    "tool_use_id": "toolu_perm",
+                    "input": {"command": "echo claude-mock"},
+                    "title": "Run the mock command",
+                    "description": "Mock permission",
+                    "permission_suggestions": [{
+                        "type": "addRules",
+                        "rules": [{"toolName": "Bash", "ruleContent": "echo claude-mock"}],
+                        "behavior": "allow",
+                        "destination": "session",
+                    }],
+                }})
+                pending_control = "perm-1"
+            else:
+                final_frames("Hello from Claude mock")
+    return 0
+
+if __name__ == "__main__":
+    sys.exit(main())

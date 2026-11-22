@@ -34,13 +34,20 @@ object KeyValidation {
         if (!privateKey.trimStart().startsWith("-----BEGIN") || !privateKey.contains("PRIVATE KEY")) {
             return KeyValidationResult.Invalid(UiText.Resource(R.string.err_key_pem))
         }
-        return try {
-            val jsch = JSch()
-            val keyBytes = privateKey.toByteArray(Charsets.UTF_8)
-            val passBytes = passphrase.takeIf { it.isNotEmpty() }?.toByteArray(Charsets.UTF_8)
+        // DSA is deliberately not in SshAlgorithmPolicy (ssh-dss is SHA-1-based and
+        // disabled), so accepting one at import would save a key that can never
+        // authenticate. Reject it now with an actionable message instead.
+        if (keyAlgoTag(privateKey) == "dsa") {
+            return KeyValidationResult.Invalid(UiText.Resource(R.string.err_key_dsa_unsupported))
+        }
 
-            val keyPair = try {
-                KeyPair.load(jsch, keyBytes, passBytes)
+        val jsch = JSch()
+        val keyBytes = privateKey.toByteArray(Charsets.UTF_8)
+        val passBytes = passphrase.takeIf { it.isNotEmpty() }?.toByteArray(Charsets.UTF_8)
+        return try {
+            val keyPair: KeyPair
+            try {
+                keyPair = KeyPair.load(jsch, keyBytes, passBytes)
             } catch (e: JSchException) {
                 if (e.message?.contains("encrypted", ignoreCase = true) == true ||
                     e.message?.contains("passphrase", ignoreCase = true) == true
@@ -51,12 +58,17 @@ object KeyValidation {
                 }
                 throw e
             }
-            if (keyPair.isEncrypted && passBytes == null) {
-                return KeyValidationResult.Invalid(UiText.Resource(R.string.err_key_encrypted))
+            if (keyPair.keyType == KeyPair.DSA) {
+                // Also catches an OpenSSH-container DSA key whose PEM header says
+                // "OPENSSH PRIVATE KEY" rather than "DSA PRIVATE KEY".
+                KeyValidationResult.Invalid(UiText.Resource(R.string.err_key_dsa_unsupported))
+            } else if (keyPair.isEncrypted && passBytes == null) {
+                KeyValidationResult.Invalid(UiText.Resource(R.string.err_key_encrypted))
+            } else {
+                // Best-effort structural check (not a passphrase check - see class doc).
+                keyPair.getSignature(byteArrayOf(1, 2, 3))
+                KeyValidationResult.Valid
             }
-            // Best-effort structural check (not a passphrase check - see class doc).
-            keyPair.getSignature(byteArrayOf(1, 2, 3))
-            KeyValidationResult.Valid
         } catch (e: JSchException) {
             val detail = e.message ?: e.javaClass.simpleName
             KeyValidationResult.Invalid(
@@ -75,6 +87,11 @@ object KeyValidation {
                     UiText.Literal(e.message ?: e.javaClass.simpleName),
                 )
             )
+        } finally {
+            // JSch copies what it needs into its KeyPair; do not leave the decoded
+            // PEM or passphrase in these transient byte arrays after validation.
+            keyBytes.fill(0)
+            passBytes?.fill(0)
         }
     }
 

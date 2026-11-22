@@ -30,6 +30,7 @@ import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Security
+import androidx.compose.material.icons.outlined.SmartToy
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -85,6 +86,8 @@ fun OverviewScreen(
     onEdit: () -> Unit,
     /** Open the file-transfer ("scp") screen pre-set to this connection. */
     onOpenFiles: () -> Unit,
+    /** Open the native AI-agent hub pre-set to this connection. */
+    onOpenAgents: () -> Unit,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val connection by viewModel.connection.collectAsStateWithLifecycle()
@@ -163,6 +166,7 @@ fun OverviewScreen(
                 onDetachSession = viewModel::detachSession,
                 onOpenTerminal = openTerminal,
                 onOpenFiles = onOpenFiles,
+                onOpenAgents = onOpenAgents,
             )
         }
     }
@@ -180,6 +184,7 @@ private fun OverviewContent(
     onDetachSession: (ScreenSession) -> Unit,
     onOpenTerminal: (mode: String, session: String?) -> Unit,
     onOpenFiles: () -> Unit,
+    onOpenAgents: () -> Unit,
 ) {
     when (state) {
         OverviewViewModel.OverviewState.Loading -> {
@@ -242,6 +247,7 @@ private fun OverviewContent(
                 onDetachSession = onDetachSession,
                 onOpenTerminal = onOpenTerminal,
                 onOpenFiles = onOpenFiles,
+                onOpenAgents = onOpenAgents,
             )
         }
     }
@@ -258,6 +264,7 @@ private fun ConnectedContent(
     onDetachSession: (ScreenSession) -> Unit,
     onOpenTerminal: (mode: String, session: String?) -> Unit,
     onOpenFiles: () -> Unit,
+    onOpenAgents: () -> Unit,
 ) {
     var newSessionName by remember { mutableStateOf("") }
     var sessionToDelete by remember { mutableStateOf<ScreenSession?>(null) }
@@ -479,6 +486,21 @@ private fun ConnectedContent(
                 Icon(Icons.Outlined.FolderOpen, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
                 Text(stringResource(R.string.overview_files))
+            }
+        }
+
+        // --- Native AI agents -------------------------------------------------
+        item(key = "agents") {
+            OutlinedButton(
+                onClick = onOpenAgents,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp),
+                shape = MaterialTheme.shapes.medium,
+            ) {
+                Icon(Icons.Outlined.SmartToy, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text(stringResource(R.string.overview_agents))
             }
         }
     }

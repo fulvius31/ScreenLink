@@ -7,6 +7,7 @@ import java.util.concurrent.CancellationException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -112,6 +113,18 @@ class TransferStore(
 
     private val cancelFlags = java.util.concurrent.ConcurrentHashMap<String, AtomicBoolean>()
     private val lastPublish = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    /** Upload URIs whose grant/cache copy has already been cleaned once. */
+    private val cleanedUploadUris = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    /**
+     * Download folders a live Files screen still owns.
+     *
+     * The queue may release folder grants once every download row using them is
+     * gone, but the Files screen keeps its selected destination for the next copy.
+     * Keeping this set here prevents "Clear finished" from revoking the folder out
+     * from under a screen that is still open.
+     */
+    private val retainedDownloadFolders = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val counter = AtomicInteger(0)
 
     /**
@@ -203,6 +216,9 @@ class TransferStore(
                 totalBytes = spec.totalBytes,
             ).also { cancelFlags[it.id] = AtomicBoolean(false) }
         }
+        // A URI queued again (a retry or a re-pick) needs its own cleanup pass.
+        specs.map { it.localUri }.filter { it.isNotBlank() }.distinct()
+            .forEach { cleanedUploadUris.remove(it) }
         _jobs.update { it + jobs }
         // Ask for the process to be held up BEFORE the first handshake: a copy the
         // user just started must not be reclaimable while the queue is starting it.
@@ -268,14 +284,67 @@ class TransferStore(
         }
     }
 
+    /** Remember the folder a live Files screen is still using for future downloads. */
+    fun retainDownloadFolder(uri: String) {
+        if (uri.isNotBlank()) retainedDownloadFolders += uri
+    }
+
+    /** The Files screen moved away from or was closed; the queue may release it. */
+    fun releaseDownloadFolder(uri: String) {
+        retainedDownloadFolders -= uri
+    }
+
     /** Drop finished rows so the list can get out of the way. */
     fun clearFinished() {
-        val finished = _jobs.value
-            .filter { it.status == TransferStatus.Completed || it.status == TransferStatus.Failed || it.status == TransferStatus.Cancelled }
-            .map { it.id }
-            .toSet()
+        val finishedJobs = _jobs.value.filter {
+            it.status == TransferStatus.Completed ||
+                it.status == TransferStatus.Failed ||
+                it.status == TransferStatus.Cancelled
+        }
+        val finished = finishedJobs.map { it.id }.toSet()
         _jobs.update { list -> list.filterNot { it.id in finished } }
         finished.forEach { id -> cancelFlags.remove(id); lastPublish.remove(id) }
+
+        // A failed upload can be retried from its row, so its local source must
+        // survive until the row is cleared. Once cleared, release the grant and
+        // delete a staged share copy if no other row still needs it.
+        val uploadUris = finishedJobs
+            .filter { it.direction == TransferDirection.Upload }
+            .map { it.localUri }
+            .filter { it.isNotBlank() }
+            .distinct()
+        if (uploadUris.isNotEmpty()) {
+            scope.launch(Dispatchers.IO) { releaseGrantsOf(uploadUris) }
+        }
+
+        // Download rows do not own a read grant on the document they wrote; they
+        // own the picked folder's read/write tree grant. Release both once no
+        // remaining row needs that folder and no live Files screen is retaining it.
+        val finishedDownloadFolders = finishedJobs
+            .filter { it.direction == TransferDirection.Download }
+            .mapNotNull { it.localDirUri }
+            .filter { it.isNotBlank() }
+            .distinct()
+        if (finishedDownloadFolders.isNotEmpty()) {
+            val stillNeeded = _jobs.value
+                .filter {
+                    it.direction == TransferDirection.Download &&
+                        it.localDirUri != null &&
+                        TransferGrantPolicy.downloadFolderStillNeeded(it.status)
+                }
+                .mapNotNull { it.localDirUri }
+                .toSet()
+            val releasable = finishedDownloadFolders
+                .filter { it !in stillNeeded && it !in retainedDownloadFolders }
+            if (releasable.isNotEmpty()) {
+                scope.launch(Dispatchers.IO) {
+                    releasable.forEach { folder ->
+                        runCatching { local.releaseWriteGrant(folder) }
+                        runCatching { local.releaseReadGrant(folder) }
+                    }
+                }
+            }
+        }
     }
 
     // --- execution ------------------------------------------------------------
@@ -448,11 +517,10 @@ class TransferStore(
                 try {
                     transport.upload(source, target, listener)
                 } catch (e: Exception) {
-                    // [uniqueRemotePath] proved this name was free before the copy
-                    // started, so whatever sits at it now is OUR half-written file.
-                    // Leaving it behind is the worse failure: the user finds a
-                    // truncated copy next to the real one and cannot tell them apart.
-                    runCatching { transport.delete(target) }
+                    // The transport uploads to an app-owned temporary name and
+                    // cleans that name up itself. Never delete the destination here:
+                    // another process may have created it after our existence check,
+                    // and it is not ours to remove.
                     throw e
                 }
             }
@@ -461,7 +529,14 @@ class TransferStore(
                 // the state that queued it: say "pick a folder" rather than write
                 // the file nowhere.
                 val dir = job.localDirUri?.takeIf { it.isNotBlank() } ?: throw NoDestinationException()
-                val taken = runCatching { local.childNames(dir) }.getOrDefault(emptyList())
+                // A provider that will not list the folder cannot prove a name is
+                // free. Fail the download instead of guessing and risking an
+                // overwrite.
+                val taken = try {
+                    local.childNames(dir)
+                } catch (e: Exception) {
+                    throw FolderNotWritableException(job.desiredName, e)
+                }
                 val name = RemotePaths.uniqueName(job.desiredName, taken.toSet())
                 if (name != job.fileName) patch(job.id) { it.copy(fileName = name) }
                 val sink = local.sink(dir, name, null)
@@ -576,8 +651,9 @@ class TransferStore(
      * honest:
      *  - ONE release per URI, not per row: a batch that queued the same document
      *    twice (two folders, or a retry) must not hand the grant back twice.
-     *  - never while another row still needs it: a batch that is still Queued or
-     *    Running on the same URI would lose the file under its own copy.
+     *  - never while another row still needs it: a Queued, Running, Failed or
+     *    Cancelled row on the same URI still has a Retry path and would lose the
+     *    file under its own copy.
      *
      * The URI list is snapshotted when the batch STARTS (see [readGrantUris]) rather
      * than read off the rows at the end: "Clear finished" can drop the rows of a
@@ -586,11 +662,18 @@ class TransferStore(
      */
     private fun releaseGrantsOf(uris: List<String>) {
         uris.forEach { uri ->
-            val stillInUse = _jobs.value.any {
-                it.localUri == uri &&
-                    (it.status == TransferStatus.Queued || it.status == TransferStatus.Running)
+            // A queued, running, failed OR cancelled row still has a Retry button,
+            // so its source file and read grant must survive until the user clears
+            // the row. Only a completed upload is really done with its source.
+            val stillNeeded = _jobs.value.any {
+                it.direction == TransferDirection.Upload &&
+                    it.localUri == uri &&
+                    TransferGrantPolicy.uploadSourceStillNeeded(it.status)
             }
-            if (!stillInUse) runCatching { local.releaseReadGrant(uri) }
+            if (!stillNeeded && cleanedUploadUris.add(uri)) {
+                runCatching { local.releaseReadGrant(uri) }
+                runCatching { local.deleteStaged(uri) }
+            }
         }
     }
 

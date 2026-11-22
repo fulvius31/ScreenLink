@@ -21,6 +21,8 @@ class ScreenCommandsTest {
 
         assertTrue(ScreenCommands.isValidSocket("1234.work"))
         assertTrue(ScreenCommands.isValidSocket("1.pts-0.host"))
+        assertTrue(ScreenCommands.isValidSocket("1234.my session")) // external names may have spaces
+        assertFalse(ScreenCommands.isValidSocket("1234.bad/name"))  // path separator
         assertFalse(ScreenCommands.isValidSocket("work"))          // needs pid.
         assertFalse(ScreenCommands.isValidSocket("1234.'x'"))      // quote
         assertFalse(ScreenCommands.isValidSocket("1234.a;b"))      // injection
@@ -28,12 +30,12 @@ class ScreenCommandsTest {
 
     @Test
     fun `command builders produce the expected shell commands`() {
-        assertEquals("screen -ls", ScreenCommands.listSessionsCommand())
-        assertEquals("screen -dmS 'work' bash -l", ScreenCommands.createSessionCommand("work"))
-        assertEquals("screen -S '1234.work' -X quit", ScreenCommands.killSessionCommand("1234.work"))
-        assertEquals("screen -S '1234.work' -X detach", ScreenCommands.detachSessionCommand("1234.work"))
-        assertEquals("screen -dr 'work'", ScreenCommands.attachCommand("work"))
-        assertEquals("screen -dR 'work'", ScreenCommands.attachOrCreateCommand("work"))
+        assertEquals("LC_ALL=C screen -ls", ScreenCommands.listSessionsCommand())
+        assertEquals("LC_ALL=C screen -dmS 'work' bash -l", ScreenCommands.createSessionCommand("work"))
+        assertEquals("LC_ALL=C screen -S '1234.work' -X quit", ScreenCommands.killSessionCommand("1234.work"))
+        assertEquals("LC_ALL=C screen -S '1234.work' -X detach", ScreenCommands.detachSessionCommand("1234.work"))
+        assertEquals("LC_ALL=C screen -dr 'work'", ScreenCommands.attachCommand("work"))
+        assertEquals("LC_ALL=C screen -dR 'work'", ScreenCommands.attachOrCreateCommand("work"))
     }
 
     @Test
@@ -44,20 +46,20 @@ class ScreenCommandsTest {
         // shell too and every drag/wheel stops scrolling. The app must therefore only ever
         // ask for OFF - an inner app that wants the mouse still gets it, because screen
         // forwards the app's own ?1000h/?1002h/?1006h regardless (also measured).
-        assertEquals("screen -S 'work' -X mousetrack off", ScreenCommands.disableMouseTrackingCommand("work"))
+        assertEquals("LC_ALL=C screen -S 'work' -X mousetrack off", ScreenCommands.disableMouseTrackingCommand("work"))
         assertEquals(
-            "screen -S 'x'\\''y' -X mousetrack off",
+            "LC_ALL=C screen -S 'x'\\''y' -X mousetrack off",
             ScreenCommands.disableMouseTrackingCommand("x'y"),
         )
     }
 
     @Test
     fun `names with spaces or metacharacters are safely quoted, not executed`() {
-        assertEquals("screen -dmS 'my session' bash -l", ScreenCommands.createSessionCommand("my session"))
-        assertEquals("screen -dr 'x; touch /tmp/pwn;'", ScreenCommands.attachCommand("x; touch /tmp/pwn;"))
+        assertEquals("LC_ALL=C screen -dmS 'my session' bash -l", ScreenCommands.createSessionCommand("my session"))
+        assertEquals("LC_ALL=C screen -dr 'x; touch /tmp/pwn;'", ScreenCommands.attachCommand("x; touch /tmp/pwn;"))
         val tricky = ScreenCommands.createSessionCommand("a'b")
         // Exact, deterministic command - the apostrophe is escaped POSIX style.
-        assertEquals("screen -dmS 'a'\\''b' bash -l", tricky)
+        assertEquals("LC_ALL=C screen -dmS 'a'\\''b' bash -l", tricky)
     }
 
     @Test

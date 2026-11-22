@@ -1,0 +1,457 @@
+package com.sangiorgisrl.screenlink.agent
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+class AgentEventCodecTest {
+
+    private fun roundTrip(event: AgentEvent): AgentEvent {
+        val json = AgentEventCodec.toJson(event)
+        return AgentEventCodec.fromJson(json) ?: error("codec returned null for $json")
+    }
+
+    @Test
+    fun `user and assistant text round-trip`() {
+        val user = AgentEvent.UserMessage(eventId = "u1", at = 10, text = "hello")
+        assertEquals(user, roundTrip(user))
+        val assistant = AgentEvent.AssistantMessage(eventId = "a1", at = 11, text = "done")
+        assertEquals(assistant, roundTrip(assistant))
+        val reasoning = AgentEvent.ReasoningMessage(eventId = "r1", at = 12, text = "why")
+        assertEquals(reasoning, roundTrip(reasoning))
+    }
+
+    @Test
+    fun `tool events preserve the final-output flag`() {
+        val event = AgentEvent.ToolOutput(
+            eventId = "o1",
+            at = 20,
+            toolId = "call-1",
+            text = "full output",
+            replace = true,
+        )
+        val decoded = roundTrip(event) as AgentEvent.ToolOutput
+        assertEquals("full output", decoded.text)
+        assertTrue(decoded.replace)
+        val streaming = AgentEvent.ToolOutput(eventId = "o2", at = 21, toolId = "call-1", text = "chunk")
+        assertFalse((roundTrip(streaming) as AgentEvent.ToolOutput).replace)
+    }
+
+    @Test
+    fun `approval requests keep all display fields`() {
+        val event = AgentEvent.ApprovalRequest(
+            eventId = "ap-event",
+            at = 30,
+            approval = AgentApproval(
+                id = "ap-1",
+                title = "Run tests",
+                description = "The suite is slow",
+                toolName = "Bash",
+                command = "pytest -q",
+                input = "{\"timeout\":30}",
+                suggestions = listOf("{\"type\":\"addRules\"}"),
+                kind = AgentApprovalKind.USER_INPUT,
+                questions = listOf(
+                    AgentQuestion(
+                        id = "q1",
+                        header = "Target",
+                        question = "Which environment?",
+                        options = listOf(
+                            AgentQuestionOption("staging", "The staging server"),
+                        ),
+                        isOther = true,
+                        multiSelect = true,
+                    )
+                ),
+                allowSession = false,
+            ),
+        )
+        val decoded = roundTrip(event) as AgentEvent.ApprovalRequest
+        assertEquals(event.approval, decoded.approval)
+    }
+
+    @Test
+    fun `an answered approval keeps its decision`() {
+        val event = AgentEvent.ApprovalResolved(
+            eventId = "resolved",
+            at = 40,
+            approvalId = "ap-1",
+            decision = ApprovalDecision.ALLOW_SESSION,
+            byUser = true,
+        )
+        val decoded = roundTrip(event) as AgentEvent.ApprovalResolved
+        assertEquals("ap-1", decoded.approvalId)
+        assertEquals(ApprovalDecision.ALLOW_SESSION, decoded.decision)
+        assertTrue(decoded.byUser)
+    }
+
+    @Test
+    fun `non-finite usage cost does not break persistence`() {
+        val event = AgentEvent.TurnFinished(
+            eventId = "t1",
+            at = 50,
+            status = "completed",
+            usage = AgentUsage(costUsd = Double.POSITIVE_INFINITY),
+        )
+        val decoded = roundTrip(event) as AgentEvent.TurnFinished
+        assertNull(decoded.usage!!.costUsd)
+    }
+
+    @Test
+    fun `a user-cancelled form resolution keeps its cancelled flag`() {
+        val event = AgentEvent.ApprovalResolved(
+            eventId = "cancelled",
+            at = 42,
+            approvalId = "frm_1",
+            byUser = true,
+            cancelled = true,
+        )
+        val decoded = roundTrip(event) as AgentEvent.ApprovalResolved
+        assertEquals(event, decoded)
+        assertTrue(decoded.cancelled)
+    }
+
+    @Test
+    fun `a cleared approval has no invented decision`() {
+        val event = AgentEvent.ApprovalResolved(
+            eventId = "cleared",
+            at = 41,
+            approvalId = "ap-1",
+        )
+        val decoded = roundTrip(event) as AgentEvent.ApprovalResolved
+        assertNull(decoded.decision)
+    }
+
+    @Test
+    fun `status codes and arguments round-trip for localization`() {
+        val event = AgentEvent.Status(
+            eventId = "status-1",
+            at = 42,
+            text = "OpenCode retry 2: overloaded",
+            kind = AgentStatusKind.OPENCODE_RETRY,
+            arg1 = "2",
+            arg2 = "overloaded",
+        )
+        assertEquals(event, roundTrip(event))
+    }
+
+    @Test
+    fun `diffs errors turns and session identity round-trip`() {
+        val diff = AgentEvent.Diff(eventId = "d1", at = 50, path = "src/App.kt", patch = "+line")
+        assertEquals(diff, roundTrip(diff))
+
+        val error = AgentEvent.Error(eventId = "e1", at = 51, message = "boom")
+        assertEquals(error, roundTrip(error))
+
+        val nonTerminal = AgentEvent.Error(
+            eventId = "e2",
+            at = 51,
+            message = "tool denied",
+            terminal = false,
+        )
+        assertEquals(nonTerminal, roundTrip(nonTerminal))
+
+        val turn = AgentEvent.TurnFinished(
+            eventId = "t1",
+            at = 52,
+            status = "completed",
+            usage = AgentUsage(inputTokens = 10, outputTokens = 4, costUsd = 0.02),
+        )
+        assertEquals(turn, roundTrip(turn))
+
+        val started = AgentEvent.SessionStarted(
+            eventId = "s1",
+            at = 53,
+            remoteSessionId = "remote-1",
+            model = "test-model",
+        )
+        assertEquals(started, roundTrip(started))
+    }
+
+    @Test
+    fun `tool lifecycle round-trips`() {
+        val started = AgentEvent.ToolStarted(
+            eventId = "t1",
+            at = 60,
+            toolId = "call-1",
+            name = "Bash",
+            input = "{\"command\":\"pytest\"}",
+        )
+        assertEquals(started, roundTrip(started))
+        val finished = AgentEvent.ToolFinished(
+            eventId = "t2",
+            at = 61,
+            toolId = "call-1",
+            status = "completed",
+            exitCode = 0,
+        )
+        assertEquals(finished, roundTrip(finished))
+    }
+
+    @Test
+    fun `OpenCode form approvals round-trip every field type`() {
+        val form = AgentForm(
+            id = "frm_1",
+            title = "Sign in",
+            message = "Choose how to continue",
+            fields = listOf(
+                AgentFormField(
+                    key = "enabled",
+                    type = AgentFormFieldType.BOOLEAN,
+                    title = "Enabled",
+                    defaultValue = AgentFormValue.BooleanValue(true),
+                ),
+                AgentFormField(
+                    key = "name",
+                    type = AgentFormFieldType.STRING,
+                    title = "Name",
+                    description = "Your display name",
+                    required = true,
+                    options = listOf(
+                        AgentFormOption("alice", "Alice", "The first user"),
+                    ),
+                    custom = true,
+                    defaultValue = AgentFormValue.Text("alice"),
+                    minLength = 2,
+                    maxLength = 40,
+                    format = "email",
+                    placeholder = "you@example.com",
+                    pattern = "^[a-z]+$",
+                    conditions = listOf(
+                        AgentFormCondition(
+                            key = "enabled",
+                            op = AgentFormConditionOp.EQ,
+                            value = AgentFormValue.BooleanValue(true),
+                        )
+                    ),
+                ),
+                AgentFormField(
+                    key = "count",
+                    type = AgentFormFieldType.INTEGER,
+                    title = "Count",
+                    minimum = 1.0,
+                    maximum = 10.0,
+                    defaultValue = AgentFormValue.NumberValue(3.0),
+                ),
+                AgentFormField(
+                    key = "ratio",
+                    type = AgentFormFieldType.NUMBER,
+                    minimum = 0.0,
+                    maximum = 1.0,
+                    defaultValue = AgentFormValue.NumberValue(0.5),
+                ),
+                AgentFormField(
+                    key = "tags",
+                    type = AgentFormFieldType.MULTISELECT,
+                    title = "Tags",
+                    options = listOf(
+                        AgentFormOption("a", "Alpha"),
+                        AgentFormOption("b", "Beta"),
+                    ),
+                    custom = true,
+                    minItems = 1,
+                    maxItems = 3,
+                    defaultValue = AgentFormValue.Selections(listOf("a", "custom")),
+                ),
+                AgentFormField(
+                    key = "auth",
+                    type = AgentFormFieldType.EXTERNAL,
+                    title = "Sign in",
+                    description = "Open the link",
+                    url = "https://example.com/login",
+                ),
+                AgentFormField(
+                    key = "hidden",
+                    type = AgentFormFieldType.STRING,
+                    title = "Hidden default",
+                    hidden = true,
+                    required = true,
+                    defaultValue = AgentFormValue.Text("default"),
+                ),
+            ),
+        )
+        val approval = AgentApproval(
+            id = form.id,
+            title = form.title,
+            description = form.message,
+            kind = AgentApprovalKind.FORM,
+            form = form,
+            allowSession = false,
+        )
+        val event = AgentEvent.ApprovalRequest(
+            eventId = "ap-event",
+            at = 30,
+            approval = approval,
+        )
+        val decoded = roundTrip(event) as AgentEvent.ApprovalRequest
+        assertEquals(approval, decoded.approval)
+    }
+
+    @Test
+    fun `form decoding caps hostile fields options and conditions`() {
+        val fields = JSONArray()
+        repeat(40) { i ->
+            fields.put(
+                JSONObject().apply {
+                    put("key", "f$i")
+                    put("type", "string")
+                    put(
+                        "options",
+                        JSONArray().apply {
+                            repeat(40) { j ->
+                                put(
+                                    JSONObject().apply {
+                                        put("value", "v$j")
+                                        put("label", "Label $j")
+                                    }
+                                )
+                            }
+                        },
+                    )
+                    put(
+                        "when",
+                        JSONArray().apply {
+                            repeat(20) { j ->
+                                put(
+                                    JSONObject().apply {
+                                        put("key", "f0")
+                                        put("op", "eq")
+                                        put("value", "v$j")
+                                    }
+                                )
+                            }
+                        },
+                    )
+                }
+            )
+        }
+        val line = JSONObject().apply {
+            put("kind", "approval_request")
+            put("id", "e1")
+            put("at", 1)
+            put(
+                "approval",
+                JSONObject().apply {
+                    put("id", "frm_hostile")
+                    put("title", "Hostile")
+                    put("approvalKind", "FORM")
+                    put(
+                        "form",
+                        JSONObject().apply {
+                            put("id", "frm_hostile")
+                            put("title", "Hostile")
+                            put("fields", fields)
+                        }
+                    )
+                }
+            )
+        }.toString()
+        val decoded = AgentEventCodec.fromJson(line) as AgentEvent.ApprovalRequest
+        val form = decoded.approval.form!!
+        assertEquals(32, form.fields.size)
+        assertEquals(32, form.fields.first().options.size)
+        assertEquals(16, form.fields.first().conditions.size)
+    }
+
+    @Test
+    fun `a legacy raw form value still decodes`() {
+        val line = JSONObject().apply {
+            put("kind", "approval_request")
+            put("id", "e1")
+            put("at", 1)
+            put(
+                "approval",
+                JSONObject().apply {
+                    put("id", "frm_legacy")
+                    put("title", "Legacy")
+                    put("approvalKind", "FORM")
+                    put(
+                        "form",
+                        JSONObject().apply {
+                            put("id", "frm_legacy")
+                            put("title", "Legacy")
+                            put(
+                                "fields",
+                                JSONArray().put(
+                                    JSONObject().apply {
+                                        put("key", "text")
+                                        put("type", "string")
+                                        put("default", "hello")
+                                    }
+                                )
+                            )
+                        }
+                    )
+                }
+            )
+        }.toString()
+        val decoded = AgentEventCodec.fromJson(line) as AgentEvent.ApprovalRequest
+        assertEquals(
+            AgentFormValue.Text("hello"),
+            decoded.approval.form!!.fields.single().defaultValue,
+        )
+    }
+
+    @Test
+    fun `non-finite form constraints persist as wire strings`() {
+        val form = AgentForm(
+            id = "frm_inf",
+            title = "Infinity",
+            fields = listOf(
+                AgentFormField(
+                    key = "value",
+                    type = AgentFormFieldType.NUMBER,
+                    minimum = Double.NEGATIVE_INFINITY,
+                    maximum = Double.POSITIVE_INFINITY,
+                )
+            ),
+        )
+        val decoded = roundTrip(
+            AgentEvent.ApprovalRequest(
+                eventId = "ap-inf",
+                at = 31,
+                approval = AgentApproval(
+                    id = form.id,
+                    title = form.title,
+                    kind = AgentApprovalKind.FORM,
+                    form = form,
+                ),
+            )
+        ) as AgentEvent.ApprovalRequest
+        val field = decoded.approval.form!!.fields.single()
+        assertEquals(Double.NEGATIVE_INFINITY, field.minimum)
+        assertEquals(Double.POSITIVE_INFINITY, field.maximum)
+    }
+
+    @Test
+    fun `session metadata round-trips`() {
+        val session = AgentSession(
+            id = "session-1",
+            connectionId = 7,
+            connectionName = "build box",
+            harness = AgentHarness.CLAUDE,
+            workspace = "/srv/app",
+            model = "claude-test",
+            permissionMode = AgentPermissionMode.PLAN,
+            remoteSessionId = "remote-1",
+            title = "Claude Code",
+            status = AgentSessionStatus.WAITING_APPROVAL,
+            createdAt = 100,
+            updatedAt = 200,
+            lastError = "needs approval",
+            version = "2.1.0",
+        )
+        val json = AgentSessionCodec.toJson(session)
+        assertEquals(session, AgentSessionCodec.fromJson(json))
+    }
+
+    @Test
+    fun `malformed or unknown lines are ignored`() {
+        assertNull(AgentEventCodec.fromJson("not json"))
+        assertNull(AgentEventCodec.fromJson("""{"kind":"future_event"}"""))
+    }
+}

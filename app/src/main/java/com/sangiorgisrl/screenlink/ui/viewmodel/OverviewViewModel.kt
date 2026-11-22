@@ -11,13 +11,19 @@ import com.sangiorgisrl.screenlink.i18n.uiArg
 import com.sangiorgisrl.screenlink.data.ConnectionEntity
 import com.sangiorgisrl.screenlink.ssh.ScreenSession
 import com.sangiorgisrl.screenlink.ssh.friendlySshError
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.coroutineContext
 
 /**
  * Connects to a saved connection and drives the GNU Screen session list:
@@ -55,24 +61,46 @@ class OverviewViewModel(
 
     private var jschSession: Session? = null
 
+    /**
+     * Retry/refresh can be tapped while the previous handshake is still running.
+     * One job and one mutex make that a single-flight operation instead of two
+     * concurrent connects whose later result overwrites (and leaks) the earlier
+     * session.
+     */
+    private var connectJob: Job? = null
+    private val connectMutex = Mutex()
+
     init {
         viewModelScope.launch {
             _connection.value = repository.get(connectionId)
-            connect()
+            startConnect()
         }
     }
 
-    fun retry() = viewModelScope.launch { connect() }
+    fun retry() {
+        startConnect(restart = true)
+    }
+
+    private fun startConnect(restart: Boolean = false) {
+        if (restart) connectJob?.cancel()
+        if (!restart && connectJob?.isActive == true) return
+        connectJob = viewModelScope.launch {
+            connectMutex.withLock { connect() }
+        }
+    }
 
     private suspend fun connect() {
+        coroutineContext.ensureActive()
         _state.value = OverviewState.Loading
         val connection = _connection.value
         if (connection == null) {
             _state.value = OverviewState.Error(UiText.Resource(R.string.err_connection_missing))
             return
         }
+        var opened: Session? = null
         try {
             runCatching { jschSession?.disconnect() }
+            jschSession = null
             // Decrypted credentials are produced by the repository (the only crypto
             // site); the entity flow above stays for display only.
             val sshConnection = repository.getSshConnection(connectionId)
@@ -87,14 +115,24 @@ class OverviewViewModel(
             // trusted. A genuinely changed key throws before this line returns,
             // so the pin can never be silently overwritten from here.
             val session = sshConnector.connect(sshConnection, credentials)
+            opened = session
+            coroutineContext.ensureActive()
+            runCatching { jschSession?.disconnect() }
             jschSession = session
+            opened = null
             // What is left is the display copy of the fingerprint, which the
             // connector has already verified against the pin.
             val fingerprint = withContext(Dispatchers.IO) { ssh.serverFingerprint(session) }
             _connection.value = repository.get(connectionId)
                 ?: connection.copy(serverFingerprint = fingerprint)
             refreshSessions(session)
+        } catch (e: CancellationException) {
+            runCatching { opened?.disconnect() }
+            runCatching { jschSession?.disconnect() }
+            jschSession = null
+            throw e
         } catch (e: Exception) {
+            runCatching { opened?.disconnect() }
             _state.value = OverviewState.Error(friendlySshError(e))
         }
     }
@@ -122,8 +160,9 @@ class OverviewViewModel(
         val session = jschSession
         if (session == null || !session.isConnected) {
             // The old tunnel died (NAT timeout, server restart, keepalive drop) -
-            // reconnect and re-list instead of silently showing a stale list.
-            connect()
+            // reconnect and re-list instead of silently showing a stale list. If a
+            // connect is already in flight this is a no-op; it will publish its result.
+            startConnect()
         } else {
             refreshSessions(session)
         }
@@ -135,6 +174,8 @@ class OverviewViewModel(
      * screen runs (the next Refresh reconnects automatically).
      */
     fun releaseSshSession() {
+        connectJob?.cancel()
+        connectJob = null
         runCatching { jschSession?.disconnect() }
         jschSession = null
     }
@@ -222,6 +263,8 @@ class OverviewViewModel(
     }
 
     override fun onCleared() {
+        connectJob?.cancel()
+        connectJob = null
         runCatching { jschSession?.disconnect() }
         jschSession = null
         super.onCleared()

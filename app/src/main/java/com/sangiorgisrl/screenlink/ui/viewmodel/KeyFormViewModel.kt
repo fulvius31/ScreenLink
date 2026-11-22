@@ -9,6 +9,7 @@ import com.sangiorgisrl.screenlink.i18n.UiText
 import com.sangiorgisrl.screenlink.ssh.KeyValidation
 import com.sangiorgisrl.screenlink.ssh.KeyValidationResult
 import com.sangiorgisrl.screenlink.ssh.SshKeyGenerator
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -46,7 +47,15 @@ class KeyFormViewModel(application: Application) : AndroidViewModel(application)
         val generatedPublicKey: String? = null,
         /** Generation would overwrite a PEM the user already typed or pasted. */
         val confirmOverwrite: Boolean = false,
-    )
+    ) {
+        /** The PEM and its passphrase must never be printed by a debugger or log. */
+        override fun toString(): String =
+            "KeyFormState(name=$name, privateKey=<redacted>, passphrase=<redacted>, " +
+                "publicKey=$publicKey, showKey=$showKey, showPassphrase=$showPassphrase, " +
+                "isLoading=$isLoading, error=$error, generating=$generating, " +
+                "generatedPublicKey=${generatedPublicKey != null}, " +
+                "confirmOverwrite=$confirmOverwrite)"
+    }
 
     private val _state = MutableStateFlow(KeyFormState())
     val state: StateFlow<KeyFormState> = _state.asStateFlow()
@@ -210,32 +219,67 @@ class KeyFormViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             _state.update { it.copy(error = null, isLoading = true) }
             val s = _state.value
-            val ok = withContext(Dispatchers.IO) {
-                when (val result = KeyValidation.validate(s.name, s.privateKey, s.passphrase)) {
-                    is KeyValidationResult.Valid -> true
-                    is KeyValidationResult.Invalid -> {
-                        _state.value = _state.value.copy(error = result.text)
-                        false
+            val outcome = try {
+                withContext(Dispatchers.IO) {
+                    when (val validation = KeyValidation.validate(s.name, s.privateKey, s.passphrase)) {
+                        is KeyValidationResult.Invalid -> SaveOutcome.Invalid(validation.text)
+                        is KeyValidationResult.Valid -> {
+                            // Keystore encryption and the Room insert are both blocking:
+                            // keep them on the IO dispatcher, not on the main thread after
+                            // withContext has already returned.
+                            repository.saveKey(
+                                name = s.name,
+                                privateKeyPlain = s.privateKey,
+                                publicKeyPlain = s.publicKey.ifBlank { null },
+                                // A generated PEM carries no passphrase INSIDE it (the Keystore
+                                // encrypts what gets stored), so a passphrase typed before the
+                                // generation belongs to no key: storing it would promise a
+                                // protection that does not exist. [generatedPublicKey] is only
+                                // non-null while the private field still holds exactly what was
+                                // generated, which is the same condition the screen uses to
+                                // disable the field.
+                                passphrasePlain = if (s.generatedPublicKey != null) "" else s.passphrase,
+                            )
+                            SaveOutcome.Saved
+                        }
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                SaveOutcome.Failed(e)
             }
-            if (ok) {
-                repository.saveKey(
-                    name = s.name,
-                    privateKeyPlain = s.privateKey,
-                    publicKeyPlain = s.publicKey.ifBlank { null },
-                    // A generated PEM carries no passphrase INSIDE it (the Keystore encrypts
-                    // what gets stored), so a passphrase typed before the generation belongs
-                    // to no key: storing it would promise a protection that does not exist.
-                    // [generatedPublicKey] is only non-null while the private field still
-                    // holds exactly what was generated, which is the same condition the
-                    // screen uses to disable the field.
-                    passphrasePlain = if (s.generatedPublicKey != null) "" else s.passphrase,
-                )
+            when (outcome) {
+                SaveOutcome.Saved -> {
+                    _state.update { it.copy(isLoading = false) }
+                    onDone(true)
+                }
+                is SaveOutcome.Invalid -> {
+                    _state.update { it.copy(isLoading = false, error = outcome.text) }
+                    onDone(false)
+                }
+                is SaveOutcome.Failed -> {
+                    _state.update {
+                        it.copy(
+                            isLoading = false,
+                            error = UiText.Resource(
+                                R.string.err_save_failed,
+                                UiText.Literal(
+                                    outcome.error.message ?: outcome.error.javaClass.simpleName
+                                ),
+                            ),
+                        )
+                    }
+                    onDone(false)
+                }
             }
-            _state.update { it.copy(isLoading = false) }
-            onDone(ok)
         }
+    }
+
+    private sealed interface SaveOutcome {
+        data object Saved : SaveOutcome
+        data class Invalid(val text: UiText) : SaveOutcome
+        data class Failed(val error: Exception) : SaveOutcome
     }
 
     private fun MutableStateFlow<KeyFormState>.update(transform: (KeyFormState) -> KeyFormState) {

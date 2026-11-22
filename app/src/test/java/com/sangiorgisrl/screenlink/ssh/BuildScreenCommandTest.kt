@@ -11,10 +11,10 @@ class BuildScreenCommandTest {
     fun `attach strictly resumes while create attaches-or-creates`() {
         // Attach (-dr) FAILS if the session is gone - the user asked for THEIR session,
         // never a silently-created fresh shell.
-        assertEquals("screen -dr 'demo'", buildTerminalScreenCommand("attach", "demo"))
+        assertEquals("LC_ALL=C screen -dr 'demo'", buildTerminalScreenCommand("attach", "demo"))
         // Create (-dR) is the tolerant "attaches or creates" used by the default-session
         // quick-open and the Create button.
-        assertEquals("screen -dR 'demo'", buildTerminalScreenCommand("create", "demo"))
+        assertEquals("LC_ALL=C screen -dR 'demo'", buildTerminalScreenCommand("create", "demo"))
     }
 
     @Test
@@ -34,19 +34,19 @@ class BuildScreenCommandTest {
         val cmd = buildTerminalScreenCommand("create", "x'; touch /tmp/pwn; '")
         assertTrue(cmd != null)
         // POSIX single-quote escaping: apostrophes inside the name are escaped.
-        assertEquals("screen -dR 'x'\\''; touch /tmp/pwn; '\\'''", cmd)
+        assertEquals("LC_ALL=C screen -dR 'x'\\''; touch /tmp/pwn; '\\'''", cmd)
         // Balanced quotes and no top-level shell separators.
         assertEquals(0, cmd!!.count { it == '\'' } % 2)
     }
 
     @Test
     fun `names with spaces stay a single screen invocation`() {
-        assertEquals("screen -dR 'my work session'", buildTerminalScreenCommand("create", "my work session"))
+        assertEquals("LC_ALL=C screen -dR 'my work session'", buildTerminalScreenCommand("create", "my work session"))
     }
 
     @Test
     fun `control characters are stripped from route names`() {
-        assertEquals("screen -dR 'abc'", buildTerminalScreenCommand("create", "a\r\nb\u0000c"))
+        assertEquals("LC_ALL=C screen -dR 'abc'", buildTerminalScreenCommand("create", "a\r\nb\u0000c"))
     }
 
     @Test

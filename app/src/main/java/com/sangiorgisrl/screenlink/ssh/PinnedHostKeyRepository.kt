@@ -18,11 +18,23 @@ import com.jcraft.jsch.UserInfo
  */
 class PinnedHostKeyRepository(
     private val pinnedFingerprint: String?,
+    /**
+     * The endpoint this pin belongs to.
+     *
+     * JSch only passes the hostname to [check], not the port, so the port half of
+     * the endpoint binding is enforced by [ConnectionRepository.save], which clears
+     * a pin whenever host or port changes. Checking the host here is still useful
+     * defence in depth and catches a repository wired to the wrong profile.
+     */
+    private val expectedHost: String? = null,
 ) : HostKeyRepository {
 
     override fun check(host: String?, key: ByteArray): Int {
         val pinned = pinnedFingerprint
         if (pinned.isNullOrEmpty()) return HostKeyRepository.OK
+        if (expectedHost != null && !host.equals(expectedHost, ignoreCase = true)) {
+            return HostKeyRepository.CHANGED
+        }
         if (pinned == Fingerprints.standardFromWireBlob(key)) return HostKeyRepository.OK
         val legacy = try {
             Fingerprints.legacyFromWireBlob(key)

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  OpenCode's private server is reached through an SSH local port forward at
+  127.0.0.1. Android's targetSdk 28+ default blocks cleartext HTTP, including
+  loopback, so this one destination is explicitly allowed. Everything else stays
+  HTTPS-only; SSH itself is not an HTTP connection and is unaffected.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">localhost</domain>
+    </domain-config>
+</network-security-config>

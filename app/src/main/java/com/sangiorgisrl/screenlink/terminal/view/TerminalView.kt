@@ -418,7 +418,7 @@ class TerminalView(context: Context, attrs: AttributeSet?) : View(context, attrs
             }
 
             override fun commitText(text: CharSequence, newCursorPosition: Int): Boolean {
-                logKeyEvents("IME: commitText(\"$text\", $newCursorPosition)")
+                logKeyEvents("IME: commitText(len=${text.length}, cursor=$newCursorPosition)")
                 super.commitText(text, newCursorPosition)
 
                 if (emulator == null) return true
@@ -703,7 +703,7 @@ class TerminalView(context: Context, attrs: AttributeSet?) : View(context, attrs
     }
 
     override fun onKeyPreIme(keyCode: Int, event: KeyEvent): Boolean {
-        logKeyEvents("onKeyPreIme(keyCode=$keyCode, event=$event)")
+        logKeyEvents("onKeyPreIme(keyCode=${keyLogCode(keyCode, event)}, action=${event.action})")
         if (keyCode == KeyEvent.KEYCODE_BACK) {
             if (isSelectingText()) {
                 stopTextSelectionMode()
@@ -750,7 +750,7 @@ class TerminalView(context: Context, attrs: AttributeSet?) : View(context, attrs
      * and https://source.android.com/devices/input/key-layout-files
      */
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
-        logKeyEvents("onKeyDown(keyCode=$keyCode, isSystem()=${event.isSystem}, event=$event)")
+        logKeyEvents("onKeyDown(keyCode=${keyLogCode(keyCode, event)}, action=${event.action}, isSystem=${event.isSystem})")
         if (emulator == null) return true
         if (isSelectingText()) {
             stopTextSelectionMode()
@@ -799,7 +799,7 @@ class TerminalView(context: Context, attrs: AttributeSet?) : View(context, attrs
         if (client.readFnKey()) effectiveMetaState = effectiveMetaState or KeyEvent.META_FUNCTION_ON
 
         var result = event.getUnicodeChar(effectiveMetaState)
-        logKeyEvents("KeyEvent#getUnicodeChar($effectiveMetaState) returned: $result")
+        logKeyEvents("KeyEvent#getUnicodeChar($effectiveMetaState) returnedNonZero=${result != 0}")
         if (result == 0) {
             return false
         }
@@ -825,7 +825,7 @@ class TerminalView(context: Context, attrs: AttributeSet?) : View(context, attrs
 
     fun inputCodePoint(codePointArg: Int, controlDownFromEvent: Boolean, leftAltDownFromEvent: Boolean) {
         logKeyEvents(
-            "inputCodePoint(codePoint=$codePointArg, controlDownFromEvent=$controlDownFromEvent," +
+            "inputCodePoint(controlDownFromEvent=$controlDownFromEvent," +
                 " leftAltDownFromEvent=$leftAltDownFromEvent)",
         )
 
@@ -934,7 +934,7 @@ class TerminalView(context: Context, attrs: AttributeSet?) : View(context, attrs
      * @return whether the event was handled.
      */
     override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
-        logKeyEvents("onKeyUp(keyCode=$keyCode, event=$event)")
+        logKeyEvents("onKeyUp(keyCode=${keyLogCode(keyCode, event)}, action=${event.action})")
 
         // Do not return early for KEYCODE_BACK and send it to the client: the user may be
         // trying to exit the activity.
@@ -1484,6 +1484,18 @@ class TerminalView(context: Context, attrs: AttributeSet?) : View(context, attrs
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> showFloatingToolbar()
         }
     }
+
+    /**
+     * A key code that is safe to log: printable keys are reduced to "printable".
+     *
+     * Hardware keyboards report letters and digits as KEYCODE_A..KEYCODE_Z and
+     * KEYCODE_0..KEYCODE_9, so logging the raw code would put the typed text in
+     * logcat even though commitText and getUnicodeChar no longer do. Non-printing
+     * keys (arrows, Enter, Backspace, modifiers) are useful for debugging and are
+     * not the user's prose, so those keep their code.
+     */
+    private fun keyLogCode(keyCode: Int, event: KeyEvent): String =
+        if (event.isPrintingKey) "printable" else keyCode.toString()
 
     /** Log a terminal key/IME event when key logging is on. */
     private fun logKeyEvents(message: String) {

@@ -30,6 +30,20 @@ class PinnedHostKeyRepositoryTest {
     }
 
     @Test
+    fun `a pin is bound to its endpoint host`() {
+        assertEquals(
+            HostKeyRepository.CHANGED,
+            PinnedHostKeyRepository(std, expectedHost = "expected.example")
+                .check("other.example", blob),
+        )
+        assertEquals(
+            HostKeyRepository.OK,
+            PinnedHostKeyRepository(std, expectedHost = "expected.example")
+                .check("EXPECTED.example", blob),
+        )
+    }
+
+    @Test
     fun `unrelated pin is rejected as a changed key`() {
         assertEquals(
             HostKeyRepository.CHANGED,

@@ -23,6 +23,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.yield
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
@@ -103,6 +104,10 @@ class TransferStoreTest {
         val discarded = mutableListOf<String>()
         /** Read grants the queue handed back. */
         val released = mutableListOf<String>()
+        /** Write grants for device folders the queue handed back. */
+        val releasedWrite = mutableListOf<String>()
+        /** App-owned staged share copies the queue deleted. */
+        val deletedStaged = mutableListOf<String>()
         /** Picks the fake document names, so a sink's URI is predictable in a test. */
         private var nextDoc = 0
 
@@ -156,6 +161,14 @@ class TransferStoreTest {
 
         override fun releaseReadGrant(uri: String) {
             released += uri
+        }
+
+        override fun releaseWriteGrant(uri: String) {
+            releasedWrite += uri
+        }
+
+        override fun deleteStaged(uri: String) {
+            deletedStaged += uri
         }
     }
 
@@ -282,7 +295,13 @@ class TransferStoreTest {
                     fs.uploads[remotePath] = out.toByteArray()
                 }
             } catch (e: TransferCancelledException) {
+                delete(remotePath)
                 throw jschWrap(e)
+            } catch (e: Exception) {
+                // The real transport cleans up its own temporary upload. The fake
+                // writes directly, so it removes the path it started.
+                delete(remotePath)
+                throw e
             }
         }
 
@@ -1312,6 +1331,58 @@ class TransferStoreTest {
         )
     }
 
+    @Test
+    fun `a completed upload deletes its staged share copy`() = transfer() { ctx, scope ->
+        val store = ctx.store(scope)
+        ctx.local.contents["file://staged.txt"] = ByteArray(10)
+        ctx.fs.addDir(REMOTE_DIR)
+
+        store.enqueueUpload(CONNECTION_ID, "Lab server", REMOTE_DIR, listOf(
+            LocalItem(uri = "file://staged.txt", name = "staged.txt", sizeBytes = 10L),
+        ))
+
+        ctx.settle()
+
+        assertEquals(listOf("file://staged.txt"), ctx.local.deletedStaged)
+    }
+
+    @Test
+    fun `a cancelled upload keeps its staged source so retry still works`() = transfer() { ctx, scope ->
+        val store = ctx.store(scope)
+        ctx.local.contents["file://staged.txt"] = ByteArray(10)
+        ctx.fs.addDir(REMOTE_DIR)
+
+        store.enqueueUpload(CONNECTION_ID, "Lab server", REMOTE_DIR, listOf(
+            LocalItem(uri = "file://staged.txt", name = "staged.txt", sizeBytes = 10L),
+        ))
+        // The row has not started yet, but the Transfers screen offers Retry for a
+        // cancelled row just as it does for a failed one.
+        store.cancel("g1-1")
+        ctx.settle()
+
+        assertEquals(TransferStatus.Cancelled, ctx.job(store, "g1-1").status)
+        assertTrue(ctx.local.deletedStaged.isEmpty())
+        assertTrue(ctx.local.released.isEmpty())
+    }
+
+    @Test
+    fun `a failed upload keeps its staged source so retry still works`() = transfer() { ctx, scope ->
+        val store = ctx.store(scope)
+        ctx.local.contents["file://staged.txt"] = ByteArray(10)
+        ctx.fs.addDir(REMOTE_DIR)
+        ctx.onChunk = { throw SftpException(ChannelSftp.SSH_FX_FAILURE, "Disk quota exceeded") }
+
+        store.enqueueUpload(CONNECTION_ID, "Lab server", REMOTE_DIR, listOf(
+            LocalItem(uri = "file://staged.txt", name = "staged.txt", sizeBytes = 10L),
+        ))
+
+        ctx.settle()
+
+        assertEquals(TransferStatus.Failed, ctx.job(store, "g1-1").status)
+        assertTrue(ctx.local.deletedStaged.isEmpty())
+        assertTrue(ctx.local.released.isEmpty())
+    }
+
     // --- permissions the app should not keep -----------------------------------
 
     @Test
@@ -1366,6 +1437,73 @@ class TransferStoreTest {
 
         assertEquals(TransferStatus.Completed, ctx.job(store, "g1-1").status)
         assertTrue(ctx.local.released.isEmpty())
+    }
+
+    @Test
+    fun `clearing a finished download releases its folder grants when nothing needs it`() = transfer() { ctx, scope ->
+        val store = ctx.store(scope)
+        ctx.fs.files["$REMOTE_DIR/plan.pdf"] = ByteArray(10)
+
+        store.enqueueDownload(CONNECTION_ID, "Lab server", DEVICE_DIR, listOf(
+            RemoteEntry(name = "plan.pdf", path = "$REMOTE_DIR/plan.pdf", isDirectory = false, sizeBytes = 10L),
+        ))
+        ctx.settle()
+        assertEquals(TransferStatus.Completed, ctx.job(store, "g1-1").status)
+
+        store.clearFinished()
+        val released = withTimeoutOrNull(2_000) {
+            while (ctx.local.releasedWrite.isEmpty()) yield()
+            true
+        }
+
+        assertTrue(released == true, "the cleared download folder grant was never released")
+        assertEquals(listOf(DEVICE_DIR), ctx.local.releasedWrite)
+        assertEquals(listOf(DEVICE_DIR), ctx.local.released)
+        assertTrue(store.jobs.value.isEmpty())
+    }
+
+    @Test
+    fun `a live files screen can retain its download folder across clear finished`() = transfer() { ctx, scope ->
+        val store = ctx.store(scope)
+        store.retainDownloadFolder(DEVICE_DIR)
+        ctx.fs.files["$REMOTE_DIR/plan.pdf"] = ByteArray(10)
+
+        store.enqueueDownload(CONNECTION_ID, "Lab server", DEVICE_DIR, listOf(
+            RemoteEntry(name = "plan.pdf", path = "$REMOTE_DIR/plan.pdf", isDirectory = false, sizeBytes = 10L),
+        ))
+        ctx.settle()
+        store.clearFinished()
+        repeat(20) { yield() }
+
+        assertTrue(store.jobs.value.isEmpty())
+        assertTrue(ctx.local.releasedWrite.isEmpty(), "a retained folder must not be revoked by the queue")
+        store.releaseDownloadFolder(DEVICE_DIR)
+    }
+
+    @Test
+    fun `clearing finished rows keeps a folder a running download still needs`() = transfer() { ctx, scope ->
+        val store = ctx.store(scope)
+        ctx.fs.files["$REMOTE_DIR/one.pdf"] = ByteArray(10)
+        ctx.fs.files["$REMOTE_DIR/two.pdf"] = ByteArray(10)
+
+        // The first row lands while the second is still running. Clearing the first
+        // must not revoke the folder the second is writing into.
+        ctx.onChunk = {
+            if (store.jobs.value.count { it.status == TransferStatus.Completed } == 1) {
+                store.clearFinished()
+            }
+        }
+
+        store.enqueueDownload(CONNECTION_ID, "Lab server", DEVICE_DIR, listOf(
+            RemoteEntry(name = "one.pdf", path = "$REMOTE_DIR/one.pdf", isDirectory = false, sizeBytes = 10L),
+            RemoteEntry(name = "two.pdf", path = "$REMOTE_DIR/two.pdf", isDirectory = false, sizeBytes = 10L),
+        ))
+        ctx.settle()
+        repeat(20) { yield() }
+
+        assertEquals(listOf("g1-2"), store.jobs.value.map { it.id })
+        assertEquals(TransferStatus.Completed, ctx.job(store, "g1-2").status)
+        assertTrue(ctx.local.releasedWrite.isEmpty(), "the running row still needs the folder")
     }
 
     @Test

@@ -18,10 +18,21 @@ object Routes {
     // application), so it takes no connection id and is reachable from the Files
     // screen's top bar, from Home and from the copy notification.
     const val TRANSFERS = "transfers"
+    // Native AI-agent hub. The connection id is optional for the same reason as
+    // Files: Home can open the hub before a server has been chosen, while the
+    // connection overview opens it pre-set to that server.
+    const val AGENTS = "agents?connectionId={connectionId}"
+    // One persisted agent transcript. Kept under a distinct prefix so it cannot
+    // collide with the hub's optional-argument route.
+    const val AGENT_CHAT = "agents/session/{sessionId}"
 
     fun formEdit(id: Long): String = "connection/$id/edit"
 
     fun overview(id: Long): String = "connection/$id"
 
     fun files(id: Long = -1L): String = "files?connectionId=$id"
+
+    fun agents(id: Long = -1L): String = "agents?connectionId=$id"
+
+    fun agentChat(sessionId: String): String = "agents/session/$sessionId"
 }

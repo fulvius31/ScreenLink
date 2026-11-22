@@ -7,8 +7,6 @@ package com.sangiorgisrl.screenlink.terminal.emulator
  * Rewritten in Kotlin for this application.
  */
 
-import android.util.Base64
-import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.Stack
 import kotlin.math.max
@@ -1535,14 +1533,12 @@ class TerminalEmulator(
                 }
             }
 
-            52 -> { // Manipulate selection data: skip the optional selection letters.
-                val startIndex = textParameter.indexOf(";") + 1
-                try {
-                    val clipboardText = String(Base64.decode(textParameter.substring(startIndex), 0), StandardCharsets.UTF_8)
-                    session.onCopyTextToClipboard(clipboardText)
-                } catch (e: Exception) {
-                    client?.logError(LOG_TAG, "OSC Manipulate selection, invalid string '$textParameter")
-                }
+            52 -> {
+                // OSC 52 lets a remote program replace the phone's clipboard without
+                // any user action. The app deliberately ignores it: a copied password
+                // or token must not be silently swapped by terminal output. Local
+                // copy still goes through the user's selection toolbar.
+                client?.logVerbose(LOG_TAG, "OSC 52 clipboard write ignored")
             }
 
             104 ->

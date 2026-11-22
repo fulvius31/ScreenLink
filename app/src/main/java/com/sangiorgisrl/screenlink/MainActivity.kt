@@ -36,6 +36,8 @@ import com.sangiorgisrl.screenlink.session.TerminalLauncher
 import com.sangiorgisrl.screenlink.transfer.ShareInbox
 import com.sangiorgisrl.screenlink.i18n.AppLocale
 import com.sangiorgisrl.screenlink.ui.Routes
+import com.sangiorgisrl.screenlink.ui.screens.AgentChatScreen
+import com.sangiorgisrl.screenlink.ui.screens.AgentsScreen
 import com.sangiorgisrl.screenlink.ui.screens.ConnectionFormScreen
 import com.sangiorgisrl.screenlink.ui.screens.FilesScreen
 import com.sangiorgisrl.screenlink.ui.screens.HostKeyTrustDialog
@@ -46,6 +48,8 @@ import com.sangiorgisrl.screenlink.ui.screens.OverviewScreen
 import com.sangiorgisrl.screenlink.ui.screens.TerminalScreen
 import com.sangiorgisrl.screenlink.ui.screens.TransfersScreen
 import com.sangiorgisrl.screenlink.ui.theme.ScreenLinkTheme
+import com.sangiorgisrl.screenlink.ui.viewmodel.AgentChatViewModel
+import com.sangiorgisrl.screenlink.ui.viewmodel.AgentsViewModel
 import com.sangiorgisrl.screenlink.ui.viewmodel.ConnectionFormViewModel
 import com.sangiorgisrl.screenlink.ui.viewmodel.FilesViewModel
 import com.sangiorgisrl.screenlink.ui.viewmodel.HomeViewModel
@@ -69,6 +73,12 @@ class MainActivity : ComponentActivity() {
          *  notification promised sat at the bottom of a listing that is routinely
          *  several pages long. */
         const val EXTRA_OPEN_TRANSFERS = "open_transfers"
+
+        /** Set on the agent-notification launch intent to land on the agent list. */
+        const val EXTRA_OPEN_AGENTS = "open_agents"
+
+        /** Optional specific agent session to open from a notification/deep link. */
+        const val EXTRA_AGENT_SESSION_ID = "agent_session_id"
     }
 
     private val openTerminalRequests = MutableStateFlow(0)
@@ -76,6 +86,9 @@ class MainActivity : ComponentActivity() {
     private val openTransfersRequests = MutableStateFlow(0)
     /** Bumped by a share-sheet hand-off; the NavHost reacts by opening the Files screen. */
     private val shareRequests = MutableStateFlow(0)
+    /** Bumped by the agent-notification tap; a specific session may ride along. */
+    private val openAgentsRequests = MutableStateFlow(0)
+    private val pendingAgentSessionId = MutableStateFlow<String?>(null)
     private var notificationPermissionLauncher: ActivityResultLauncher<String>? = null
 
     /** The activity must draw in the app's language, not only the system one. */
@@ -145,6 +158,23 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
+                    // The agent notification lands on the running transcript when
+                    // it names one session, otherwise on the hub.
+                    val agentsCount by openAgentsRequests.collectAsState()
+                    LaunchedEffect(agentsCount) {
+                        if (agentsCount > 0) {
+                            openAgentsRequests.value = 0
+                            val sessionId = pendingAgentSessionId.value
+                            pendingAgentSessionId.value = null
+                            if (sessionId != null) {
+                                navController.navigate(Routes.agentChat(sessionId)) {
+                                    launchSingleTop = true
+                                }
+                            } else if (navController.currentDestination?.route != Routes.AGENTS) {
+                                navController.navigate(Routes.agents()) { launchSingleTop = true }
+                            }
+                        }
+                    }
                     // A shared file always lands on the Files screen, with the
                     // connection still to be chosen (the sender does not know it).
                     val shareCount by shareRequests.collectAsState()
@@ -193,10 +223,15 @@ class MainActivity : ComponentActivity() {
                 action = intent?.action,
                 openTerminal = intent?.getBooleanExtra(EXTRA_OPEN_TERMINAL, false) == true,
                 openTransfers = intent?.getBooleanExtra(EXTRA_OPEN_TRANSFERS, false) == true,
+                openAgents = intent?.getBooleanExtra(EXTRA_OPEN_AGENTS, false) == true,
             )
         ) {
             LaunchRequest.Kind.Terminal -> openTerminalRequests.value++
             LaunchRequest.Kind.Transfers -> openTransfersRequests.value++
+            LaunchRequest.Kind.Agents -> {
+                pendingAgentSessionId.value = intent?.getStringExtra(EXTRA_AGENT_SESSION_ID)
+                openAgentsRequests.value++
+            }
             LaunchRequest.Kind.Share -> acceptSharedFiles(intent)
             // A launcher tap means "open the app". The NavHost's start destination
             // (Home) is already what is on screen, so nothing is navigated at all.
@@ -264,6 +299,44 @@ private fun ScreenLinkNavHost(navController: NavHostController) {
                     navController.navigate(Routes.TERMINAL) { launchSingleTop = true }
                 },
                 onOpenTransfers = { navController.navigate(Routes.TRANSFERS) { launchSingleTop = true } },
+                onOpenAgents = { navController.navigate(Routes.agents()) },
+            )
+        }
+
+        composable(
+            route = Routes.AGENTS,
+            arguments = listOf(
+                navArgument("connectionId") { type = NavType.LongType; defaultValue = -1L },
+            ),
+        ) { backStackEntry ->
+            val connectionId = backStackEntry.arguments?.getLong("connectionId") ?: -1L
+            val vm: AgentsViewModel = viewModel(
+                key = "agents-$connectionId",
+                factory = agentsVmFactory(connectionId),
+            )
+            AgentsScreen(
+                viewModel = vm,
+                onBack = { navController.popBackStack() },
+                onAddConnection = { navController.navigate(Routes.FORM_NEW) },
+                onOpenSession = { sessionId ->
+                    navController.navigate(Routes.agentChat(sessionId))
+                },
+            )
+        }
+
+        composable(
+            route = Routes.AGENT_CHAT,
+            arguments = listOf(navArgument("sessionId") { type = NavType.StringType }),
+        ) { backStackEntry ->
+            val sessionId = backStackEntry.arguments?.getString("sessionId").orEmpty()
+            val vm: AgentChatViewModel = viewModel(
+                key = "agent-chat-$sessionId",
+                factory = agentChatVmFactory(sessionId),
+            )
+            AgentChatScreen(
+                viewModel = vm,
+                onBack = { navController.popBackStack() },
+                onDeleted = { navController.popBackStack() },
             )
         }
 
@@ -335,6 +408,7 @@ private fun ScreenLinkNavHost(navController: NavHostController) {
                 },
                 onEdit = { navController.navigate(Routes.formEdit(id)) },
                 onOpenFiles = { navController.navigate(Routes.files(id)) },
+                onOpenAgents = { navController.navigate(Routes.agents(id)) },
             )
         }
 
@@ -440,6 +514,24 @@ private val transfersVmFactory = viewModelFactory {
     initializer {
         TransfersViewModel(
             this[androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY]!!,
+        )
+    }
+}
+
+private fun agentsVmFactory(connectionId: Long) = viewModelFactory {
+    initializer {
+        AgentsViewModel(
+            this[androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY]!!,
+            connectionId,
+        )
+    }
+}
+
+private fun agentChatVmFactory(sessionId: String) = viewModelFactory {
+    initializer {
+        AgentChatViewModel(
+            this[androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY]!!,
+            sessionId,
         )
     }
 }

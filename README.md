@@ -12,7 +12,7 @@ with Codex, Claude and opencode, and it doubles as my phone's window into them: 
 opening the laptop every time, I fire up ScreenLink to check in on those agents from anywhere
 - the sessions keep running, and so do the agents.
 
-![CI](https://github.com/fulvius31/ScreenLink/actions/workflows/ci.yml/badge.svg) ![Android](https://img.shields.io/badge/Android-8.0%2B-3DDC84) ![Kotlin](https://img.shields.io/badge/Kotlin-2.1.20-7F52FF) ![Compose](https://img.shields.io/badge/Compose-Material%203-4285F4) ![minSdk](https://img.shields.io/badge/minSdk-26-blue) ![Lint](https://img.shields.io/badge/Lint-0%20errors-brightgreen) ![Tests](https://img.shields.io/badge/Tests-629%20unit-25C2A0)
+![CI](https://github.com/fulvius31/ScreenLink/actions/workflows/ci.yml/badge.svg) ![Android](https://img.shields.io/badge/Android-8.0%2B-3DDC84) ![Kotlin](https://img.shields.io/badge/Kotlin-2.1.20-7F52FF) ![Compose](https://img.shields.io/badge/Compose-Material%203-4285F4) ![minSdk](https://img.shields.io/badge/minSdk-26-blue) ![Lint](https://img.shields.io/badge/Lint-0%20errors-brightgreen) ![Tests](https://img.shields.io/badge/Tests-917%20JVM-25C2A0)
 
 ---
 
@@ -45,12 +45,36 @@ opening the laptop every time, I fire up ScreenLink to check in on those agents 
   `MODE_ADVANCED` (Gemini Nano, on-device), the platform recognizer, then ML Kit `MODE_BASIC` -
   steps down on its own when an engine is missing or busy, and the strip **names the engine
   that is listening**, because the privacy story is not the same between them.
+- **AI agents, natively** - **Codex** (`codex app-server`, JSON-RPC/JSONL), **Claude Code**
+  (`claude -p --input-format stream-json --output-format stream-json`, with the SDK's stdio
+  permission-prompt channel) and **OpenCode** (`opencode serve` on the remote loopback, reached
+  through an SSH local port forward) stream into a native Compose transcript: messages,
+  reasoning, tool calls with their output, file diffs, usage, **approval cards** and
+  **structured forms** for Codex, Claude Code and OpenCode, with options, multi-select,
+  "Other" free text, masked secret answers, conditional fields, booleans, numbers and
+  external auth links. The composer sends follow-ups over the same structured protocol, and
+  approvals are explicit - allow once, allow for session, or deny. Reconnecting a session
+  reloads approvals and forms that were already pending on the server, so a dropped tunnel
+  does not silently park a turn. Claude interactive tools or dialogs this app cannot render
+  are declined fail-closed instead of parking the turn, and OpenCode v2 forms the app cannot
+  render are cancelled automatically with a transcript notice. The app never opens a PTY or
+  scrapes a terminal for an agent. A foreground service owns the live transport, so the
+  transcript survives navigation and rotation; session metadata and append-only JSONL
+  transcripts stay on the phone (8 MB rotation, 1M-character ordinary-transcript text budget;
+  pending approvals are preserved), and deleting a session stops
+  the remote process if it is still live and removes both the metadata and the local
+  transcript. Harness binaries are resolved through the remote login shell; common
+  npm/nvm/Homebrew install paths are appended for non-interactive shells, and the resolved
+  absolute path is launched directly. Disconnecting an OpenCode session terminates the private
+  loopback server as well as the SSH forward.
 - **File copies (SFTP)** - any file type, both directions, over the same pinned connection:
   share a file in from any app or pick files, browse the server, send; or tick remote files and
   choose one device folder. Progress rows with bytes, live speed and time left that can be
   **cancelled** and **retried**, a **Transfers** screen with a badge, copies that keep running
-  when you navigate away, and **nothing is ever overwritten** (a taken name becomes
-  `name (1)`, and a cancelled copy leaves no half-written file on either side). A copy that
+  when you navigate away, and no copy intentionally overwrites an existing file (a taken
+  name becomes `name (1)`, and a cancelled copy leaves no half-written file on either side).
+  On servers with the OpenSSH hardlink extension the final commit is atomic; without it, the
+  app does a last-moment existence check before rename, leaving a narrow server-side race. A copy that
   **landed on the phone** can be **opened from its row** - straight into whatever app the
   phone has for that file type, so the file is usable without going to look for it.
 - **SSH keys** - import ed25519/RSA/EC private keys (PEM, passphrase-aware) for password-less
@@ -87,13 +111,27 @@ opening the laptop every time, I fire up ScreenLink to check in on those agents 
   owns that decision for the terminal, the overview and file transfer alike.
 - **Dictation keeps the audio out of this app.** `RECORD_AUDIO` is declared for the mic key, but
   the microphone is opened by the **recognizer**: ScreenLink never reads an audio buffer, records
-  nothing, stores nothing and uploads nothing, and every engine it can bind is an on-device one
-  reached by Binder IPC, not a socket. What you dictated is then typed into the terminal, so it
-  travels to **the SSH host you are connected to**, exactly like keystrokes.
+  nothing, stores nothing and uploads nothing. ML Kit Advanced/Basic and the platform on-device
+  recognizer run on the phone. If no on-device recognizer exists, Android's generic platform
+  recognizer may send audio to its speech service; the dictation strip names that fallback as
+  **platform recognizer (may use network)**. What you dictated is then typed into the terminal, so
+  it travels to **the SSH host you are connected to**, exactly like keystrokes.
 - Google's own SDK does use the network around dictation: the **one-time model download** and
   **ML Kit's diagnostics** (device/app info, identifiers, latency, error codes and the *size* of
   the input and output - never their content). There is no documented opt-out for that traffic in
   the version in use, so it is declared in the Play Data Safety form rather than promised away.
+- Persisted SAF grants are treated as temporary: a picked file keeps read access while a
+  queue row needs it, and a device folder keeps access while it is selected or a row needs
+  it. Folder changes and leaving the screen release grants no longer needed, and every
+  grant left over from a previous process is cleared at startup.
+- Agent sessions are **not terminal sessions**: authentication happens on the remote host,
+  ScreenLink never asks for Codex/Claude/OpenCode credentials, and the app never reads agent
+  output through a terminal emulator. ANSI/OSC/DCS/APC control sequences are stripped before
+  Compose sees the text. The OpenCode server password is generated per session, written to a
+  `0600` remote temp file over stdin (never the command line), sourced into the server process,
+  and deleted immediately; cleartext HTTP is permitted only for `127.0.0.1`/`localhost`
+  because the server is reached through an SSH forward. Agent transcripts are app-private
+  files, deleted with the session.
 - Sessions belong to you: `forceStop` and system back on the terminal **never disconnect**.
 
 ## Requirements
@@ -103,34 +141,79 @@ opening the laptop every time, I fire up ScreenLink to check in on those agents 
   bootloader** today, and ML Kit's Basic model needs Android 12+ (API 31) plus Google's Speech
   Recognition & Synthesis. Everything else falls back to the device's own recognizer
   automatically, and the strip says which engine is in use.
-- **Server** - a reachable OpenSSH server with **GNU Screen** installed (`screen -ls` must work)
-  and a user account.
+- **Server** - a reachable OpenSSH server and a user account.
+  - For the **terminal**: GNU Screen installed (`screen -ls` must work).
+  - For **AI agents**, install and sign in to whichever harnesses you want on that host:
+    Codex with `app-server` support, Claude Code with print/stream-json and stdio permission
+    prompts, or OpenCode with `serve` support. Sign-in and provider configuration happen **on
+    the server**, not in ScreenLink. Agent sessions do not need GNU Screen.
 
 ## Build
 
-Needs the Android SDK (`sdk.dir` in `local.properties`) and a JDK 17+.
+Needs the Android SDK (`sdk.dir` in `local.properties`) and **JDK 17**. The Gradle/Kotlin
+build scripts currently fail on JDK 25 (`IllegalArgumentException: 25.0.5.1`); CI pins
+Temurin 17.
 
 ```bash
 ./gradlew :app:assembleDebug                # debug APK -> app/build/outputs/apk/debug/
-./gradlew :app:assembleRelease              # unsigned release, minified + resource-shrunk
-./gradlew :app:testDebugUnitTest            # 629 JVM unit tests (JUnit 5)
+./gradlew :app:assembleRelease              # unsigned unless release signing is supplied
+
+# Private release signing (never commit the key):
+./gradlew :app:assembleRelease \
+  -Pscreenlink.releaseKeystore=/path/to/release.p12 \
+  -Pscreenlink.releaseStorePassword=... \
+  -Pscreenlink.releaseKeyAlias=... \
+  -Pscreenlink.releaseKeyPassword=...
+./gradlew :app:testDebugUnitTest            # 917 JVM tests (6 E2E tests skip unless configured)
 ./gradlew :app:lint                         # 0 errors / 0 warnings, all variants
 ./gradlew :app:connectedDebugAndroidTest    # on-device SSH + SFTP + screen lifecycle
 ```
 
 CI ([`ci.yml`](.github/workflows/ci.yml)) runs that same gate on every push and pull request;
 the emulator suite stays a local step. Pushing a `v*` tag that matches `versionName` publishes
-the **debug APK** to a [release](https://github.com/fulvius31/ScreenLink/releases)
-([`release.yml`](.github/workflows/release.yml)) - debuggable on purpose, because an unsigned
-release APK cannot be installed. It is signed with a throwaway key checked into `keystore/`,
-so a new release installs over the one already on the phone and keeps your pinned host keys.
+the **debug APK** to a [release](https://github.com/fulvius31/ScreenLink/releases). That asset
+is intentionally debuggable and signed with the checked-in public sideload key, so it is for
+sideloading/community distribution only: a Play upload needs a private release key and a
+release build.
+
+([`release.yml`](.github/workflows/release.yml)) - debuggable on purpose for sideload testing,
+because an unsigned release APK cannot be installed. It is signed with a throwaway key checked
+into `keystore/`, so a new release installs over the one already on the phone and keeps your
+pinned host keys. **That debug key is public and is not a production identity.** For real
+distribution, build a release APK signed with the private keystore described above.
+
+### Local end-to-end test (SSH + mock harnesses)
+
+The three native harness transports have an opt-in JVM end-to-end suite that runs against a
+real loopback SSH server and the mock harness binaries in `tools/e2e`:
+
+```bash
+./tools/e2e/run-local-e2e.sh
+./tools/e2e/run-local-e2e.sh --real   # smoke-test installed Codex/Claude/OpenCode
+```
+
+The script creates temporary host/client keys, starts a loopback-only `sshd`, exports the test
+environment, runs the E2E tests with `--rerun-tasks`, and cleans up on exit. The mock suite
+covers Codex JSON-RPC approvals and streaming, Claude stream-json permissions and structured
+questions, and OpenCode v2 HTTP/SSE hydration, typed forms, form cancellation, permissions,
+streaming and reconnect behavior. The `--real` smoke tests verify the real Codex and Claude
+wire paths and, when an OpenCode binary is installed, real OpenCode server startup, session
+creation and SSE readiness. Expired credentials are accepted as long as the harness reaches a
+terminal result. See [`tools/e2e/README.md`](tools/e2e/README.md) for details. The E2E tests are
+skipped by the normal CI gate unless their environment variables are set.
 
 Kotlin 2.1.20 and Jetpack Compose (Material 3), Room plus the Android Keystore,
-`com.github.mwiede:jsch` with BouncyCastle for the full range of ciphers and kexes, and the
-terminal emulator and rendering view **vendored into this app's own package** - rewritten in
-Kotlin from [termux/termux-app](https://github.com/termux/termux-app) `v0.118.0` (Apache-2.0),
-with the attribution in [`NOTICE`](NOTICE) and, as Apache-2.0 requires of the distributed
-artifact, inside the APK as `app/src/main/assets/NOTICE.txt`.
+`com.github.mwiede:jsch:2.28.8` with `org.bouncycastle:bcprov-jdk18on:1.86`, compile/target
+SDK 36, and the terminal emulator and rendering view **vendored into this app's own package** -
+rewritten in Kotlin from [termux/termux-app](https://github.com/termux/termux-app) `v0.118.0`
+(Apache-2.0), with the attribution in [`NOTICE`](NOTICE) and, as Apache-2.0 requires of the
+distributed artifact, inside the APK as `app/src/main/assets/NOTICE.txt`.
+
+JSch's modern defaults are used, but its default MAC list still advertises HMAC-SHA1.
+ScreenLink pins the SSH policy in `ssh/SshAlgorithmPolicy.kt`: SHA-2 MACs only, AEAD/CTR
+ciphers only, and modern host-key/public-key algorithms only. A server that cannot
+negotiate that policy is refused rather than silently downgraded; `ssh-rsa`, SHA-1
+key exchange, AES-CBC and 3DES are not offered.
 
 ## Use it
 
@@ -142,11 +225,50 @@ artifact, inside the APK as `app/src/main/assets/NOTICE.txt`.
    terminal just **drag** to read Screen's real server-side history: a status row carries the
    **History** chip and, on the right, **Live** at the prompt or a **Live** pill that drops you
    back to it.
+5. **AI agents** - Home -> **AI agents** (or a connection -> **Open AI agents**). Pick the
+   server, tap **Check server**, choose the workspace (absolute path or `~/project`), an
+   optional model and a permission mode, then **Start session** on Codex, Claude Code or
+   OpenCode. Approval cards show the exact command, input, reason and suggested rules; answer
+   with **Allow once**, **Allow for session** or **Deny**. Codex and Claude questions render as a
+   native form (options, multi-select, "Other" free text, masked secrets); OpenCode v2 forms
+   add conditional fields, booleans, numbers, multi-selects and external auth links. Claude
+   MCP elicitation is declined fail-closed, Codex MCP elicitation is declined rather than
+   parking the turn, and other Claude interactive tools the app cannot render are denied
+   fail-closed.
+   The transcript and its session row survive leaving the screen. **Reconnect** resumes the
+   harness session where it supports it; **Delete** stops a live remote process and removes the
+   local transcript.
 
 ## Known limits
 
 - Android 14/15 cap `dataSync` foreground services (roughly 6 h/day on 15), so a killed process
   ends the tunnels; GNU Screen itself keeps running server-side and is re-attachable at any time.
+  The same cap applies to native agent sessions: if Android reclaims the service, the remote
+  harness may keep running server-side, and the transcript can be reconnected (Codex thread,
+  Claude session, or OpenCode session) from the saved row.
+- Approval cards cover command, file-change, permission and structured user-input requests,
+  including Claude's `AskUserQuestion` tool. "Allow for session" is only offered when the
+  harness supplied a concrete session-scoped rule or a saveable OpenCode resource; Claude
+  suggestions are re-scoped to `destination: "session"` and are never written to user or project
+  settings. Codex MCP elicitation is declined, and Claude MCP elicitation is declined
+  fail-closed. Other Claude interactive tools are denied fail-closed, and Claude dialogs that
+  ScreenLink cannot render are not declared, so newer CLIs degrade to their no-dialog behavior
+  instead of parking a dialog the app cannot answer.
+- OpenCode's v2 API supports the read-only **plan** agent, session edit permissions and
+  **interactive forms** (conditional fields, booleans, numbers, multi-selects and external
+  auth links). On the older v1 API those session-level choices are not available, and v1 has
+  no form API, so ScreenLink supports its permission cards only and says so in the
+  transcript. On v2, a form the app cannot render safely (unknown field type, unsafe external
+  link, duplicate/invalid keys, or an oversized form) is cancelled automatically with a
+  localized notice instead of leaving the turn parked. Reconnecting a live v2 session
+  reloads pending permissions and forms. OpenCode model selection expects `provider/model`;
+  other harnesses use their own model id.
+- Agent output is capped at 120k characters per event, the rendered timeline at 4000 entries
+  with a 1M-character ordinary-transcript text budget (pending approvals are preserved), and
+  each JSONL transcript rotates at 8 MB. Those bounds
+  are deliberate: a runaway tool must not be able to OOM the phone. An error that the harness
+  reports as non-terminal (for example a denied tool call that the turn continues past) is
+  shown in the transcript without leaving the live session permanently marked ERROR.
 - **Advanced dictation is alpha software on a short list of devices** (`1.0.0-alpha1`, no
   compatibility promise): Pixel 10/11 only, never with an unlocked bootloader, model downloaded
   on demand (hundreds of MB), one app at a time, inference only in the foreground. Any of those

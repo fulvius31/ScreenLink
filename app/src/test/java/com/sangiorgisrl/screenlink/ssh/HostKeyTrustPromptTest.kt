@@ -1,7 +1,12 @@
 package com.sangiorgisrl.screenlink.ssh
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -108,6 +113,43 @@ class HostKeyTrustPromptTest {
 
         prompt.respond(false)
         assertFalse(asking.await())
+    }
+
+    @Test
+    fun `a late answer cannot clear the next question`() = runBlocking {
+        // Reproduce the old race deterministically: answer challenge A, publish
+        // challenge B before A's clear runs, then verify B is still visible. The
+        // old unconditional `_pending.value = null` erased B and stranded its waiter.
+        val prompt = HostKeyTrustPrompt()
+        val first = async { prompt.confirm(challenge("first")) }
+        awaitUntil({ prompt.pending.value?.connectionName == "first" }, "the first question")
+
+        val secondScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        var second: Deferred<Boolean>? = null
+        var sawSecond = false
+
+        prompt.respondInternal(true) {
+            // The first answer has consumed its question and active is null. Launch
+            // the next question in that window and wait until the UI can see it.
+            second = secondScope.async { prompt.confirm(challenge("second")) }
+            val deadline = System.currentTimeMillis() + 2_000
+            while (prompt.pending.value?.connectionName != "second" &&
+                System.currentTimeMillis() < deadline
+            ) {
+                Thread.sleep(1)
+            }
+            sawSecond = prompt.pending.value?.connectionName == "second"
+        }
+
+        assertTrue(sawSecond, "the second question was never published")
+        assertEquals("second", prompt.pending.value?.connectionName, "the old answer cleared the new question")
+        assertTrue(prompt.isAsking())
+
+        prompt.respond(true)
+        assertTrue(first.await())
+        assertTrue(second!!.await())
+        assertNull(prompt.pending.value)
+        secondScope.cancel()
     }
 
     @Test

@@ -61,7 +61,7 @@ jobs:
 
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
-          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+          packages: 'platform-tools platforms;android-36 build-tools;36.0.0'
 
       - uses: gradle/actions/setup-gradle@748248ddd2a24f49513d8f472f81c3a07d4d50e1 # v4.4.4
 
@@ -111,7 +111,7 @@ jobs:
       - name: The APK carries the sideload key everyone expects
         run: |
           set -euo pipefail
-          apksigner="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          apksigner="$ANDROID_HOME/build-tools/36.0.0/apksigner"
           apk=app/build/outputs/apk/debug/app-debug.apk
           # sed, not grep -q: sed reads the whole stream, so no SIGPIPE under pipefail.
           cert=$("$apksigner" verify --print-certs "$apk" |
@@ -129,7 +129,7 @@ jobs:
           if [ "${GITHUB_REF_TYPE:-}" != tag ]; then
             exit 0
           fi
-          aapt="$ANDROID_HOME/build-tools/35.0.0/aapt"
+          aapt="$ANDROID_HOME/build-tools/36.0.0/aapt"
           apk=app/build/outputs/apk/debug/app-debug.apk
           # The manifest, not the build file: what is in the artifact is what ships.
           tag=${GITHUB_REF_NAME#v}

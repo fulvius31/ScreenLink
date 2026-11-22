@@ -20,16 +20,29 @@ interface CryptoService {
     fun decrypt(encoded: String): String
 }
 
+/**
+ * The stored ciphertext or the Keystore key cannot be used any more.
+ *
+ * This is deliberately a typed failure: callers can tell the user to re-enter
+ * the credential instead of surfacing a raw AEAD/Keystore exception or crashing.
+ */
+class SecretDecryptionException(cause: Throwable? = null) :
+    Exception("Saved credentials could not be decrypted. Re-enter them.", cause)
+
 object CryptoManager : CryptoService {
 
     private const val ANDROID_KEYSTORE = "AndroidKeyStore"
     private const val KEY_ALIAS = "screenlink_master_key"
     private const val TRANSFORMATION = "AES/GCM/NoPadding"
     private const val IV_LENGTH = 12
+    private const val GCM_TAG_LENGTH_BYTES = 16
 
-    private fun getOrCreateKey(): SecretKey {
+    /** Serializes the read-then-create sequence so two callers cannot mint two keys. */
+    private val keyLock = Any()
+
+    private fun getOrCreateKey(): SecretKey = synchronized(keyLock) {
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-        (keyStore.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
+        (keyStore.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return@synchronized it }
 
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
         generator.init(
@@ -42,7 +55,7 @@ object CryptoManager : CryptoService {
                 .setKeySize(256)
                 .build()
         )
-        return generator.generateKey()
+        generator.generateKey()
     }
 
     /** Encrypt [plain] into a Base64 string containing [iv][ciphertext]. */
@@ -58,11 +71,20 @@ object CryptoManager : CryptoService {
     /** Decrypt a Base64 string created by [encrypt]. */
     override fun decrypt(encoded: String): String {
         if (encoded.isEmpty()) return ""
-        val raw = Base64.decode(encoded, Base64.NO_WRAP)
-        val iv = raw.copyOfRange(0, IV_LENGTH)
-        val cipherText = raw.copyOfRange(IV_LENGTH, raw.size)
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(128, iv))
-        return String(cipher.doFinal(cipherText), Charsets.UTF_8)
+        return try {
+            val raw = Base64.decode(encoded, Base64.NO_WRAP)
+            if (raw.size < IV_LENGTH + GCM_TAG_LENGTH_BYTES) {
+                throw SecretDecryptionException()
+            }
+            val iv = raw.copyOfRange(0, IV_LENGTH)
+            val cipherText = raw.copyOfRange(IV_LENGTH, raw.size)
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(128, iv))
+            String(cipher.doFinal(cipherText), Charsets.UTF_8)
+        } catch (e: SecretDecryptionException) {
+            throw e
+        } catch (e: Exception) {
+            throw SecretDecryptionException(e)
+        }
     }
 }

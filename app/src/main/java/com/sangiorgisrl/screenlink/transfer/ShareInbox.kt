@@ -7,6 +7,8 @@ import androidx.core.content.IntentCompat
 import androidx.core.net.toUri
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
@@ -40,7 +42,12 @@ import kotlinx.coroutines.withContext
 object ShareInbox {
 
     /** Folder (below cacheDir) that holds the staged copies. */
-    private const val STAGE_DIR = "shared"
+    internal const val STAGE_DIR = "shared"
+
+    /** Hard ceilings for a hostile share: enough for normal files, bounded for the cache. */
+    private const val MAX_SHARE_FILE_BYTES = 2L * 1024 * 1024 * 1024
+    private const val MAX_SHARE_TOTAL_BYTES = 4L * 1024 * 1024 * 1024
+    private const val MAX_SHARE_TEXT_BYTES = 1L * 1024 * 1024
 
     private val _incoming = MutableStateFlow<List<LocalItem>>(emptyList())
 
@@ -143,8 +150,17 @@ object ShareInbox {
      */
     suspend fun stageText(context: Context, text: String, title: String?) {
         withContext(Dispatchers.IO) {
+            val bytes = text.toByteArray(Charsets.UTF_8)
+            if (bytes.size > MAX_SHARE_TEXT_BYTES) {
+                _reports.trySend(Report(staged = 0, failed = 1))
+                return@withContext
+            }
             val dir = File(context.cacheDir, STAGE_DIR)
             if (!dir.isDirectory && !dir.mkdirs()) {
+                _reports.trySend(Report(staged = 0, failed = 1))
+                return@withContext
+            }
+            if (stagedBytes(dir) + bytes.size > MAX_SHARE_TOTAL_BYTES) {
                 _reports.trySend(Report(staged = 0, failed = 1))
                 return@withContext
             }
@@ -152,7 +168,7 @@ object ShareInbox {
                 displayTextName(title)
             val target = File(dir, name)
             val ok = try {
-                target.writeText(text)
+                target.outputStream().use { it.write(bytes) }
                 true
             } catch (_: Exception) {
                 runCatching { target.delete() }
@@ -218,18 +234,27 @@ object ShareInbox {
     private fun stageOne(context: Context, gateway: LocalFileGateway, uri: Uri): LocalItem? {
         val raw = runCatching { gateway.describe(uri.toString()) }
         val info = raw.getOrNull()
+        val declaredSize = info?.sizeBytes ?: -1L
+        if (declaredSize > MAX_SHARE_FILE_BYTES) return null
+
         // Keep the name the sender showed the user, made safe for a filesystem.
         val name = RemotePaths.sanitizeName(
             info?.name ?: uri.lastPathSegment ?: uri.pathSegments.lastOrNull() ?: "file",
         )
         val dir = File(context.cacheDir, STAGE_DIR)
         if (!dir.isDirectory && !dir.mkdirs()) return null
+
+        val currentTotal = stagedBytes(dir)
+        if (currentTotal >= MAX_SHARE_TOTAL_BYTES) return null
+        val allowance = minOf(MAX_SHARE_FILE_BYTES, MAX_SHARE_TOTAL_BYTES - currentTotal)
+        if (declaredSize > allowance) return null
+
         // A per-share unique on-disk name: two apps can share "notes.txt" at the
         // same time, and the queue must be able to tell the two copies apart.
         val target = File(dir, "${counter.incrementAndGet()}-${System.currentTimeMillis()}-$name")
         return try {
             context.contentResolver.openInputStream(uri)?.use { input ->
-                target.outputStream().use { output -> input.copyTo(output, BUFFER_BYTES) }
+                target.outputStream().use { output -> copyLimited(input, output, allowance) }
             } ?: throw IOException("no stream for $uri")
             LocalItem(
                 uri = Uri.fromFile(target).toString(),
@@ -242,6 +267,23 @@ object ShareInbox {
             null
         }
     }
+
+    /** Copy at most [maxBytes], refusing the stream rather than filling the cache. */
+    private fun copyLimited(input: InputStream, output: OutputStream, maxBytes: Long): Long {
+        val buffer = ByteArray(BUFFER_BYTES)
+        var total = 0L
+        while (true) {
+            val read = input.read(buffer)
+            if (read < 0) break
+            total += read
+            if (total > maxBytes) throw IOException("shared file is too large")
+            output.write(buffer, 0, read)
+        }
+        return total
+    }
+
+    private fun stagedBytes(dir: File): Long =
+        runCatching { dir.listFiles()?.sumOf { it.length() } ?: 0L }.getOrDefault(0L)
 
     /**
      * Drop staged copies at process start.

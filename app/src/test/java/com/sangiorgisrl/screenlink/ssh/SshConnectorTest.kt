@@ -44,6 +44,7 @@ class SshConnectorTest {
         val live: String = probed,
         val legacy: String = "LEGACY:PROBED",
         val probeFailure: String? = null,
+        val connectFailure: String? = null,
         val trace: MutableList<String>,
     ) : SshGateway {
         val jsch = JSch()
@@ -59,6 +60,7 @@ class SshConnectorTest {
             trace += "connect"
             connectSaw = connection
             connectSawKeys = keys
+            connectFailure?.let { throw JSchException(it) }
             // A real Session object that was never connected: the connector only
             // hands it back and asks the gateway about it, so no socket is involved.
             return jsch.getSession(connection.username, connection.host, connection.port)
@@ -140,8 +142,10 @@ class SshConnectorTest {
 
         connector(gateway, confirmation).connect(connection(null), keys)
 
-        // probe -> ask -> pin -> connect: the pin is in place before the password.
-        assertEquals(listOf("probe", "ask", "pin", "connect", "fingerprint"), trace)
+        // probe -> ask -> connect -> fingerprint -> pin: the confirmed key is
+        // enforced during the credential-bearing handshake, then persisted only
+        // after that handshake succeeds.
+        assertEquals(listOf("probe", "ask", "connect", "fingerprint", "pin"), trace)
         assertEquals(listOf(42L to "SHA256:PROBED"), pins)
         assertEquals("SHA256:PROBED", gateway.connectSaw?.serverFingerprint, "the real handshake must be checked against the confirmed key")
         assertEquals(keys, gateway.connectSawKeys)
@@ -159,7 +163,7 @@ class SshConnectorTest {
 
         assertEquals(connection(null), gateway.probeSaw, "the probe runs against the record as saved, before any pin")
         assertNull(gateway.probeSaw?.serverFingerprint, "the probe is given no pin to enforce and no credential to offer")
-        assertEquals(listOf("probe", "ask", "pin", "connect", "fingerprint"), trace, "the probe is its own connection, taken before the real one")
+        assertEquals(listOf("probe", "ask", "connect", "fingerprint", "pin"), trace, "the probe is its own connection, taken before the real one")
     }
 
     @Test
@@ -204,8 +208,8 @@ class SshConnectorTest {
 
     @Test
     fun `a key that changes between the probe and the connection aborts`() {
-        // Two different keys from one host is the man-in-the-middle shape. The pin
-        // just written must not end up vouching for a key this session is not using.
+        // Two different keys from one host is the man-in-the-middle shape. The
+        // confirmed key must not be persisted for a session that presented another.
         val gateway = FakeGateway(probed = "SHA256:GOOD", live = "SHA256:EVIL", trace = trace)
         val confirmation = FakeConfirmation(trace)
 
@@ -213,14 +217,28 @@ class SshConnectorTest {
             runBlocking { connector(gateway, confirmation).connect(connection(null), keys) }
         }
 
-        assertEquals(listOf("probe", "ask", "pin", "connect", "fingerprint"), trace)
-        assertEquals(
-            listOf(42L to "SHA256:GOOD"),
-            pins,
-            "the confirmed key stays the pin; the other key is never trusted",
-        )
+        assertEquals(listOf("probe", "ask", "connect", "fingerprint"), trace)
+        assertTrue(pins.isEmpty(), "a probe mismatch must not create a trust record")
         assertTrue(error.message!!.contains("SHA256:GOOD"), error.message!!)
         assertTrue(error.message!!.contains("SHA256:EVIL"), error.message!!)
+    }
+
+    @Test
+    fun `a failed authenticated connection does not pin first contact`() {
+        val gateway = FakeGateway(connectFailure = "Auth fail", trace = trace)
+        val confirmation = FakeConfirmation(trace)
+
+        assertThrows(JSchException::class.java) {
+            runBlocking { connector(gateway, confirmation).connect(connection(null), keys) }
+        }
+
+        assertEquals(listOf("probe", "ask", "connect"), trace)
+        assertTrue(pins.isEmpty(), "a failed auth must not leave a trust record behind")
+        assertEquals(
+            "SHA256:PROBED",
+            gateway.connectSaw?.serverFingerprint,
+            "the confirmed key is enforced for the attempt, but not persisted",
+        )
     }
 
     @Test

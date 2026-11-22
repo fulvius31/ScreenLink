@@ -65,6 +65,15 @@ class KeyValidationTest {
     }
 
     @Test
+    fun `rejects DSA keys because the SSH policy disables ssh-dss`() {
+        val dsa = "-----BEGIN DSA PRIVATE KEY-----\nnot-a-real-key\n-----END DSA PRIVATE KEY-----"
+        assertEquals(
+            UiText.Resource(R.string.err_key_dsa_unsupported),
+            invalidText(KeyValidation.validate("dsa", dsa, "")),
+        )
+    }
+
+    @Test
     fun `key algo hint identifies formats`() {
         assertEquals(R.string.algo_openssh, KeyValidation.keyAlgoHint(load("test_ed25519")))
         assertEquals(R.string.algo_rsa, KeyValidation.keyAlgoHint(load("test_rsa_pkcs1_enc")))
@@ -81,6 +90,11 @@ class KeyValidationTest {
             KeyValidation.validate("x", "not a key", ""),
             KeyValidation.validate("rsa1", load("test_rsa_pkcs1_enc"), ""),
             KeyValidation.validate("x", "-----BEGIN OPENSSH PRIVATE KEY-----\nno\n", ""),
+            KeyValidation.validate(
+                "dsa",
+                "-----BEGIN DSA PRIVATE KEY-----\nno\n-----END DSA PRIVATE KEY-----",
+                "",
+            ),
         ).forEach { result ->
             val text = invalidText(result)
             assertTrue(text is UiText.Resource, "expected a string resource, got $text")
