@@ -103,6 +103,22 @@ class AgentHarnessEndToEndTest {
                     it is AgentEvent.TurnFinished && it.status == "completed"
                 }
 
+                // `/models` is a real `model/list` call, and its answer must be a
+                // tappable picker: ids the composer can send, labels from the
+                // server, never a text blob the user has to copy from.
+                adapter.runCommand("models", "")
+                val catalogue = awaitEvent(harnessEvents, "Codex model catalogue") {
+                    it is AgentEvent.ModelChoices
+                } as AgentEvent.ModelChoices
+                assertEquals(
+                    listOf("mock-model", "mock-mini"),
+                    catalogue.models.map { it.id },
+                )
+                assertEquals(
+                    listOf("Mock", "Mock Mini"),
+                    catalogue.models.map { it.label },
+                )
+
                 val timeline = timelineOf(harnessEvents)
                 val assistant = timeline.entries.filterIsInstance<AgentTimelineEntry.AssistantMessage>()
                 assertEquals("Hello from Codex mock", assistant.single().text)
@@ -110,9 +126,82 @@ class AgentHarnessEndToEndTest {
                 assertTrue(timeline.pendingApprovals.isEmpty())
             }
         } finally {
+            // Deleting the session is what ends a detached harness, and these
+            // tests own the mock process they started.
+            runCatching { adapter.terminateRemote() }
             adapter.close()
             collector.cancel()
             session.disconnect()
+        }
+    }
+
+    @Test
+    fun `a codex harness survives a dropped connection and is re-attached, not restarted`(): Unit = runBlocking {
+        val first = agent(AgentHarness.CODEX)
+        val events1 = CopyOnWriteArrayList<AgentEvent>()
+        val ssh1 = SshClient()
+        val session1 = connectSession()
+        val adapter1 = CodexAppServerAdapter(
+            ssh1,
+            session1,
+            first,
+            AgentEventSink(capacity = 1024, tag = "codex-e2e-detach-1"),
+        )
+        val collector1 = launch { adapter1.events.collect { events1 += it } }
+        try {
+            withTimeout(90_000) {
+                adapter1.connect()
+                awaitEvent(events1, "Codex session start") {
+                    it is AgentEvent.SessionStarted && it.remoteSessionId == "thread_mock"
+                }
+                adapter1.sendPrompt("hello")
+                awaitEvent(events1, "Codex text before the drop") {
+                    it is AgentEvent.AssistantDelta && it.text.contains("Hello from Codex mock")
+                }
+
+                // The connection dies. Closing the adapter detaches; the harness
+                // keeps running inside the remote Screen session.
+                adapter1.close()
+                collector1.cancel()
+                session1.disconnect()
+
+                val second = first.copy(remoteSessionId = "thread_mock")
+                val events2 = CopyOnWriteArrayList<AgentEvent>()
+                val session2 = connectSession()
+                val adapter2 = CodexAppServerAdapter(
+                    SshClient(),
+                    session2,
+                    second,
+                    AgentEventSink(capacity = 1024, tag = "codex-e2e-detach-2"),
+                )
+                val collector2 = launch { adapter2.events.collect { events2 += it } }
+                try {
+                    adapter2.connect()
+                    awaitEvent(events2, "re-attach notice") {
+                        it is AgentEvent.Status && it.kind == AgentStatusKind.SLASH_REATTACHED
+                    }
+                    // The same process answered: it was never re-initialized, so
+                    // no second SessionStarted may appear.
+                    assertTrue(
+                        events2.none { it is AgentEvent.SessionStarted },
+                        "re-attach must not restart the harness: ${events2.describe()}",
+                    )
+                    adapter2.sendPrompt("still there?")
+                    awaitEvent(events2, "Codex text after the re-attach") {
+                        it is AgentEvent.AssistantDelta && it.text.contains("Hello from Codex mock")
+                    }
+                } finally {
+                    // Deleting the session is what ends the detached harness.
+                    adapter2.terminateRemote()
+                    adapter2.close()
+                    collector2.cancel()
+                    session2.disconnect()
+                }
+            }
+        } finally {
+            runCatching { adapter1.close() }
+            runCatching { collector1.cancel() }
+            runCatching { session1.disconnect() }
         }
     }
 
@@ -184,8 +273,23 @@ class AgentHarnessEndToEndTest {
                     } == true
                 }
                 assertNotNull(questionState)
+
+                // `/models` is a real control call: the CLI answers `list_models`
+                // with the account catalogue, and the app must turn it into a
+                // picker whose ids `/model` accepts, not a local guess about what
+                // models might exist.
+                adapter.runCommand("models", "")
+                val catalogue = awaitEvent(harnessEvents, "Claude model catalogue") {
+                    it is AgentEvent.ModelChoices
+                } as AgentEvent.ModelChoices
+                assertEquals(listOf("default", "sonnet"), catalogue.models.map { it.id })
+                assertEquals(
+                    listOf("Default (recommended)", "Sonnet"),
+                    catalogue.models.map { it.label },
+                )
             }
         } finally {
+            runCatching { adapter.terminateRemote() }
             adapter.close()
             collector.cancel()
             session.disconnect()
@@ -198,10 +302,11 @@ class AgentHarnessEndToEndTest {
         val firstEvents = CopyOnWriteArrayList<AgentEvent>()
         val ssh = SshClient()
         val session = connectSession()
+        val firstAgent = agent(AgentHarness.OPENCODE)
         val firstAdapter = OpenCodeAdapter(
             ssh,
             session,
-            agent(AgentHarness.OPENCODE),
+            firstAgent,
             AgentEventSink(capacity = 1024, tag = "opencode-e2e"),
         )
         val firstCollector = launch {
@@ -313,7 +418,7 @@ class AgentHarnessEndToEndTest {
                 val reconnectAdapter = OpenCodeAdapter(
                     ssh,
                     reconnectSession,
-                    agent(AgentHarness.OPENCODE, remoteSessionId = "ses_mock"),
+                    firstAgent.copy(remoteSessionId = "ses_mock"),
                     AgentEventSink(capacity = 1024, tag = "opencode-e2e-reconnect"),
                 )
                 secondAdapter = reconnectAdapter
@@ -340,6 +445,22 @@ class AgentHarnessEndToEndTest {
                     "settled approvals must not be resurrected after reconnect: ${reconnectEvents.describe()}",
                 )
 
+                // `/models` must reach the v2 catalogue route and come back as a
+                // picker of `providerID/modelID` refs, not as "no models": the mock
+                // answers /api/model with two.
+                reconnectAdapter.runCommand("models", "")
+                val catalogue = awaitEvent(reconnectEvents, "OpenCode model catalogue") {
+                    it is AgentEvent.ModelChoices
+                } as AgentEvent.ModelChoices
+                assertEquals(
+                    listOf("mock/mock", "mock/mock-mini"),
+                    catalogue.models.map { it.id },
+                )
+                assertEquals(
+                    listOf("Mock Model", "Mock Mini"),
+                    catalogue.models.map { it.label },
+                )
+
                 reconnectAdapter.cancelForm("frm_reconnect")
                 awaitState(openCodeState) { state ->
                     state.optJSONArray("form_cancels")?.let { cancels ->
@@ -353,6 +474,10 @@ class AgentHarnessEndToEndTest {
                 secondCollector?.cancel()
             }
         } finally {
+            // Same agent session id on both adapters: one detached server, and
+            // deleting the session is what ends it.
+            runCatching { secondAdapter?.terminateRemote() }
+            runCatching { firstAdapter.terminateRemote() }
             secondAdapter?.close()
             secondCollector?.cancel()
             secondSession?.disconnect()

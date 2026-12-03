@@ -50,12 +50,6 @@ class ConnectionRepository(
         val normalizedDisplayName = displayName.trim()
         val normalizedSessionName = screenSessionName?.trim()?.takeIf { it.isNotEmpty() }
         val existing = if (id != 0L) dao.getById(id) else null
-        // A host key is a trust statement about an endpoint, not just about this
-        // profile row. Editing host/port therefore invalidates the old TOFU pin:
-        // carrying it across would either silently trust a different endpoint with
-        // the same key or produce a misleading "host key changed" error.
-        val endpointChanged = existing != null &&
-            (existing.host != normalizedHost || existing.port != port)
         val passwordEnc = when {
             clearPassword -> ""
             passwordPlain.isNotEmpty() -> crypto.encrypt(passwordPlain)
@@ -72,7 +66,13 @@ class ConnectionRepository(
                         port = port,
                         passwordEnc = passwordEnc,
                         screenSessionName = normalizedSessionName,
-                        serverFingerprint = if (endpointChanged) null else existing?.serverFingerprint,
+                        serverFingerprint = pinSurvives(
+                            pinned = existing?.serverFingerprint,
+                            pinnedForHost = existing?.host,
+                            pinnedForPort = existing?.port,
+                            host = normalizedHost,
+                            port = port,
+                        ),
                         createdAt = existing?.createdAt ?: now,
                         updatedAt = now,
                     )
@@ -146,6 +146,22 @@ class ConnectionRepository(
         }
     }
 
+    /**
+     * Clear this connection's pinned host key, so the next connection is treated as
+     * first contact: the key is probed and the user is asked to confirm it again
+     * before any credential is sent.
+     *
+     * Editing the host or port clears the pin automatically. This is the deliberate
+     * way out of a pin that no longer describes the endpoint - a different machine
+     * at the same address, a rebuilt sshd, a hostname now pointing elsewhere - and
+     * the way for a user to re-verify on purpose.
+     */
+    suspend fun forgetFingerprint(id: Long) {
+        dao.getById(id)?.let {
+            dao.update(it.copy(serverFingerprint = null, updatedAt = System.currentTimeMillis()))
+        }
+    }
+
     // --- Decrypted credentials for the SSH layer (the ONLY decryption site) -------
 
     /** The connection's plain credentials, or null if the row is gone. */
@@ -216,3 +232,46 @@ class ConnectionRepository(
         passphrase = crypto.decrypt(passphraseEnc),
     )
 }
+
+/**
+ * Whether a pinned host key may survive a write that moves this profile.
+ *
+ * A host key is a trust statement about an **endpoint**, not about a row: once the
+ * host or port moves, the pin describes a machine nobody is dialling any more. Left
+ * in place it either silently vouches for a different server or produces a
+ * misleading "host key changed" error on a perfectly ordinary profile edit, so the
+ * pin is dropped and the next connection is first contact again.
+ *
+ * The comparison is deliberately exact rather than "close enough": `lab.example`
+ * and `10.0.0.5`, or a name that now points elsewhere, are different endpoints for
+ * trust purposes even when they reach the same box, and an exact compare can never
+ * carry a pin onto a machine it was never confirmed against.
+ *
+ * Lives outside the repository so every holder of a live SSH transport can ask the
+ * same question about the same rule.
+ */
+internal fun pinSurvives(
+    pinned: String?,
+    pinnedForHost: String?,
+    pinnedForPort: Int?,
+    host: String,
+    port: Int,
+): String? = if (
+    pinnedForHost == null || (pinnedForHost == host && pinnedForPort == port)
+) {
+    pinned
+} else {
+    null
+}
+
+/**
+ * The endpoint an SSH transport was dialled for. Holders of a long-lived session
+ * (a copy batch, a browse channel, the overview screen) keep this next to the
+ * transport and drop the transport when the saved profile no longer matches it:
+ * otherwise editing a host leaves the app talking to the machine it used to point
+ * at, which reads to the user as "I changed the IP and it still does not work".
+ */
+internal data class SshEndpoint(val host: String, val port: Int)
+
+/** The endpoint a saved connection currently describes. */
+internal fun SshConnection.endpoint(): SshEndpoint = SshEndpoint(host = host, port = port)

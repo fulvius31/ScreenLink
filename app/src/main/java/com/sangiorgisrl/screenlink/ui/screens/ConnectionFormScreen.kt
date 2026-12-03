@@ -71,6 +71,7 @@ fun ConnectionFormScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     var menuOpen by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
     var confirmDelete by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    var confirmForgetKey by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
 
     // M3 text-field error state: the message belongs under the field it refers to,
     // not in one shared line at the bottom of the form. Hidden until the first
@@ -277,6 +278,35 @@ fun ConnectionFormScreen(
                         else -> Unit
                     }
                 }
+                if (viewModel.isEditing && (state.hasPinnedKey || state.hostKeyForgotten)) {
+                    Spacer(Modifier.height(12.dp))
+                    if (state.hasPinnedKey) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.form_hostkey_pinned),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = { confirmForgetKey = true }) {
+                                Text(
+                                    stringResource(R.string.form_hostkey_forget),
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = stringResource(R.string.form_hostkey_forgotten),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.tertiary,
+                        )
+                    }
+                }
                 Spacer(Modifier.height(24.dp))
 
                 Text(
@@ -383,6 +413,25 @@ fun ConnectionFormScreen(
                 }
             }
         }
+    }
+
+    if (confirmForgetKey) {
+        AlertDialog(
+            onDismissRequest = { confirmForgetKey = false },
+            icon = { Icon(Icons.Outlined.Lock, contentDescription = null) },
+            title = { Text(stringResource(R.string.form_hostkey_forget_title)) },
+            text = { Text(stringResource(R.string.form_hostkey_forget_body)) },
+            confirmButton = {
+                TextButton(onClick = { confirmForgetKey = false; viewModel.forgetHostKey() }) {
+                    Text(stringResource(R.string.form_hostkey_forget), fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmForgetKey = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            },
+        )
     }
 
     if (confirmDelete) {

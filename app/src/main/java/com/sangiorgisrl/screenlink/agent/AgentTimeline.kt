@@ -69,6 +69,14 @@ sealed interface AgentTimelineEntry {
         val arg2: String? = null,
     ) : AgentTimelineEntry
 
+    /** A `/models` catalogue the user answers by tapping, not by copying. */
+    data class ModelChoices(
+        override val id: String,
+        override val at: Long,
+        val models: List<AgentModelChoice>,
+        val current: String? = null,
+    ) : AgentTimelineEntry
+
     data class Error(
         override val id: String,
         override val at: Long,
@@ -80,6 +88,12 @@ sealed interface AgentTimelineEntry {
         override val at: Long,
         val status: String,
         val usage: AgentUsage? = null,
+        /**
+         * Milliseconds between this turn's first generated text and its end, or
+         * null when the turn produced nothing to time. Derived from the event
+         * timestamps, so replaying the persisted log rebuilds the same number.
+         */
+        val generationMs: Long? = null,
     ) : AgentTimelineEntry
 }
 
@@ -99,6 +113,47 @@ data class AgentTimeline(
         get() = entries.any {
             (it is AgentTimelineEntry.AssistantMessage && it.streaming) ||
                 (it is AgentTimelineEntry.ReasoningMessage && it.streaming)
+        }
+
+    /**
+     * Characters of assistant/reasoning text the current turn has produced so far.
+     * While a turn streams this is the only volume the app can see - the harness
+     * reports token counts when the turn closes - so it is what a live tokens-per
+     * second estimate is measured from.
+     */
+    val streamingChars: Int
+        get() {
+            var total = 0
+            for (i in entries.indices.reversed()) {
+                if (breaksTurn(entries[i])) break
+                when (val entry = entries[i]) {
+                    is AgentTimelineEntry.AssistantMessage -> total += entry.text.length
+                    is AgentTimelineEntry.ReasoningMessage -> total += entry.text.length
+                    else -> Unit
+                }
+            }
+            return total
+        }
+
+    /**
+     * When the current turn started generating, or null while it has not produced
+     * any text yet. The start of generation (not the moment the prompt was sent)
+     * is the honest denominator: prompt handling, queueing and tool calls are not
+     * the model writing, and folding them in would call a slow harness fast.
+     */
+    val turnContentStartedAt: Long?
+        get() {
+            var started: Long? = null
+            for (i in entries.indices.reversed()) {
+                val entry = entries[i]
+                if (breaksTurn(entry)) break
+                if (entry is AgentTimelineEntry.AssistantMessage ||
+                    entry is AgentTimelineEntry.ReasoningMessage
+                ) {
+                    started = entry.at
+                }
+            }
+            return started
         }
 
     fun apply(event: AgentEvent): AgentTimeline {
@@ -133,6 +188,19 @@ data class AgentTimeline(
                 arg1 = event.arg1?.let(AgentSanitizer::clean),
                 arg2 = event.arg2?.let(AgentSanitizer::clean),
             )
+            is AgentEvent.ModelChoices -> entries + AgentTimelineEntry.ModelChoices(
+                id = event.eventId,
+                at = event.at,
+                // The id is a machine value the composer re-validates before it is
+                // sent, so it is kept verbatim; the human fields are sanitized.
+                models = event.models.take(MAX_MODEL_CHOICES).map { choice ->
+                    choice.copy(
+                        label = choice.label?.let(AgentSanitizer::clean),
+                        description = choice.description?.let(AgentSanitizer::clean),
+                    )
+                },
+                current = event.current?.let(AgentSanitizer::clean),
+            )
             is AgentEvent.Error -> entries + AgentTimelineEntry.Error(
                 id = event.eventId,
                 at = event.at,
@@ -153,7 +221,7 @@ data class AgentTimeline(
         // coalescing the text block across them instead of splitting one answer
         // into two cards. A tool call or any other real row still starts a new
         // block.
-        val lastIndex = entries.indexOfLast { it !is AgentTimelineEntry.Notice }
+        val lastIndex = entries.indexOfLast { !isInformational(it) }
         val last = entries.getOrNull(lastIndex)
         if (last is AgentTimelineEntry.AssistantMessage && last.streaming) {
             return entries.toMutableList().also {
@@ -203,7 +271,7 @@ data class AgentTimeline(
     private fun appendReasoningDelta(event: AgentEvent.ReasoningDelta): List<AgentTimelineEntry> {
         val delta = AgentSanitizer.clean(event.text)
         if (delta.isEmpty()) return entries
-        val lastIndex = entries.indexOfLast { it !is AgentTimelineEntry.Notice }
+        val lastIndex = entries.indexOfLast { !isInformational(it) }
         val last = entries.getOrNull(lastIndex)
         if (last is AgentTimelineEntry.ReasoningMessage && last.streaming) {
             return entries.toMutableList().also {
@@ -401,14 +469,39 @@ data class AgentTimeline(
                 status = status,
                 usage = usage,
                 at = maxOf(last.at, event.at),
+                generationMs = last.generationMs ?: turnGenerationMs(maxOf(last.at, event.at)),
             )
         }
         return settled + AgentTimelineEntry.TurnBoundary(
             id = event.eventId,
             at = event.at,
-            status = event.status,
+            // Harness-authored status strings are rendered directly, so they cross
+            // the same sanitizer as other remote text.
+            status = AgentSanitizer.clean(event.status, 120),
             usage = event.usage,
+            generationMs = turnGenerationMs(event.at),
         )
+    }
+
+    /**
+     * How long the turn being closed spent generating: from its first assistant or
+     * reasoning row to [endedAt]. Null when the turn generated no text at all (an
+     * immediate failure, or a turn that only ran tools), because a rate for it
+     * would be a number with nothing behind it.
+     */
+    private fun turnGenerationMs(endedAt: Long): Long? {
+        var started: Long? = null
+        for (i in entries.indices.reversed()) {
+            val entry = entries[i]
+            if (breaksTurn(entry)) break
+            if (entry is AgentTimelineEntry.AssistantMessage ||
+                entry is AgentTimelineEntry.ReasoningMessage
+            ) {
+                started = entry.at
+            }
+        }
+        val start = started ?: return null
+        return (endedAt - start).takeIf { it > 0 }
     }
 
     /**
@@ -421,7 +514,7 @@ data class AgentTimeline(
         var bestLength = -1
         for (i in entries.indices.reversed()) {
             val entry = entries[i]
-            if (entry is AgentTimelineEntry.TurnBoundary || entry is AgentTimelineEntry.UserMessage) break
+            if (breaksTurn(entry)) break
             val streaming = when {
                 assistant && entry is AgentTimelineEntry.AssistantMessage -> entry.streaming
                 !assistant && entry is AgentTimelineEntry.ReasoningMessage -> entry.streaming
@@ -445,33 +538,48 @@ data class AgentTimeline(
         return best
     }
 
+    /** Whether [entry] belongs to an earlier turn than the one being scanned. */
+    private fun breaksTurn(entry: AgentTimelineEntry): Boolean =
+        entry is AgentTimelineEntry.TurnBoundary || entry is AgentTimelineEntry.UserMessage
+
     private inline fun <reified T : AgentTimelineEntry> lastInTurn(): T? {
         for (i in entries.indices.reversed()) {
             val entry = entries[i]
-            if (entry is AgentTimelineEntry.TurnBoundary || entry is AgentTimelineEntry.UserMessage) return null
+            if (breaksTurn(entry)) return null
             if (entry is T) return entry
         }
         return null
     }
 
+    /**
+     * Approval and form text is remote-authored UI. It is sanitized and also
+     * capped per field: approvals are deliberately exempt from the timeline's
+     * entry budget, so an unbounded description or suggestion would let one
+     * request grow the transcript by megabytes.
+     */
     private fun sanitizeApproval(approval: AgentApproval): AgentApproval = approval.copy(
-        title = AgentSanitizer.clean(approval.title),
-        description = approval.description?.let(AgentSanitizer::clean)?.takeIf { it.isNotBlank() },
-        toolName = approval.toolName?.let(AgentSanitizer::clean)?.takeIf { it.isNotBlank() },
-        command = approval.command?.let(AgentSanitizer::clean)?.takeIf { it.isNotBlank() },
-        input = approval.input?.let(AgentSanitizer::clean)?.takeIf { it.isNotBlank() },
+        title = AgentSanitizer.clean(approval.title, MAX_APPROVAL_TITLE),
+        description = approval.description?.let { AgentSanitizer.clean(it, MAX_APPROVAL_DESCRIPTION) }
+            ?.takeIf { it.isNotBlank() },
+        toolName = approval.toolName?.let { AgentSanitizer.clean(it, MAX_APPROVAL_TITLE) }
+            ?.takeIf { it.isNotBlank() },
+        command = approval.command?.let { AgentSanitizer.clean(it, MAX_APPROVAL_INPUT) }
+            ?.takeIf { it.isNotBlank() },
+        input = approval.input?.let { AgentSanitizer.clean(it, MAX_APPROVAL_INPUT) }
+            ?.takeIf { it.isNotBlank() },
         suggestions = approval.suggestions.take(MAX_APPROVAL_SUGGESTIONS)
-            .map(AgentSanitizer::clean)
+            .map { AgentSanitizer.clean(it, MAX_SUGGESTION) }
             .filter { it.isNotBlank() },
         questions = approval.questions.take(MAX_APPROVAL_QUESTIONS).map { q ->
             q.copy(
-                header = AgentSanitizer.clean(q.header),
-                question = AgentSanitizer.clean(q.question),
+                header = AgentSanitizer.clean(q.header, MAX_QUESTION_TEXT),
+                question = AgentSanitizer.clean(q.question, MAX_QUESTION_TEXT),
                 options = q.options.take(MAX_QUESTION_OPTIONS).map { option ->
                     option.copy(
-                        label = AgentSanitizer.clean(option.label),
-                        description = option.description?.let(AgentSanitizer::clean)
-                            ?.takeIf { it.isNotBlank() },
+                        label = AgentSanitizer.clean(option.label, MAX_OPTION_LABEL),
+                        description = option.description?.let {
+                            AgentSanitizer.clean(it, MAX_OPTION_DESCRIPTION)
+                        }?.takeIf { it.isNotBlank() },
                     )
                 },
             )
@@ -488,22 +596,25 @@ data class AgentTimeline(
     private fun sanitizeForm(form: AgentForm?): AgentForm? {
         if (form == null) return null
         return form.copy(
-            title = AgentSanitizer.clean(form.title),
-            message = form.message?.let(AgentSanitizer::clean)?.takeIf { it.isNotBlank() },
+            title = AgentSanitizer.clean(form.title, MAX_APPROVAL_TITLE),
+            message = form.message?.let { AgentSanitizer.clean(it, MAX_APPROVAL_DESCRIPTION) }
+                ?.takeIf { it.isNotBlank() },
             fields = form.fields.take(MAX_FORM_FIELDS).map { field ->
                 field.copy(
-                    title = AgentSanitizer.clean(field.title),
-                    description = field.description?.let(AgentSanitizer::clean)
-                        ?.takeIf { it.isNotBlank() },
+                    title = AgentSanitizer.clean(field.title, MAX_APPROVAL_TITLE),
+                    description = field.description?.let {
+                        AgentSanitizer.clean(it, MAX_OPTION_DESCRIPTION)
+                    }?.takeIf { it.isNotBlank() },
                     options = field.options.take(MAX_FORM_OPTIONS).map { option ->
                         option.copy(
                             // Option values are protocol identifiers, not
                             // display text: sanitizing them would make the
                             // answer fail server-side. The adapter rejects
                             // control characters in machine values.
-                            label = AgentSanitizer.clean(option.label),
-                            description = option.description?.let(AgentSanitizer::clean)
-                                ?.takeIf { it.isNotBlank() },
+                            label = AgentSanitizer.clean(option.label, MAX_OPTION_LABEL),
+                            description = option.description?.let {
+                                AgentSanitizer.clean(it, MAX_OPTION_DESCRIPTION)
+                            }?.takeIf { it.isNotBlank() },
                         )
                     },
                     // Defaults, condition keys/values, format, pattern and URL
@@ -568,6 +679,13 @@ data class AgentTimeline(
         return mutable
     }
 
+    /**
+     * Rows that report rather than carry turn content. They must not break a
+     * streaming text block in two when a harness interleaves them with deltas.
+     */
+    private fun isInformational(entry: AgentTimelineEntry): Boolean =
+        entry is AgentTimelineEntry.Notice || entry is AgentTimelineEntry.ModelChoices
+
     private fun textSize(entry: AgentTimelineEntry): Int = when (entry) {
         is AgentTimelineEntry.UserMessage -> entry.text.length
         is AgentTimelineEntry.AssistantMessage -> entry.text.length
@@ -602,6 +720,9 @@ data class AgentTimeline(
         }
         is AgentTimelineEntry.Notice -> entry.text.length +
             (entry.arg1?.length ?: 0) + (entry.arg2?.length ?: 0)
+        is AgentTimelineEntry.ModelChoices -> entry.models.sumOf { model ->
+            model.id.length + (model.label?.length ?: 0) + (model.description?.length ?: 0)
+        } + (entry.current?.length ?: 0)
         is AgentTimelineEntry.Error -> entry.message.length
         is AgentTimelineEntry.TurnBoundary -> entry.status.length
     }
@@ -618,5 +739,15 @@ data class AgentTimeline(
         const val MAX_FORM_FIELDS: Int = 32
         const val MAX_FORM_OPTIONS: Int = 32
         const val MAX_FORM_CONDITIONS: Int = 16
+        /** Bound one `/models` picker: the harnesses already cap their catalogues. */
+        const val MAX_MODEL_CHOICES: Int = 200
+        /** Display caps for remote-authored approval and form text. */
+        const val MAX_APPROVAL_TITLE: Int = 300
+        const val MAX_APPROVAL_DESCRIPTION: Int = 4_000
+        const val MAX_APPROVAL_INPUT: Int = 8_000
+        const val MAX_SUGGESTION: Int = 512
+        const val MAX_QUESTION_TEXT: Int = 1_000
+        const val MAX_OPTION_LABEL: Int = 300
+        const val MAX_OPTION_DESCRIPTION: Int = 1_000
     }
 }

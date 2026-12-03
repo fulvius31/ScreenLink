@@ -22,12 +22,29 @@ import org.json.JSONArray
 /** A live transport owned by the agent foreground service. */
 interface AgentLiveHandle {
     suspend fun sendPrompt(text: String)
+    suspend fun runCommand(name: String, args: String)
     suspend fun respondApproval(id: String, decision: ApprovalDecision)
     suspend fun respondUserInput(id: String, answers: Map<String, List<String>>)
     suspend fun respondForm(id: String, answers: Map<String, AgentFormValue>)
     suspend fun cancelForm(id: String)
     suspend fun interrupt()
+
+    /**
+     * End the remote harness process. A plain close() only detaches: the
+     * harness keeps running on the server so a dropped connection cannot lose a
+     * turn. Deleting the session is the point where that process must go away.
+     */
+    suspend fun terminateRemote() = Unit
+
     fun close()
+}
+
+/** What the caller must do after a slash command was dispatched. */
+enum class SlashOutcome {
+    /** The command was answered (or rejected) in the transcript. */
+    HANDLED,
+    /** `/exit` was accepted: the caller owns the service lifecycle and must stop the runner. */
+    DISCONNECT_REQUESTED,
 }
 
 /**
@@ -52,6 +69,8 @@ class AgentSessionStore(
     companion object {
         private const val PREFS = "screenlink_agent_sessions"
         private const val KEY_SESSIONS = "sessions"
+        /** Last session blob that could not be read, kept instead of overwritten. */
+        private const val KEY_SESSIONS_BACKUP = "sessions_backup"
         private const val MAX_LOG_BYTES = 8L * 1024L * 1024L
         private const val STREAM_FLUSH_INTERVAL_MS = 250L
     }
@@ -145,6 +164,27 @@ class AgentSessionStore(
         }
     }
 
+    /**
+     * Drop a session's reduced timeline and its open log writer once no screen is
+     * showing it. The JSONL log stays on disk, so reopening the chat reloads it;
+     * without this, every session ever opened would keep its timeline (up to
+     * 1M characters) and a file descriptor for the life of the process.
+     *
+     * A live session is skipped: its timeline is what the status policy reduces
+     * incoming events against.
+     */
+    suspend fun releaseTimeline(sessionId: String) {
+        if (!isSafeSessionId(sessionId)) return
+        withContext(Dispatchers.IO) {
+            lockFor(sessionId).withLock {
+                if (session(sessionId)?.status?.isLive == true) return@withLock
+                closeWriter(sessionId)
+                loadedTimelines.remove(sessionId)
+                _timelines.update { it - sessionId }
+            }
+        }
+    }
+
     /** Load and reduce a session's persisted event log, once per app process. */
     suspend fun ensureTimeline(sessionId: String) {
         if (!isSafeSessionId(sessionId) || loadedTimelines.contains(sessionId)) return
@@ -230,6 +270,29 @@ class AgentSessionStore(
         }
     }
 
+    /**
+     * Rename a session. A blank name is ignored: the list must never lose the
+     * label it is showing. `updatedAt` deliberately does NOT move - renaming a
+     * session is not using it, and bumping the stamp would reorder the list for
+     * a typo fix.
+     */
+    suspend fun rename(sessionId: String, title: String) {
+        val value = AgentSessionTitles.normalize(title)
+        if (value.isEmpty()) return
+        withContext(Dispatchers.IO) {
+            metadataLock.withLock {
+                val current = _sessions.value
+                val updated = current.map { s ->
+                    if (s.id != sessionId || s.title == value) s else s.copy(title = value)
+                }
+                if (updated != current) {
+                    _sessions.value = updated
+                    persist()
+                }
+            }
+        }
+    }
+
     suspend fun setRemoteSessionId(sessionId: String, remoteSessionId: String?) {
         withContext(Dispatchers.IO) {
             metadataLock.withLock {
@@ -253,6 +316,192 @@ class AgentSessionStore(
             AgentEvent.UserMessage(text = text),
         )
         handle.sendPrompt(text)
+    }
+
+    /**
+     * Run a `/command` line. The typed line always lands in the transcript
+     * first, so the command and its answer read like a conversation even when
+     * the answer is a local notice.
+     */
+    suspend fun runSlashCommand(sessionId: String, text: String): SlashOutcome {
+        val session = session(sessionId) ?: throw AgentException(noLiveMessage())
+        val invocation = SlashCommands.parse(text)
+            ?: return SlashOutcome.HANDLED
+        appendEvent(sessionId, AgentEvent.UserMessage(text = text))
+        val command = SlashCommands.resolve(session.harness, invocation.name)
+        if (command == null) {
+            appendEvent(
+                sessionId,
+                AgentEvent.Status(
+                    text = appContext.getString(R.string.agent_slash_unknown, "/${invocation.name}"),
+                    kind = AgentStatusKind.SLASH_UNKNOWN,
+                    arg1 = "/${invocation.name}",
+                ),
+            )
+            return SlashOutcome.HANDLED
+        }
+        when (command.action) {
+            SlashAction.LOCAL -> when (command.name) {
+                "help" -> appendEvent(
+                    sessionId,
+                    AgentEvent.Status(text = helpText(session.harness)),
+                )
+                "status" -> appendEvent(
+                    sessionId,
+                    AgentEvent.Status(text = statusText(session)),
+                )
+                "usage" -> appendEvent(
+                    sessionId,
+                    AgentEvent.Status(text = usageText(sessionId)),
+                )
+                "models" -> appendEvent(
+                    sessionId,
+                    AgentEvent.Status(text = modelInfoText(session)),
+                )
+                "stop" -> {
+                    val handle = live[sessionId] ?: throw AgentException(noLiveMessage())
+                    handle.interrupt()
+                }
+                "exit" -> return SlashOutcome.DISCONNECT_REQUESTED
+            }
+            SlashAction.FORWARD -> {
+                val handle = live[sessionId] ?: throw AgentException(noLiveMessage())
+                // Forward the canonical name: an alias such as /summarize is this
+                // app's spelling, and the harness only knows /compact.
+                handle.sendPrompt(
+                    buildString {
+                        append('/').append(command.name)
+                        if (invocation.args.isNotBlank()) {
+                            append(' ').append(invocation.args)
+                        }
+                    }
+                )
+            }
+            SlashAction.REMOTE -> {
+                val handle = live[sessionId] ?: throw AgentException(noLiveMessage())
+                // Model ids and permission modes are machine values: they go into
+                // a protocol payload verbatim, so they must be bounded and free of
+                // control characters. Free-text arguments (a /review target) are
+                // passed as typed.
+                if (command.name == "model" || command.name == "permissions") {
+                    val value = invocation.args.trim()
+                    if (value.isNotEmpty() && !SlashCommands.isSafeMachineValue(value)) {
+                        throw AgentException("That value contains unsupported characters")
+                    }
+                }
+                handle.runCommand(command.name, invocation.args)
+                // The adapter proved the harness accepted the change, so the
+                // metadata (used for reconnect and the details row) follows.
+                if (command.name == "model" && invocation.args.isNotBlank()) {
+                    setModel(sessionId, invocation.args.trim())
+                }
+                if (command.name == "permissions" && invocation.args.isNotBlank()) {
+                    setPermissionMode(sessionId, claudePermissionMode(invocation.args.trim()))
+                }
+            }
+            SlashAction.UNSUPPORTED -> appendEvent(
+                sessionId,
+                AgentEvent.Status(
+                    text = appContext.getString(R.string.agent_slash_unsupported, "/${invocation.name}"),
+                    kind = AgentStatusKind.SLASH_UNSUPPORTED,
+                    arg1 = "/${invocation.name}",
+                ),
+            )
+        }
+        return SlashOutcome.HANDLED
+    }
+
+    /** Persist the permission mode a live harness just switched to. */
+    suspend fun setPermissionMode(sessionId: String, mode: AgentPermissionMode) {
+        withContext(Dispatchers.IO) {
+            metadataLock.withLock {
+                val current = _sessions.value
+                val updated = current.map { s ->
+                    if (s.id != sessionId || s.permissionMode == mode) s
+                    else s.copy(permissionMode = mode, updatedAt = System.currentTimeMillis())
+                }
+                if (updated != current) {
+                    _sessions.value = updated
+                    persist()
+                }
+            }
+        }
+    }
+
+    /**
+     * Claude's control-protocol mode names map back onto the app's modes. The
+     * adapter normalizes what the user typed (`accept-edits`, `Accept Edits`),
+     * so the same normalization is applied here; otherwise a mode the harness
+     * accepted would be persisted as ASK and lost on reconnect.
+     */
+    private fun claudePermissionMode(argument: String): AgentPermissionMode =
+        when (ClaudeStreamJsonProtocol.claudeModeOf(argument)) {
+            "plan" -> AgentPermissionMode.PLAN
+            "acceptEdits" -> AgentPermissionMode.ACCEPT_EDITS
+            else -> AgentPermissionMode.ASK
+        }
+
+    private fun helpText(harness: AgentHarness): String {
+        val builder = StringBuilder()
+        builder.appendLine(appContext.getString(R.string.agent_slash_help_title))
+        SlashCommands.forHarness(harness).forEach { command ->
+            builder.append("/").append(command.name)
+            builder.append(" — ")
+            builder.append(appContext.getString(command.descriptionRes))
+            if (command.action == SlashAction.UNSUPPORTED) {
+                builder.append(" (")
+                builder.append(appContext.getString(R.string.agent_slash_unsupported_short))
+                builder.append(")")
+            }
+            builder.appendLine()
+        }
+        return builder.toString().trimEnd()
+    }
+
+    private fun statusText(session: AgentSession): String {
+        val builder = StringBuilder()
+        fun line(labelRes: Int, value: String) {
+            builder.append(appContext.getString(labelRes)).append(": ").appendLine(value)
+        }
+        line(R.string.agent_harness, appContext.getString(session.harness.labelRes))
+        session.version?.let { line(R.string.agent_version, it) }
+        line(R.string.agent_connection_label, session.connectionName)
+        line(R.string.agent_workspace_label, session.workspace)
+        line(
+            R.string.agent_model_label,
+            session.model ?: appContext.getString(R.string.agent_error_no_model),
+        )
+        line(R.string.agent_permission_mode, appContext.getString(session.permissionMode.labelRes))
+        line(R.string.agent_status, appContext.getString(session.status.labelRes))
+        session.remoteSessionId?.let { line(R.string.agent_remote_session, it) }
+        return builder.toString().trimEnd()
+    }
+
+    private fun usageText(sessionId: String): String {
+        val usage = timeline(sessionId).entries
+            .filterIsInstance<AgentTimelineEntry.TurnBoundary>()
+            .mapNotNull { it.usage }
+        val input = usage.mapNotNull { it.inputTokens }.sum().takeIf { usage.isNotEmpty() }
+        val output = usage.mapNotNull { it.outputTokens }.sum().takeIf { usage.isNotEmpty() }
+        return if (usage.isEmpty() || (input == 0L && output == 0L)) {
+            appContext.getString(R.string.agent_slash_usage_none)
+        } else {
+            appContext.getString(
+                R.string.agent_slash_usage_total,
+                input?.toString() ?: "?",
+                output?.toString() ?: "?",
+            )
+        }
+    }
+
+    private fun modelInfoText(session: AgentSession): String {
+        val current = session.model?.takeIf { it.isNotBlank() }
+        val head = if (current == null) {
+            appContext.getString(R.string.agent_slash_model_default)
+        } else {
+            appContext.getString(R.string.agent_slash_model_current, current)
+        }
+        return "$head\n${appContext.getString(R.string.agent_slash_model_hint)}"
     }
 
     suspend fun respondApproval(sessionId: String, approvalId: String, decision: ApprovalDecision) {
@@ -324,11 +573,33 @@ class AgentSessionStore(
     private fun noLiveMessage(): String =
         appContext.getString(R.string.agent_error_no_live)
 
+    /**
+     * Ends a session's detached harness when there is no live handle to ask
+     * (the common case: the user disconnected first, then deleted). Wired by the
+     * application, which owns the SSH stack; the store only knows the session.
+     */
+    var remoteTerminator: (suspend (AgentSession) -> Unit)? = null
+
     suspend fun delete(sessionId: String) {
         if (!isSafeSessionId(sessionId)) return
+        val session = session(sessionId)
         withContext(Dispatchers.IO) {
             val lock = lockFor(sessionId)
             lock.withLock {
+                // Deleting the session is the one action that must also end the
+                // detached harness on the server; closing the channel alone only
+                // detaches from it. When no live handle is registered (already
+                // disconnected, or the service detached it first) the remote
+                // process would otherwise outlive the row that could stop it, so
+                // the application's terminator is used instead.
+                val handle = live[sessionId]
+                if (handle != null) {
+                    handle.terminateRemote()
+                } else if (session != null) {
+                    remoteTerminator?.let { terminate ->
+                        runCatching { terminate(session) }
+                    }
+                }
                 unregisterLive(sessionId)
                 closeWriter(sessionId)
                 logFile(sessionId).delete()
@@ -351,13 +622,29 @@ class AgentSessionStore(
     /** Mark anything that was live when the process died as disconnected. */
     private fun loadMetadata() {
         val raw = prefs.getString(KEY_SESSIONS, null) ?: return
+        // Each entry is parsed on its own so one damaged row cannot take the
+        // whole list with it. A blob that is not a JSON array at all is kept under
+        // a backup key before the empty list is written: a single corrupt write
+        // must not destroy every session permanently.
         val parsed = runCatching {
             val arr = JSONArray(raw)
             (0 until arr.length()).mapNotNull { i ->
-                arr.optJSONObject(i)?.let(AgentSessionCodec::fromJson)
-                    ?.takeIf { isSafeSessionId(it.id) }
+                runCatching {
+                    arr.optJSONObject(i)
+                        ?.let(AgentSessionCodec::fromJson)
+                        ?.takeIf { isSafeSessionId(it.id) }
+                }.getOrNull()
             }
-        }.getOrDefault(emptyList())
+        }.getOrNull()
+        if (parsed == null) {
+            prefs.edit { putString(KEY_SESSIONS_BACKUP, raw) }
+            _sessions.value = emptyList()
+            persist()
+            return
+        }
+        if (parsed.size != runCatching { JSONArray(raw).length() }.getOrDefault(parsed.size)) {
+            prefs.edit { putString(KEY_SESSIONS_BACKUP, raw) }
+        }
         _sessions.value = parsed.map { s ->
             if (s.isLive) {
                 s.copy(
@@ -396,7 +683,10 @@ class AgentSessionStore(
             // A denied tool call or another non-terminal error belongs in the
             // transcript, not in the persistent session header. Only a terminal
             // error should make the row look broken.
-            is AgentEvent.Error -> if (event.terminal) event.message else existing.lastError
+            // lastError is shown verbatim in the session header, so it crosses the
+            // same sanitizer as the transcript and is bounded to a line or two.
+            is AgentEvent.Error ->
+                if (event.terminal) AgentSanitizer.clean(event.message, 400) else existing.lastError
             is AgentEvent.TurnFinished ->
                 if (status == AgentSessionStatus.ERROR) existing.lastError else null
             is AgentEvent.SessionStarted -> null

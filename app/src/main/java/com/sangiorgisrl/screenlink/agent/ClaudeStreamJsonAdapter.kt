@@ -41,6 +41,8 @@ class ClaudeStreamJsonAdapter(
     private val closed = AtomicBoolean(false)
     private val processClosed = AtomicBoolean(false)
     private var channel: SshLineChannel? = null
+    /** The detached remote harness this adapter attaches to; survives disconnects. */
+    private val screen = AgentScreenChannel(ssh, sshSession, agent.id)
     private var connected = false
 
     override val events: Flow<AgentEvent> = sink.events
@@ -49,16 +51,22 @@ class ClaudeStreamJsonAdapter(
     override suspend fun connect() = withContext(Dispatchers.IO) {
         if (connected) return@withContext
         val newId = if (agent.remoteSessionId.isNullOrBlank()) agent.id else null
-        val binaryPath = AgentBinaryResolver.resolve(ssh, sshSession, agent.harness)
-        val command = AgentCommandBuilder.claudeStreamJson(
-            workspace = agent.workspace,
-            permissionMode = agent.permissionMode,
-            model = agent.model,
-            remoteSessionId = agent.remoteSessionId,
-            newSessionId = newId,
-            binaryPath = binaryPath,
-        )
-        val exec = ssh.openExecChannel(sshSession, command, pty = false)
+        val remote = AgentBinaryResolver.resolveOrThrow(ssh, sshSession, agent.harness)
+        val resumed = screen.isAlive()
+        if (!resumed) {
+            screen.start(
+                AgentCommandBuilder.claudeStreamJsonScript(
+                    workspace = agent.workspace,
+                    permissionMode = agent.permissionMode,
+                    model = agent.model,
+                    remoteSessionId = agent.remoteSessionId,
+                    newSessionId = newId,
+                    binaryPath = remote.binaryPath,
+                    loginPath = remote.loginPath,
+                )
+            )
+        }
+        val exec = screen.attach()
         val lineChannel = SshLineChannel(exec)
         channel = lineChannel
         lineChannel.startReader(
@@ -74,6 +82,19 @@ class ClaudeStreamJsonAdapter(
             },
             onClosed = ::onClosed,
         )
+        if (resumed) {
+            // Same process, same session id, same in-flight turn: the SDK
+            // handshake already happened. Re-sending it to a live stream is a
+            // protocol error, so the re-attach is reported instead.
+            sink.offer(
+                AgentEvent.Status(
+                    text = "Re-attached to the Claude session that kept running",
+                    kind = AgentStatusKind.SLASH_REATTACHED,
+                )
+            )
+            connected = true
+            return@withContext
+        }
 
         // The SDK sends this before prompts. Older CLIs may reject it; that is not
         // fatal because the user-message stream still works.
@@ -188,6 +209,10 @@ class ClaudeStreamJsonAdapter(
         Unit
     }
 
+    override suspend fun remoteIsAlive(): Boolean = withContext(Dispatchers.IO) {
+        screen.isAlive()
+    }
+
     override suspend fun interrupt() = withContext(Dispatchers.IO) {
         if (channel == null) return@withContext
         val requestId = ids.nextString("interrupt")
@@ -203,6 +228,105 @@ class ClaudeStreamJsonAdapter(
         }
     }
 
+    override suspend fun runCommand(name: String, args: String) = withContext(Dispatchers.IO) {
+        if (!connected || closed.get()) throw AgentException("Claude session is not connected")
+        when (name) {
+            "models" -> {
+                val requestId = ids.nextString("list-models")
+                val response = sendControlAndAwait(
+                    ClaudeStreamJsonProtocol.listModelsRequest(requestId),
+                    requestId,
+                    10_000L,
+                ) ?: throw AgentException("Claude did not answer the model list in time")
+                if (response.optString("subtype") == "error") {
+                    throw AgentException(
+                        "Claude could not list models: ${response.optString("error")}"
+                    )
+                }
+                val models = ClaudeStreamJsonProtocol.modelsFromControl(response)
+                if (models.isEmpty()) {
+                    sink.offer(
+                        AgentEvent.Status(text = "Claude reported no models for this account")
+                    )
+                } else {
+                    sink.offer(
+                        AgentEvent.ModelChoices(
+                            models = models.map { model ->
+                                AgentModelChoice(
+                                    id = model.value,
+                                    label = model.label,
+                                    description = model.description,
+                                )
+                            },
+                            current = state.model ?: agent.model,
+                        )
+                    )
+                }
+            }
+            "model" -> {
+                val model = args.trim()
+                if (model.isEmpty()) {
+                    val current = state.model ?: agent.model
+                    sink.offer(
+                        AgentEvent.Status(
+                            text = if (current.isNullOrBlank()) {
+                                "Claude is using its default model; use /model <alias or id> to switch"
+                            } else {
+                                "Claude is using $current; use /model <alias or id> to switch"
+                            },
+                        )
+                    )
+                    return@withContext
+                }
+                if (!SlashCommands.isSafeMachineValue(model)) {
+                    throw AgentException("Model id contains unsupported characters")
+                }
+                val requestId = ids.nextString("set-model")
+                val response = sendControlAndAwait(
+                    ClaudeStreamJsonProtocol.setModelRequest(requestId, model),
+                    requestId,
+                    10_000L,
+                ) ?: throw AgentException("Claude did not acknowledge the model change in time")
+                if (response.optString("subtype") == "error") {
+                    throw AgentException(
+                        "Claude rejected the model change: ${response.optString("error")}"
+                    )
+                }
+                state.model = model
+                sink.offer(
+                    AgentEvent.Status(
+                        text = "Claude will use $model from the next message on",
+                        kind = AgentStatusKind.SLASH_MODEL_SWITCHED,
+                        arg1 = model,
+                    )
+                )
+            }
+            "permissions" -> {
+                val mode = ClaudeStreamJsonProtocol.claudeModeOf(args.trim())
+                    ?: throw AgentException("Usage: /permissions default|plan|acceptEdits")
+                val requestId = ids.nextString("set-mode")
+                val response = sendControlAndAwait(
+                    ClaudeStreamJsonProtocol.setPermissionModeRequest(requestId, mode),
+                    requestId,
+                    10_000L,
+                ) ?: throw AgentException("Claude did not acknowledge the permission change in time")
+                if (response.optString("subtype") == "error") {
+                    throw AgentException(
+                        "Claude rejected the permission mode: ${response.optString("error")}"
+                    )
+                }
+                sink.offer(
+                    AgentEvent.Status(
+                        text = "Claude permission mode is now $mode",
+                        kind = AgentStatusKind.SLASH_MODE_SWITCHED,
+                        arg1 = mode,
+                    )
+                )
+            }
+            else -> throw AgentException("Claude does not support the /$name command")
+        }
+    }
+
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
         pendingControl.values.forEach { it.cancel() }
@@ -215,6 +339,8 @@ class ClaudeStreamJsonAdapter(
         channel = null
         connected = false
     }
+
+    override fun terminateRemote() = screen.kill()
 
     private fun onLine(line: String) {
         val json = runCatching { JSONObject(line) }.getOrNull()

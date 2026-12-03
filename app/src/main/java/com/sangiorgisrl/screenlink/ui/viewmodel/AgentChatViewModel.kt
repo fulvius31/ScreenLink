@@ -12,6 +12,8 @@ import com.sangiorgisrl.screenlink.agent.AgentSessionStatus
 import com.sangiorgisrl.screenlink.agent.AgentSanitizer
 import com.sangiorgisrl.screenlink.agent.AgentTimeline
 import com.sangiorgisrl.screenlink.agent.ApprovalDecision
+import com.sangiorgisrl.screenlink.agent.SlashCommands
+import com.sangiorgisrl.screenlink.agent.SlashOutcome
 import com.sangiorgisrl.screenlink.i18n.UiText
 import com.sangiorgisrl.screenlink.i18n.uiArg
 import com.sangiorgisrl.screenlink.session.AgentSessionService
@@ -82,6 +84,26 @@ class AgentChatViewModel(
         }
         if (status?.isLive != true) {
             _messages.trySend(UiText.Resource(R.string.agent_error_no_live))
+            return
+        }
+        // A `/command` line is dispatched through the harness-aware registry;
+        // only ordinary prompts reach the model directly.
+        if (SlashCommands.parse(prompt) != null) {
+            _sending.value = true
+            viewModelScope.launch {
+                try {
+                    val outcome = store.runSlashCommand(sessionId, prompt)
+                    if (outcome == SlashOutcome.DISCONNECT_REQUESTED) disconnect()
+                } catch (e: Exception) {
+                    val detail = e.message ?: appContext.getString(R.string.agent_error_unknown)
+                    store.appendEvent(sessionId, AgentEvent.Error(message = detail))
+                    _messages.trySend(
+                        UiText.Resource(R.string.agent_error_send, uiArg(detail))
+                    )
+                } finally {
+                    _sending.value = false
+                }
+            }
             return
         }
         _sending.value = true
@@ -223,7 +245,9 @@ class AgentChatViewModel(
     fun delete(onDeleted: () -> Unit) {
         viewModelScope.launch {
             try {
-                runCatching { AgentSessionService.stop(appContext, sessionId) }
+                runCatching {
+                    AgentSessionService.stop(appContext, sessionId, terminateRemote = true)
+                }
                 store.delete(sessionId)
                 onDeleted()
             } catch (e: Exception) {
@@ -235,5 +259,14 @@ class AgentChatViewModel(
                 )
             }
         }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        // The transcript is on disk; dropping the in-memory reduction and the
+        // open log writer keeps a long session list from growing for the life of
+        // the process. A live session is left alone (the service still reduces
+        // its events against it).
+        app.appScope.launch { store.releaseTimeline(sessionId) }
     }
 }

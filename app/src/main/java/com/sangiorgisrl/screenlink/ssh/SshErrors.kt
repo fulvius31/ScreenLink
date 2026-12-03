@@ -8,6 +8,13 @@ import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 
+private fun timeout(endpoint: String?): UiText =
+    if (endpoint.isNullOrBlank()) {
+        UiText.Resource(R.string.err_timeout)
+    } else {
+        UiText.Resource(R.string.err_timeout_endpoint, UiText.Literal(endpoint))
+    }
+
 /**
  * Turn a thrown SSH/IO exception into a short, human friendly message.
  *
@@ -16,7 +23,7 @@ import java.net.UnknownHostException
  * text that comes from the server itself stays a [UiText.Literal] - translating
  * a server's own words would misreport what it said.
  */
-fun friendlySshError(error: Throwable): UiText {
+fun friendlySshError(error: Throwable, endpoint: String? = null): UiText {
     val message = error.message ?: ""
     return when (error) {
         // Stored ciphertext or the Keystore key is unusable. This is a local
@@ -31,7 +38,10 @@ fun friendlySshError(error: Throwable): UiText {
         is UnknownHostException ->
             if (message.isBlank()) UiText.Resource(R.string.err_host_not_found_plain)
             else UiText.Resource(R.string.err_host_not_found, UiText.Literal(message))
-        is SocketTimeoutException -> UiText.Resource(R.string.err_timeout)
+        // A timeout is the one failure where the address the app actually dialed
+        // is the whole answer: a profile whose host was edited (VPN vs LAN, DHCP)
+        // must be able to show whether the new address is the one being tried.
+        is SocketTimeoutException -> timeout(endpoint)
         // JSch usually wraps these, but a plain socket failure reaching us directly
         // still deserves the friendly wording rather than the raw exception message.
         is ConnectException ->
@@ -50,7 +60,7 @@ fun friendlySshError(error: Throwable): UiText {
                 )
             message.contains("ConnectException", ignoreCase = true) &&
                 message.contains("refused", ignoreCase = true) -> UiText.Resource(R.string.err_refused)
-            message.lowercase().contains("timed out") -> UiText.Resource(R.string.err_timeout)
+            message.lowercase().contains("timed out") -> timeout(endpoint)
             message.contains("no such file", ignoreCase = true) ->
                 UiText.Resource(R.string.err_server_closed)
             message.contains("HostKey has been changed", ignoreCase = true) ||

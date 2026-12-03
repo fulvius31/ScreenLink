@@ -69,6 +69,31 @@ PENDING_PERMISSION = {
     "metadata": {"command": "echo hi"},
     "message": "Run a mock command",
 }
+MODELS = {
+    # v2 spells the catalogue as a flat list, one entry per model.
+    "location": {"directory": "/mock"},
+    "data": [
+        {"id": "mock", "modelID": "mock", "providerID": "mock", "type": "chat",
+         "name": "Mock Model"},
+        {"id": "mock-mini", "modelID": "mock-mini", "providerID": "mock", "type": "chat",
+         "name": "Mock Mini"},
+    ],
+}
+PROVIDERS = {
+    "providers": [
+        {"id": "mock", "name": "Mock Provider", "models": {
+            "mock": {"id": "mock", "name": "Mock Model"},
+            "mock-mini": {"id": "mock-mini", "name": "Mock Mini",
+                          "limit": {"context": 128000}},
+        }},
+    ],
+    "default": {"mock": "mock"},
+}
+SHARE_URL = "https://opencode.example/share/ses_mock"
+DIFFS = [
+    {"file": "src/main/kotlin/App.kt", "additions": 3, "deletions": 1, "status": "modified"},
+    {"file": "README.md", "additions": 1, "deletions": 0, "status": "added"},
+]
 
 STATE_LOCK = threading.Lock()
 SSE_LOCK = threading.Lock()
@@ -232,6 +257,15 @@ class Handler(BaseHTTPRequestHandler):
                         SSE_CLIENTS.remove(self.wfile)
                     except ValueError:
                         pass
+        elif path.startswith("/api/model"):
+            # v2 model catalogue, the route /models uses on a v2 server.
+            self.send_json(MODELS)
+        elif path in ("/api/config/providers", "/config/providers"):
+            # v1 spelling of the provider list; a v2 adapter falls back to it only
+            # when its own catalogue route answers 404.
+            self.send_json(PROVIDERS)
+        elif path in ("/api/session/ses_mock/diff", "/session/ses_mock/diff"):
+            self.send_json({"data": DIFFS})
         elif path == "/__state":
             with STATE_LOCK:
                 self.send_json(load_state_unlocked())
@@ -283,6 +317,18 @@ class Handler(BaseHTTPRequestHandler):
                 "answer": payload.get("answer"),
             }})
             self.send_json({})
+        elif path in (
+            "/api/session/ses_mock/summarize",
+            "/session/ses_mock/summarize",
+        ):
+            record("summarize", payload)
+            self.send_json({})
+        elif path in (
+            "/api/session/ses_mock/share",
+            "/session/ses_mock/share",
+        ):
+            record("share", payload)
+            self.send_json({"share": {"url": SHARE_URL}})
         elif path.startswith("/api/session/ses_mock/permission/") and path.endswith("/reply"):
             request_id = path.split("/")[-2]
             def settle_permission(state):
@@ -308,7 +354,10 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             return
         path = self.path.split("?")[0]
-        if path.startswith("/api/session/ses_mock/form/"):
+        if path in ("/api/session/ses_mock/share", "/session/ses_mock/share"):
+            record("unshare", {})
+            self.send_json({})
+        elif path.startswith("/api/session/ses_mock/form/"):
             form_id = path.split("/")[-1]
             message = ""
             if "message=" in self.path:

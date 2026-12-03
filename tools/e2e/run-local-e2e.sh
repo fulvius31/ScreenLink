@@ -89,11 +89,24 @@ REAL_PORT="${SCREENLINK_E2E_REAL_SSH_PORT:-$(free_port)}"
 USER_NAME="$(id -un)"
 HOME_DIR="$(getent passwd "$USER_NAME" 2>/dev/null | cut -d: -f6 || true)"
 [ -n "$HOME_DIR" ] || HOME_DIR="${HOME:-/home/$USER_NAME}"
-OPENCODE_BIN_DIR="${SCREENLINK_E2E_OPENCODE_BIN_DIR:-/tmp/opencode-install/node_modules/.bin}"
-REAL_PATH="$HOME_DIR/.npm-global/bin:$HOME_DIR/.local/bin:$OPENCODE_BIN_DIR:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-if [ -x "$OPENCODE_BIN_DIR/opencode" ]; then
+OPENCODE_BIN_DIR="${SCREENLINK_E2E_OPENCODE_BIN_DIR:-}"
+if [ -z "$OPENCODE_BIN_DIR" ]; then
+    if command -v opencode >/dev/null 2>&1; then
+        OPENCODE_BIN_DIR="$(dirname "$(command -v opencode)")"
+    elif [ -x "$HOME_DIR/.opencode/bin/opencode" ]; then
+        OPENCODE_BIN_DIR="$HOME_DIR/.opencode/bin"
+    elif [ -x "/tmp/opencode-install/node_modules/.bin/opencode" ]; then
+        OPENCODE_BIN_DIR="/tmp/opencode-install/node_modules/.bin"
+    fi
+fi
+# Keep the real sshd PATH deliberately minimal. The app must find the harnesses
+# through the account's own login-shell PATH plus its common install locations;
+# injecting .npm-global/.local/.opencode here would hide the zsh bug this suite
+# is meant to catch.
+REAL_PATH="/usr/local/bin:/usr/bin:/bin"
+if [ -n "$OPENCODE_BIN_DIR" ] && [ -x "$OPENCODE_BIN_DIR/opencode" ]; then
     export SCREENLINK_E2E_REAL_OPENCODE=1
-    OPENCODE_SMOKE="enabled"
+    OPENCODE_SMOKE="enabled ($OPENCODE_BIN_DIR)"
 else
     export SCREENLINK_E2E_REAL_OPENCODE=0
     OPENCODE_SMOKE="skipped (opencode binary not found)"

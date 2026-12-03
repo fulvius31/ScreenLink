@@ -158,8 +158,11 @@ class ReleaseHardeningTest {
             repoRoot,
             "app/src/main/java/com/sangiorgisrl/screenlink/data/ConnectionRepository.kt",
         ).readText()
-        assertTrue(repository.contains("endpointChanged"))
-        assertTrue(repository.contains("serverFingerprint = if (endpointChanged) null"))
+        // The rule lives in one named function rather than inline in `save`, so no
+        // other write path can invent its own version of "did the endpoint move" -
+        // and so a holder of a live SSH transport can ask the same question.
+        assertTrue(repository.contains("internal fun pinSurvives("))
+        assertTrue(repository.contains("serverFingerprint = pinSurvives("))
         assertTrue(repository.contains("transactionRunner.inTransaction"))
     }
 

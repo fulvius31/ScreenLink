@@ -511,10 +511,18 @@ class AgentTimelineTest {
                 )
             )
         }
-        assertNotNull(timeline.pendingApprovals.firstOrNull { it.id == form.id })
-        // 7 x 120k of messages plus the form's 120k message fit the 1M budget;
-        // the eighth would exceed it.
-        assertEquals(7, timeline.entries.count { it is AgentTimelineEntry.AssistantMessage })
+        val pending = timeline.pendingApprovals.firstOrNull { it.id == form.id }
+        assertNotNull(pending)
+        // A form message is display text and is capped, so one request cannot
+        // grow the transcript by a whole MAX_TEXT_CHARS field.
+        val message = pending!!.approval.form!!.message!!
+        assertTrue(
+            message.length <= AgentTimeline.MAX_APPROVAL_DESCRIPTION + 64,
+            "form message should be capped: ${message.length}",
+        )
+        // Eight 120k messages plus the capped form fit the 1M budget; the ninth
+        // would exceed it, so the oldest messages are dropped.
+        assertEquals(8, timeline.entries.count { it is AgentTimelineEntry.AssistantMessage })
     }
 
     @Test
@@ -631,6 +639,56 @@ class AgentTimelineTest {
     }
 
     @Test
+    fun `a finished turn records how long the model spent generating`() {
+        val timeline = apply(
+            AgentEvent.UserMessage(eventId = "u1", at = 1_000, text = "Explain this"),
+            // Prompt handling and the tool call are not the model writing, so the
+            // window starts at the first generated row, not at the prompt.
+            AgentEvent.ToolStarted(eventId = "t1", at = 1_500, toolId = "tool-1", name = "Read"),
+            AgentEvent.ReasoningDelta(eventId = "r1", at = 2_000, text = "Looking"),
+            AgentEvent.AssistantDelta(eventId = "a1", at = 3_000, text = "Here is"),
+            AgentEvent.TurnFinished(
+                eventId = "f1",
+                at = 7_000,
+                status = "completed",
+                usage = AgentUsage(inputTokens = 120, outputTokens = 100),
+            ),
+        )
+        val boundary = timeline.entries.last() as AgentTimelineEntry.TurnBoundary
+        assertEquals(5_000L, boundary.generationMs)
+        // Facts the UI divides: 100 reported output tokens over 5 s.
+        assertEquals(20L, AgentThroughput.exact(boundary.usage?.outputTokens, boundary.generationMs))
+    }
+
+    @Test
+    fun `a turn that generated no text has no generation window`() {
+        val timeline = apply(
+            AgentEvent.UserMessage(eventId = "u1", at = 1_000, text = "Do it"),
+            AgentEvent.ToolStarted(eventId = "t1", at = 1_500, toolId = "tool-1", name = "Bash"),
+            AgentEvent.TurnFinished(eventId = "f1", at = 9_000, status = "failed"),
+        )
+        val boundary = timeline.entries.last() as AgentTimelineEntry.TurnBoundary
+        assertNull(boundary.generationMs, "a turn with no generated text has no rate to report")
+        assertNull(AgentThroughput.exact(100, boundary.generationMs))
+    }
+
+    @Test
+    fun `the streaming window counts only the current turn`() {
+        var timeline = apply(
+            AgentEvent.UserMessage(eventId = "u1", at = 1_000, text = "first"),
+            AgentEvent.AssistantDelta(eventId = "a1", at = 2_000, text = "abcd"),
+            AgentEvent.AssistantDelta(eventId = "a2", at = 2_500, text = "efgh"),
+            AgentEvent.TurnFinished(eventId = "f1", at = 3_000, status = "completed"),
+        )
+        assertNull(timeline.turnContentStartedAt, "a finished turn is not generating")
+        assertEquals(0, timeline.streamingChars)
+
+        timeline = timeline.apply(AgentEvent.AssistantDelta(eventId = "a3", at = 6_000, text = "wxyz"))
+        assertEquals(6_000L, timeline.turnContentStartedAt)
+        assertEquals(4, timeline.streamingChars)
+    }
+
+    @Test
     fun `duplicate turn boundaries are merged and a failure is not downgraded`() {
         var timeline = apply(
             AgentEvent.TurnFinished(eventId = "t1", at = 1, status = "succeeded"),
@@ -660,5 +718,106 @@ class AgentTimelineTest {
         assertEquals("Hello", assistant.single().text)
         assertFalse(assistant.single().streaming)
         assertEquals(2, timeline.entries.size)
+    }
+
+    @Test
+    fun `a model catalogue becomes a picker whose id stays usable`() {
+        val timeline = apply(
+            AgentEvent.ModelChoices(
+                eventId = "m1",
+                at = 1,
+                models = listOf(
+                    AgentModelChoice(id = "homelab/qwen3.8-flash", label = "Qwen\u001b[31m3.8"),
+                    AgentModelChoice(id = "sonnet"),
+                ),
+                current = "sonnet",
+            ),
+        )
+        val picker = timeline.entries.single() as AgentTimelineEntry.ModelChoices
+        // A tap sends this id straight to the harness, so sanitizing it would
+        // break the command; only the human-readable fields are cleaned.
+        assertEquals(listOf("homelab/qwen3.8-flash", "sonnet"), picker.models.map { it.id })
+        assertEquals("Qwen3.8", picker.models[0].label)
+        assertNull(picker.models[1].label)
+        assertEquals("sonnet", picker.current)
+    }
+
+    @Test
+    fun `a model catalogue is bounded and cannot starve the transcript`() {
+        val timeline = apply(
+            AgentEvent.ModelChoices(
+                eventId = "m1",
+                at = 1,
+                models = (1..500).map { AgentModelChoice(id = "m$it", label = "Model $it") },
+            ),
+        )
+        val picker = timeline.entries.single() as AgentTimelineEntry.ModelChoices
+        assertEquals(AgentTimeline.MAX_MODEL_CHOICES, picker.models.size)
+        assertEquals("m1", picker.models.first().id)
+    }
+
+    @Test
+    fun `a turn boundary status is sanitized before it is rendered`() {
+        val timeline = apply(
+            AgentEvent.TurnFinished(
+                eventId = "t1",
+                at = 1,
+                status = "done\u001b[31m",
+            ),
+        )
+        val boundary = timeline.entries.single() as AgentTimelineEntry.TurnBoundary
+        assertEquals("done", boundary.status)
+    }
+
+    @Test
+    fun `approval display text is capped so one request cannot flood the transcript`() {
+        val timeline = apply(
+            AgentEvent.ApprovalRequest(
+                eventId = "a1",
+                at = 1,
+                approval = AgentApproval(
+                    id = "a1",
+                    title = "t".repeat(AgentSanitizer.MAX_TEXT_CHARS),
+                    kind = AgentApprovalKind.PERMISSION,
+                    suggestions = List(8) { "s".repeat(AgentSanitizer.MAX_TEXT_CHARS) },
+                    questions = listOf(
+                        AgentQuestion(
+                            id = "q1",
+                            header = "h".repeat(AgentSanitizer.MAX_TEXT_CHARS),
+                            question = "q".repeat(AgentSanitizer.MAX_TEXT_CHARS),
+                            options = listOf(
+                                AgentQuestionOption(
+                                    label = "o".repeat(AgentSanitizer.MAX_TEXT_CHARS),
+                                    description = "d".repeat(AgentSanitizer.MAX_TEXT_CHARS),
+                                ),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        val approval = (timeline.entries.single() as AgentTimelineEntry.Approval).approval
+        assertTrue(approval.title.length <= AgentTimeline.MAX_APPROVAL_TITLE + 64)
+        assertTrue(approval.suggestions.all { it.length <= AgentTimeline.MAX_SUGGESTION + 64 })
+        val question = approval.questions.single()
+        assertTrue(question.header.length <= AgentTimeline.MAX_QUESTION_TEXT + 64)
+        assertTrue(question.question.length <= AgentTimeline.MAX_QUESTION_TEXT + 64)
+        assertTrue(question.options.single().label.length <= AgentTimeline.MAX_OPTION_LABEL + 64)
+        assertTrue(
+            question.options.single().description!!.length <=
+                AgentTimeline.MAX_OPTION_DESCRIPTION + 64,
+        )
+    }
+
+    @Test
+    fun `a model picker between deltas does not split one answer`() {
+        val timeline = apply(
+            AgentEvent.AssistantDelta(eventId = "a1", at = 1, text = "Hel"),
+            AgentEvent.ModelChoices(eventId = "m1", at = 2, models = listOf(AgentModelChoice(id = "m"))),
+            AgentEvent.AssistantDelta(eventId = "a2", at = 3, text = "lo"),
+        )
+        val assistant = timeline.entries.filterIsInstance<AgentTimelineEntry.AssistantMessage>()
+        assertEquals(1, assistant.size)
+        assertEquals("Hello", assistant.single().text)
     }
 }

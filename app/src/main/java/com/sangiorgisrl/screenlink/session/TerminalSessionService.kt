@@ -135,15 +135,31 @@ class TerminalSessionService : Service() {
                 val tabId = intent.getStringExtra(EXTRA_TAB_ID) ?: return START_NOT_STICKY
                 // Re-entry for an already-running tab is a no-op (e.g. returning to the
                 // terminal screen after backgrounding - do NOT reconnect).
-                if (runners.containsKey(tabId)) return START_NOT_STICKY
+                //
+                // A runner that is already closing is not "already running": its SSH
+                // disconnect happens on the IO scope, so for a moment the tab looks
+                // taken while nothing is connected. Refusing there left the tab stuck
+                // at "Opening…" with no connect ever issued - which is what a user
+                // hits after editing a connection, when Retry lands in that window.
+                val existing = runners[tabId]
+                if (!startsNewRunner(
+                        hasRunnerForTab = existing != null,
+                        runnerIsClosing = existing?.isClosing == true,
+                    )
+                ) {
+                    return START_NOT_STICKY
+                }
                 if (runners.isEmpty()) {
                     startForegroundWith(getString(R.string.app_name), getString(R.string.terminal_opening))
                 }
                 val connectionId = intent.getLongExtra(EXTRA_CONNECTION_ID, 0L)
                 val mode = intent.getStringExtra(EXTRA_MODE) ?: "shell"
                 val sessionName = intent.getStringExtra(EXTRA_SESSION_NAME)
-                val runner = SessionRunner(tabId, connectionId, mode, sessionName) {
-                    runners.remove(tabId)
+                val runner = SessionRunner(tabId, connectionId, mode, sessionName) { finished ->
+                    // Only a runner may drop ITSELF. The replacement started by a
+                    // reconnect has already taken the slot by the time the old one
+                    // finishes disconnecting, and removing that would kill a live tab.
+                    runners.remove(tabId, finished)
                     maybeStop()
                 }
                 runners[tabId] = runner
@@ -280,7 +296,8 @@ class TerminalSessionService : Service() {
         private val connectionId: Long,
         private val mode: String,
         private val sessionName: String?,
-        private val onStopped: () -> Unit,
+        /** Called with this runner when it is done, so only it can drop itself. */
+        private val onStopped: (SessionRunner) -> Unit,
     ) {
         private val app get() = application as ScreenLinkApp
         private val repository get() = app.repository
@@ -293,6 +310,14 @@ class TerminalSessionService : Service() {
         /** Set the moment the user asks to disconnect this tab. */
         private val closed = AtomicBoolean(false)
 
+        /**
+         * True once this tab's session is on its way out. Its SSH disconnect runs on
+         * the IO scope, so the runner stays in [runners] for a moment after the tab
+         * has already been shown as closed: a reconnect tapped in that window must
+         * replace it, not be read as "a session for this tab already exists".
+         */
+        val isClosing: Boolean get() = closed.get()
+
         /** The connecting/running coroutine; cancelled on shutdown so an in-flight
          *  connect can't outlive a tab that was closed mid-handshake (ghost session). */
         private var runJob: Job? = null
@@ -301,6 +326,9 @@ class TerminalSessionService : Service() {
             runJob = runScope.launch {
                 var openedSession: Session? = null
                 var openedTerminal: SshTermSession? = null
+                // Captured before connecting so a timeout can name the address the
+                // app actually dialed (the profile may have just been edited).
+                var endpoint: String? = null
                 try {
                     val connection = repository.getSshConnection(connectionId)
                     if (connection == null) {
@@ -313,6 +341,7 @@ class TerminalSessionService : Service() {
                         stopSelfAndFinish()
                         return@launch
                     }
+                    endpoint = "${connection.host}:${connection.port}"
                     coroutineContext.ensureActive()
                     LiveTerminalStore.renameTab(
                         tabId,
@@ -381,7 +410,10 @@ class TerminalSessionService : Service() {
                     runCatching { openedSession?.disconnect() }
                     jschSession = null
                     termSession = null
-                    LiveTerminalStore.updateTab(tabId, LiveTerminalStore.SessionState.Error(friendlySshError(e)))
+                    LiveTerminalStore.updateTab(
+                        tabId,
+                        LiveTerminalStore.SessionState.Error(friendlySshError(e, endpoint)),
+                    )
                     stopSelfAndFinish()
                 }
             }
@@ -401,12 +433,12 @@ class TerminalSessionService : Service() {
                 jschSession = null
                 // The run() CancellationException path deliberately skips stopSelfAndFinish(),
                 // so the final stop decision belongs here (idempotent).
-                onStopped()
+                onStopped(this@SessionRunner)
             }
         }
 
         private fun stopSelfAndFinish() {
-            onStopped()
+            onStopped(this@SessionRunner)
         }
 
         /** Tab label: plain shells show the connection; GNU Screen sessions show the
@@ -454,3 +486,21 @@ class TerminalSessionService : Service() {
         }
     }
 }
+
+/**
+ * Whether `ACTION_CONNECT` has to start a runner for a tab.
+ *
+ * Three states matter and only one of them is a no-op:
+ *  - no runner for the tab: start one, this is a fresh connect;
+ *  - a runner that is still live: no-op, so returning to the screen or a duplicate
+ *    intent cannot reconnect a working tab;
+ *  - a runner that is already closing: start a NEW one. Its SSH disconnect runs on
+ *    the IO scope, so the map still names it while nothing is connected any more,
+ *    and refusing there leaves the tab at "Opening…" with no connect ever issued -
+ *    exactly what a Retry after editing a connection used to hit.
+ *
+ * Lives at top level so the three cases are JVM-testable; the service itself needs
+ * an Android framework to exercise.
+ */
+internal fun startsNewRunner(hasRunnerForTab: Boolean, runnerIsClosing: Boolean): Boolean =
+    !hasRunnerForTab || runnerIsClosing

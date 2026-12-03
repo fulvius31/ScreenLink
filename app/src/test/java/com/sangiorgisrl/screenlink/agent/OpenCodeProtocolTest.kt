@@ -1,5 +1,6 @@
 package com.sangiorgisrl.screenlink.agent
 
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -645,5 +646,67 @@ class OpenCodeProtocolTest {
             OpenCodeProtocol.sessionModelFromResponse(OpenCodeApiVersion.V2, v2),
         )
         assertNull(OpenCodeProtocol.sessionModelFromResponse(OpenCodeApiVersion.V2, JSONObject()))
+    }
+
+    @Test
+    fun `an empty catalogue is re-read because the server starts cold`() {
+        // Measured against opencode v2.4.2: the first ~2s of answers on the
+        // catalogue route are HTTP 200 with `data: []`.
+        var calls = 0
+        val pauses = mutableListOf<Long>()
+        val models = runBlocking {
+            OpenCodeProtocol.modelsWithRetry(pause = { pauses += it }) {
+                calls++
+                JSONObject(
+                    if (calls == 1) """{"data":[],"location":{"directory":"/x"}}"""
+                    else """{"data":[{"id":"m","modelID":"m","providerID":"p","name":"M"}]}"""
+                )
+            }
+        }
+        assertEquals(listOf("p/m"), models.map { it.ref })
+        assertEquals(1, calls - 1)
+        assertTrue(pauses.single() > 0)
+    }
+
+    @Test
+    fun `the catalogue retry is bounded`() {
+        var calls = 0
+        val models = runBlocking {
+            OpenCodeProtocol.modelsWithRetry(pause = { }) {
+                calls++
+                JSONObject("""{"data":[]}""")
+            }
+        }
+        assertTrue(models.isEmpty())
+        assertEquals(3, calls)
+    }
+
+    @Test
+    fun `a failing retry does not erase an answer or throw`() {
+        var calls = 0
+        val models = runBlocking {
+            OpenCodeProtocol.modelsWithRetry(pause = { }) {
+                calls++
+                if (calls == 1) {
+                    JSONObject("""{"data":[{"id":"m","modelID":"m","providerID":"p"}]}""")
+                } else {
+                    throw AgentException("HTTP 500")
+                }
+            }
+        }
+        assertEquals(listOf("p/m"), models.map { it.ref })
+        assertEquals(1, calls)
+    }
+
+    @Test
+    fun `the first catalogue read still reports a transport failure`() {
+        val failure = runCatching {
+            runBlocking {
+                OpenCodeProtocol.modelsWithRetry(pause = { }) {
+                    throw AgentException("OpenCode HTTP 500")
+                }
+            }
+        }.exceptionOrNull()
+        assertTrue(failure is AgentException)
     }
 }

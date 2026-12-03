@@ -392,7 +392,9 @@ class TransferStore(
                 failRemaining(jobIds, UiText.Resource(R.string.err_connection_missing))
                 return
             }
-            val keys = repository.getSshKeysForConnection(connectionId)
+            // Note: the credentials are read again for every handshake below, because
+            // a batch outlives an edit to this row just as easily as it outlives a
+            // dropped tunnel. This first read only answers "does the row exist yet".
             for (id in jobIds) {
                 val job = _jobs.value.firstOrNull { it.id == id } ?: continue
                 if (job.status != TransferStatus.Queued) continue // cancelled while queued
@@ -420,8 +422,22 @@ class TransferStore(
                         if (stale != null && !runCatching { stale.isAlive() }.getOrDefault(false)) {
                             abandonSession()
                         }
-                        val active = transport
-                            ?: transports.open(connection, keys).also { transport = it }
+                        val active = transport ?: run {
+                            // Re-read the profile at the moment of the handshake, rather
+                            // than reusing the snapshot this batch took when it started.
+                            // A queue can run for minutes, and a host or port edited in
+                            // that window comes with a pin that was just cleared in the
+                            // row: dialling the old address while still enforcing the old
+                            // pin is how a perfectly ordinary profile edit keeps failing
+                            // until the app is restarted.
+                            val fresh = repository.getSshConnection(connectionId)
+                            if (fresh == null) {
+                                failRemaining(jobIds, UiText.Resource(R.string.err_connection_missing))
+                                return
+                            }
+                            transports.open(fresh, repository.getSshKeysForConnection(connectionId))
+                                .also { transport = it }
+                        }
                         execute(current, active, est)
                         patch(id) {
                             it.copy(

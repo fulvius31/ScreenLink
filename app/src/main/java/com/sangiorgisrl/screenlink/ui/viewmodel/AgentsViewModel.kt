@@ -9,14 +9,25 @@ import com.sangiorgisrl.screenlink.agent.AgentAvailability
 import com.sangiorgisrl.screenlink.agent.AgentCommandBuilder
 import com.sangiorgisrl.screenlink.agent.AgentDetector
 import com.sangiorgisrl.screenlink.agent.AgentHarness
+import com.sangiorgisrl.screenlink.agent.AgentModelMemory
 import com.sangiorgisrl.screenlink.agent.AgentPermissionMode
 import com.sangiorgisrl.screenlink.agent.AgentSession
 import com.sangiorgisrl.screenlink.agent.AgentSessionStatus
+import com.sangiorgisrl.screenlink.agent.AgentSessionTitles
+import com.sangiorgisrl.screenlink.agent.CodexProfiles
 import com.sangiorgisrl.screenlink.data.ConnectionEntity
+import com.sangiorgisrl.screenlink.data.SshEndpoint
+import com.sangiorgisrl.screenlink.data.endpoint
 import com.sangiorgisrl.screenlink.i18n.UiText
 import com.sangiorgisrl.screenlink.i18n.uiArg
 import com.sangiorgisrl.screenlink.session.AgentSessionService
 import com.sangiorgisrl.screenlink.ssh.friendlySshError
+import com.sangiorgisrl.screenlink.transfer.BrowseGeneration
+import com.sangiorgisrl.screenlink.transfer.BrowseSession
+import com.sangiorgisrl.screenlink.transfer.RemoteEntry
+import com.sangiorgisrl.screenlink.transfer.RemotePaths
+import com.sangiorgisrl.screenlink.transfer.TransferTransport
+import com.sangiorgisrl.screenlink.transfer.friendlyBrowseError
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -60,10 +71,33 @@ class AgentsViewModel(
         val detecting: Boolean = false,
         val availability: Map<AgentHarness, AgentAvailability> = emptyMap(),
         val workspace: String = "~/",
+        val name: String = "",
+        val nameEdited: Boolean = false,
+        val folders: FolderPicker = FolderPicker.Hidden,
         val model: String = "",
+        /**
+         * True once the user has typed in the model field. It is what keeps the
+         * remembered-model prefill from overwriting their own words, exactly like
+         * [nameEdited] does for the session name.
+         */
+        val modelEdited: Boolean = false,
+        /** Codex only: `$CODEX_HOME/<name>.config.toml`, applied as `-c` overrides. */
+        val profile: String = "",
         val permissionMode: AgentPermissionMode = AgentPermissionMode.ASK,
         val error: UiText? = null,
     )
+
+    /**
+     * The workspace folder picker. It reuses the transfer layer's browse code
+     * ([BrowseSession] over a pinned-host SFTP channel), so the folder list here
+     * behaves exactly like the one in the Files screen.
+     */
+    sealed interface FolderPicker {
+        data object Hidden : FolderPicker
+        data object Loading : FolderPicker
+        data class Ready(val path: String, val folders: List<RemoteEntry>) : FolderPicker
+        data class Failed(val text: UiText) : FolderPicker
+    }
 
     private val _state = MutableStateFlow(
         UiState(connectionId = if (initialConnectionId > 0L) initialConnectionId else -1L)
@@ -86,20 +120,197 @@ class AgentsViewModel(
     private val detectMutex = Mutex()
     private var detectGeneration = 0
     private var startInFlight = false
+    private val browse = BrowseSession(
+        open = { ensureBrowseTransport() },
+        // Same rule as the Files screen: a host edited while this picker is open
+        // must redial, not keep listing the machine the profile used to point at.
+        isCurrent = { browseMatchesSavedEndpoint() },
+    )
+
+    /** The endpoint [browse]'s channel was dialled for, or null when it is closed. */
+    private var browseEndpoint: SshEndpoint? = null
+
+    private suspend fun browseMatchesSavedEndpoint(): Boolean {
+        val opened = browseEndpoint ?: return true
+        val id = _state.value.connectionId
+        if (id <= 0L) return false
+        return repository.getSshConnection(id)?.endpoint() == opened
+    }
+    private val folderGeneration = BrowseGeneration()
+    private var lastFolderPath: String? = null
 
     init {
+        // The model field opens with the model that ran last on this connection:
+        // typing an id like `openrouter/anthropic/claude-sonnet-4.5` on a phone is
+        // the friction this form has left. The persisted session list arrives from
+        // disk asynchronously, so follow the flow rather than reading it once, and
+        // leave a field the user has typed in alone.
+        viewModelScope.launch {
+            app.agents.sessions.collect { applyModelMemory() }
+        }
         if (initialConnectionId > 0L) detect()
+    }
+
+    /**
+     * Fills an untouched model field with the model that ran last on the selected
+     * connection (see [AgentModelMemory]). Blank when nothing has run there with a
+     * known model, which is the same as leaving the choice to the harness default.
+     */
+    private fun applyModelMemory() {
+        if (_state.value.modelEdited) return
+        val remembered = AgentModelMemory.lastUsed(
+            sessions = app.agents.sessions.value,
+            connectionId = _state.value.connectionId,
+        ).orEmpty()
+        _state.update { if (it.model == remembered) it else it.copy(model = remembered) }
     }
 
     fun selectConnection(id: Long) {
         if (_state.value.connectionId == id) return
-        _state.update { it.copy(connectionId = id, availability = emptyMap(), error = null) }
+        _state.update {
+            it.copy(
+                connectionId = id,
+                availability = emptyMap(),
+                error = null,
+                folders = FolderPicker.Hidden,
+                // A remembered model belongs to the connection being left, so it
+                // goes with it; one the user typed themselves stays on screen.
+                model = if (it.modelEdited) it.model else "",
+            )
+        }
+        applyModelMemory()
+        // Invalidate any listing still running for the host we are leaving, then
+        // drop its SFTP channel: a late result must not reopen the dialog on the
+        // new connection.
+        folderGeneration.next()
+        closeBrowseChannel()
         if (id > 0L) detect()
     }
 
-    fun setWorkspace(value: String) = _state.update { it.copy(workspace = value) }
-    fun setModel(value: String) = _state.update { it.copy(model = value) }
+    /**
+     * Editing the workspace also renames the session - until the user types a name
+     * of their own. Following the folder keeps the label meaningful for the common
+     * case; the first keystroke in the name field ends the follow so a typed name
+     * is never overwritten by the next folder tap.
+     */
+    fun setWorkspace(value: String) = _state.update {
+        it.copy(
+            workspace = value,
+            name = if (it.nameEdited) it.name else AgentSessionTitles.fromWorkspace(value),
+        )
+    }
+
+    fun setName(value: String) = _state.update { it.copy(name = value, nameEdited = true) }
+
+    fun setModel(value: String) = _state.update { it.copy(model = value, modelEdited = true) }
+    fun setProfile(value: String) = _state.update { it.copy(profile = value) }
     fun setPermissionMode(mode: AgentPermissionMode) = _state.update { it.copy(permissionMode = mode) }
+
+    // --- workspace folder picker ---------------------------------------------
+
+    fun openFolderPicker() {
+        val current = _state.value.workspace.trim()
+        val start = current.takeIf { AgentCommandBuilder.isSupportedWorkspace(it) && it != "~" && it != "~/" }
+        _state.update { it.copy(folders = FolderPicker.Loading) }
+        loadFolders(start)
+    }
+
+    fun closeFolderPicker() {
+        // A listing that is still running must not reopen the dialog once it
+        // finishes; bumping the generation makes its ticket stale.
+        folderGeneration.next()
+        _state.update { it.copy(folders = FolderPicker.Hidden) }
+        closeBrowseChannel()
+    }
+
+    fun enterFolder(entry: RemoteEntry) {
+        _state.update { it.copy(folders = FolderPicker.Loading) }
+        loadFolders(entry.path)
+    }
+
+    fun goUpFolders() {
+        val path = (_state.value.folders as? FolderPicker.Ready)?.path ?: return
+        _state.update { it.copy(folders = FolderPicker.Loading) }
+        loadFolders(RemotePaths.parent(path))
+    }
+
+    /** A breadcrumb tap. */
+    fun goToFolder(path: String) {
+        _state.update { it.copy(folders = FolderPicker.Loading) }
+        loadFolders(path)
+    }
+
+    fun retryFolders() {
+        _state.update { it.copy(folders = FolderPicker.Loading) }
+        loadFolders(lastFolderPath)
+    }
+
+    /** The chosen folder becomes the workspace, and the name follows it. */
+    fun chooseFolder(path: String) {
+        setWorkspace(path)
+        closeFolderPicker()
+    }
+
+    /** List [path] (or the account's home) and keep only the directories. */
+    private fun loadFolders(path: String?) {
+        if (_state.value.connectionId <= 0L) {
+            _state.update { it.copy(folders = FolderPicker.Failed(UiText.Resource(R.string.err_connection_missing))) }
+            return
+        }
+        val ticket = folderGeneration.next()
+        lastFolderPath = path
+        viewModelScope.launch {
+            val result = runCatching {
+                browse.use { opened ->
+                    val target = path ?: opened.home()
+                    target to RemotePaths.sort(opened.list(target).filter { it.isDirectory })
+                }
+            }
+            // A newer tap owns the dialog: a listing for the folder the user left
+            // must not land on screen behind the one they are waiting for.
+            if (!folderGeneration.isCurrent(ticket)) return@launch
+            result.onSuccess { (resolved, folders) ->
+                _state.update { it.copy(folders = FolderPicker.Ready(resolved, folders)) }
+            }.onFailure { error ->
+                _state.update {
+                    it.copy(
+                        folders = FolderPicker.Failed(
+                            if (error is BrowseConnectionGone) {
+                                UiText.Resource(R.string.err_connection_missing)
+                            } else {
+                                friendlyBrowseError(error)
+                            },
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun ensureBrowseTransport(): TransferTransport {
+        val id = _state.value.connectionId
+        if (id <= 0L) throw BrowseConnectionGone()
+        val connection = repository.getSshConnection(id) ?: throw BrowseConnectionGone()
+        val keys = repository.getSshKeysForConnection(id)
+        val transport = app.transferTransports.open(connection, keys)
+        browseEndpoint = connection.endpoint()
+        return transport
+    }
+
+    /**
+     * Hand the SFTP channel back. NOT [viewModelScope]: [onCleared] runs when that
+     * scope is already cancelled, so the launch would never run and the server
+     * would be left holding a dead channel.
+     */
+    private fun closeBrowseChannel() {
+        browseEndpoint = null
+        app.appScope.launch(Dispatchers.IO) { browse.close() }
+    }
+
+    override fun onCleared() {
+        closeBrowseChannel()
+        super.onCleared()
+    }
 
     fun detect() {
         val connectionId = _state.value.connectionId
@@ -198,6 +409,14 @@ class AgentsViewModel(
             _messages.trySend(UiText.Resource(R.string.agent_server_unsupported))
             return
         }
+        // Only Codex has config profiles, and the name becomes part of a remote
+        // path, so it is checked here before a session is created. Another
+        // harness simply ignores the field.
+        val profile = state.profile.trim().takeIf { harness == AgentHarness.CODEX }.orEmpty()
+        if (profile.isNotEmpty() && !CodexProfiles.isValidName(profile)) {
+            _messages.trySend(UiText.Resource(R.string.agent_profile_invalid))
+            return
+        }
         // The create + service-start path crosses the database and the service;
         // a second tap before navigation must not mint a second session.
         if (startInFlight) return
@@ -218,8 +437,13 @@ class AgentsViewModel(
                     workspace = workspace,
                     model = state.model.trim().takeIf { it.isNotEmpty() },
                     permissionMode = state.permissionMode,
+                    profile = profile.takeIf { it.isNotEmpty() },
                     remoteSessionId = null,
-                    title = appContext.getString(harness.labelRes),
+                    title = AgentSessionTitles.resolve(
+                        custom = state.name,
+                        workspace = workspace,
+                        fallback = appContext.getString(harness.labelRes),
+                    ),
                     status = AgentSessionStatus.CONNECTING,
                     createdAt = now,
                     updatedAt = now,
@@ -230,6 +454,14 @@ class AgentsViewModel(
                     try {
                         AgentSessionService.start(appContext, session.id)
                         onStarted(session.id)
+                    } catch (e: CancellationException) {
+                        // The screen went away mid-start. The row exists but no
+                        // runner will ever pick it up, so make it reconnectable
+                        // instead of leaving it CONNECTING forever.
+                        app.appScope.launch {
+                            app.agents.markStatus(session.id, AgentSessionStatus.DISCONNECTED)
+                        }
+                        throw e
                     } catch (e: Exception) {
                         app.agents.markStatus(
                             session.id,
@@ -243,6 +475,8 @@ class AgentsViewModel(
                             )
                         )
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     _messages.trySend(
                         UiText.Resource(
@@ -259,7 +493,9 @@ class AgentsViewModel(
 
     fun deleteSession(sessionId: String) = viewModelScope.launch {
         try {
-            runCatching { AgentSessionService.stop(appContext, sessionId) }
+            runCatching {
+                AgentSessionService.stop(appContext, sessionId, terminateRemote = true)
+            }
             app.agents.delete(sessionId)
         } catch (e: Exception) {
             _messages.trySend(
@@ -285,5 +521,21 @@ class AgentsViewModel(
         }
     }
 
+    /** Rename a session from the list. A blank name is refused by the store. */
+    fun renameSession(sessionId: String, title: String) = viewModelScope.launch {
+        try {
+            app.agents.rename(sessionId, title)
+        } catch (e: Exception) {
+            _messages.trySend(
+                UiText.Resource(
+                    R.string.agent_error_rename,
+                    uiArg(e.message ?: appContext.getString(R.string.agent_error_unknown)),
+                )
+            )
+        }
+    }
+
     private class AgentMissingConnection : Exception("connection missing")
+
+    private class BrowseConnectionGone : Exception("connection missing")
 }

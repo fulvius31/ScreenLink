@@ -114,6 +114,12 @@
     <string name="form_password_keep">Leave empty to keep the saved password.</string>
     <string name="form_password_remove">Remove saved password</string>
     <string name="form_password_cleared">Saved password will be removed when you save.</string>
+    <string name="form_hostkey_pinned">A host key is pinned for this server.</string>
+    <string name="form_hostkey_forget">Forget saved host key</string>
+    <string name="form_hostkey_forgotten">The next connection will ask you to confirm the host key again.</string>
+    <string name="form_hostkey_forget_title">Forget saved host key?</string>
+    <string name="form_hostkey_forget_body">The app will forget the key it trusts for this server. The next connection asks you to compare the server\'s fingerprint before any password or key is sent. Do this only when you know the machine really changed - a new machine at the same address, or a rebuilt sshd.</string>
+    <string name="form_hostkey_forget_failed">Could not forget the host key: %1$s</string>
     <string name="form_section_screen">GNU Screen</string>
     <string name="form_field_screen_session">Default screen session (optional)</string>
     <string name="form_screen_session_help">Reattached every time you open this connection.</string>
@@ -191,11 +197,12 @@
     <string name="err_host_not_found">Host not found (%1$s)</string>
     <string name="err_host_not_found_plain">Host not found</string>
     <string name="err_timeout">Connection timed out</string>
+    <string name="err_timeout_endpoint">Timed out reaching %1$s. Check the address, and that the host is reachable from this network.</string>
     <string name="err_auth_failed">Authentication failed — check the username and password</string>
     <string name="err_refused">Connection refused</string>
     <string name="err_server_closed">SSH error: server closed the connection</string>
     <string name="err_connection_dropped">The connection to the server dropped — check the network and try again</string>
-    <string name="err_hostkey_changed">Host key changed since this connection was saved - possible man-in-the-middle.\nBack out and verify the server\'s fingerprint.</string>
+    <string name="err_hostkey_changed">Host key changed since this connection was saved - possible man-in-the-middle.\nIf the host really changed (a new machine at the same address, a rebuilt sshd), open the connection and use Forget saved host key, then confirm the new key. Otherwise verify the server\'s fingerprint.</string>
 
     <!-- first-contact host key confirmation (trust-on-first-use, asked BEFORE any
          credential is sent, so it belongs next to the other host-key wording) -->
@@ -577,8 +584,23 @@
     <string name="agent_workspace">Remote working directory</string>
     <string name="agent_workspace_help">The agent runs here. Use an absolute path or ~/project.</string>
     <string name="agent_workspace_default">~/</string>
+    <string name="agent_session_name">Session name</string>
+    <string name="agent_session_name_help">Defaults to the folder name. Type your own to override it.</string>
+    <string name="agent_browse_folders">Browse folders on the server</string>
+    <string name="agent_folder_picker_title">Choose a folder</string>
+    <string name="agent_folder_choose">Use this folder</string>
+    <string name="agent_folder_up">One folder up</string>
+    <string name="agent_folder_empty">No folders here.</string>
+    <string name="agent_folder_retry">Try again</string>
+    <string name="agent_rename">Rename</string>
+    <string name="agent_rename_title">Rename session</string>
+    <string name="agent_rename_confirm">Save name</string>
+    <string name="agent_error_rename">Could not rename the session: %1$s</string>
     <string name="agent_model">Model (optional)</string>
     <string name="agent_model_help">Leave empty to use the harness default. OpenCode expects provider/model.</string>
+    <string name="agent_profile">Codex profile (optional)</string>
+    <string name="agent_profile_help">A profile from ~/.codex/&lt;name&gt;.config.toml. Applied only when starting Codex.</string>
+    <string name="agent_profile_invalid">Use letters, digits, \'.\', \'_\' or \'-\' only.</string>
     <string name="agent_permission_mode">Permission mode</string>
     <string name="agent_permission_ask">Ask me</string>
     <string name="agent_permission_ask_help">Commands and file changes wait for your approval.</string>
@@ -634,6 +656,8 @@
     <string name="agent_turn_failed">Failed</string>
     <string name="agent_turn_status">Turn %1$s</string>
     <string name="agent_usage" tools:ignore="PluralsCandidate">%1$d input tokens · %2$d output tokens</string>
+    <string name="agent_turn_rate">%1$d tok/s</string>
+    <string name="agent_streaming_rate">≈ %1$d tok/s</string>
     <string name="agent_remote_session">Remote session: %1$s</string>
     <string name="agent_workspace_label">Working directory: %1$s</string>
     <string name="agent_model_label">Model: %1$s</string>
@@ -745,6 +769,47 @@
     <string name="agent_status_claude_dialog_unsupported">Claude requested an interactive dialog (%1$s) that ScreenLink cannot render; it will close on its own</string>
 
     <string name="agent_status_process_ended">The agent process ended</string>
+    <string name="agent_slash_unknown">Unknown command: %1$s. Type /help for the commands this session supports.</string>
+    <string name="agent_slash_unsupported">%1$s is not available over this harness\'s machine protocol.</string>
+    <string name="agent_slash_unsupported_short">not available here</string>
+    <string name="agent_slash_model_switched">Model switched to %1$s</string>
+    <string name="agent_slash_mode_switched">Permission mode switched to %1$s</string>
+    <string name="agent_slash_share_link">Share link: %1$s</string>
+    <string name="agent_slash_diff_count">OpenCode reported %1$s changed file(s) for this session</string>
+    <string name="agent_slash_diff_none">OpenCode reported no file changes for this session</string>
+    <string name="agent_slash_reattached">Re-attached to the harness that kept running on the server</string>
+    <string name="agent_slash_help_title">Available commands:</string>
+    <string name="agent_slash_more">Type to narrow the list</string>
+    <string name="agent_slash_usage_none">No token usage has been reported for this session yet.</string>
+    <string name="agent_slash_usage_total">Session tokens: %1$s in / %2$s out</string>
+    <string name="agent_slash_model_current">Current model: %1$s</string>
+    <string name="agent_slash_model_default">Current model: the harness default</string>
+    <string name="agent_slash_model_hint">Use /model &lt;alias or id&gt; to switch.</string>
+    <string name="agent_cmd_help">List the commands this session supports</string>
+    <string name="agent_cmd_status">Show harness, model, permission and session details</string>
+    <string name="agent_cmd_usage">Show the token usage recorded for this session</string>
+    <string name="agent_cmd_models">List the models this harness offers</string>
+    <string name="agent_models_title">Models</string>
+    <string name="agent_models_count">%1$d available</string>
+    <string name="agent_models_hint">Tap a model to switch to it.</string>
+    <string name="agent_models_offline">Reconnect this session to switch models.</string>
+    <string name="agent_models_filter">Filter</string>
+    <string name="agent_models_current">current</string>
+    <string name="agent_models_none">No model matches that filter.</string>
+    <string name="agent_cmd_model">Switch the model: /model &lt;id&gt;</string>
+    <string name="agent_cmd_compact">Compact the conversation context</string>
+    <string name="agent_cmd_stop">Stop the current turn</string>
+    <string name="agent_cmd_exit">Disconnect this session; the transcript stays</string>
+    <string name="agent_cmd_permissions">Switch permission mode: default, plan or acceptEdits</string>
+    <string name="agent_cmd_review">Run the Codex code reviewer</string>
+    <string name="agent_cmd_diff">Show the file changes recorded for this session</string>
+    <string name="agent_cmd_share">Create a share link for this session</string>
+    <string name="agent_cmd_unshare">Remove the share link</string>
+    <string name="agent_cmd_init">Generate CLAUDE.md for this project</string>
+    <string name="agent_cmd_clear">Clear the conversation (start a new session instead)</string>
+    <string name="agent_cmd_new">Start a new conversation (create a session from the Agents screen)</string>
+    <string name="agent_cmd_undo">Undo the last change</string>
+    <string name="agent_cmd_mcp">Manage MCP servers</string>
     <string name="agent_form_title">The agent needs information</string>
     <string name="agent_form_answered">Form answered</string>
     <string name="agent_form_submit">Submit</string>

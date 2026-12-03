@@ -23,6 +23,15 @@ object OpenCodeProtocol {
     private const val MAX_FORM_OPTIONS = 32
     private const val MAX_FORM_CONDITIONS = 16
     private const val MAX_APPROVAL_SUGGESTIONS = 32
+    /** Bound on one `/models` catalogue: enough to choose from, short enough to read. */
+    const val MAX_MODELS = 200
+    /**
+     * Reads allowed for one `/models` command while the answer stays empty. The
+     * server's own startup window is ~2s, so three reads a beat apart cover it
+     * without turning the command into a wait loop.
+     */
+    private const val MODELS_ATTEMPTS = 3
+    private const val MODELS_RETRY_DELAY_MS = 700L
     /** Machine identifiers/values are sent back verbatim, so they must be bounded and control-free. */
     private const val MAX_MACHINE_TEXT = 4_096
     private const val MAX_URL_TEXT = 8_192
@@ -189,6 +198,207 @@ object OpenCodeProtocol {
         } else {
             null
         }
+
+    // ---- slash-command routes ---------------------------------------------
+
+    /**
+     * The model catalogue behind `/models`.
+     *
+     * v2 answers `GET /api/model` with a flat `{data:[{id,providerID,name}]}` list.
+     * The `types` filter is sent explicitly: some servers on the compatibility line
+     * answer the unfiltered route with an EMPTY page, and an empty page reads to
+     * the user exactly like "you have no models".
+     *
+     * v1 has no model route: its `/config/providers` carries providers with their
+     * models inline, so v2 keeps that route as a fallback. Not `/api/config/providers`
+     * - that path does not exist, and a v2-only server answers the bare
+     * `/config/providers` with the web app's HTML under a 200. That is why the body
+     * is checked for JSON, not just the status code.
+     */
+    fun modelsPath(version: OpenCodeApiVersion): String =
+        if (version == OpenCodeApiVersion.V1) "/config/providers" else "/api/model?types=chat"
+
+    fun modelsFallbackPath(version: OpenCodeApiVersion): String? =
+        if (version == OpenCodeApiVersion.V2) "/config/providers" else null
+
+    /** `POST /session/:id/summarize` is the manual compaction behind `/compact`. */
+    fun summarizePath(version: OpenCodeApiVersion, sessionId: String): String =
+        if (version == OpenCodeApiVersion.V1) {
+            "/session/${encodePath(sessionId)}/summarize"
+        } else {
+            "/api/session/${encodePath(sessionId)}/summarize"
+        }
+
+    fun summarizeFallbackPath(version: OpenCodeApiVersion, sessionId: String): String? =
+        if (version == OpenCodeApiVersion.V2) {
+            "/session/${encodePath(sessionId)}/summarize"
+        } else {
+            null
+        }
+
+    /** The summarize body names the model that produces the summary. */
+    fun summarizeBody(model: String): String? = v1ModelRef(model)?.let { ref ->
+        JSONObject().apply {
+            put("providerID", ref.optString("providerID"))
+            put("modelID", ref.optString("modelID"))
+        }.toString()
+    }
+
+    /** `POST/DELETE /session/:id/share` toggles the public share link. */
+    fun sharePath(version: OpenCodeApiVersion, sessionId: String): String =
+        if (version == OpenCodeApiVersion.V1) {
+            "/session/${encodePath(sessionId)}/share"
+        } else {
+            "/api/session/${encodePath(sessionId)}/share"
+        }
+
+    fun shareFallbackPath(version: OpenCodeApiVersion, sessionId: String): String? =
+        if (version == OpenCodeApiVersion.V2) {
+            "/session/${encodePath(sessionId)}/share"
+        } else {
+            null
+        }
+
+    /** The share URL a share response carries, if any. */
+    fun shareUrlFromResponse(body: JSONObject): String? {
+        val data = body.optJSONObject("data") ?: body
+        return data.optJSONObject("share")?.optString("url")?.takeIf { it.isNotBlank() }
+            ?: data.optString("shareUrl").takeIf { it.isNotBlank() }
+    }
+
+    /** `GET /session/:id/diff` returns the file changes recorded for a session. */
+    fun diffPath(version: OpenCodeApiVersion, sessionId: String): String =
+        if (version == OpenCodeApiVersion.V1) {
+            "/session/${encodePath(sessionId)}/diff"
+        } else {
+            "/api/session/${encodePath(sessionId)}/diff"
+        }
+
+    fun diffFallbackPath(version: OpenCodeApiVersion, sessionId: String): String? =
+        if (version == OpenCodeApiVersion.V2) {
+            "/session/${encodePath(sessionId)}/diff"
+        } else {
+            null
+        }
+
+    /** One `/diff` entry: a path plus either a patch or an additions/deletions summary. */
+    data class OpenCodeDiff(val path: String?, val patch: String)
+
+    /** Parse a `FileDiff[]` response (v2 wraps it in `{data:[...]}`). */
+    fun diffsFromResponse(body: JSONObject): List<OpenCodeDiff> {
+        val arr = body.optJSONArray("data") ?: body.optJSONArray("diffs") ?: return emptyList()
+        return (0 until minOf(arr.length(), 64)).mapNotNull { i ->
+            val entry = arr.optJSONObject(i) ?: return@mapNotNull null
+            // OpenCode's FileDiff names the file `file`; older builds used
+            // `filePath`/`path`.
+            val path = entry.optString("file").takeIf { it.isNotBlank() }
+                ?: entry.optString("filePath").takeIf { it.isNotBlank() }
+                ?: entry.optString("path").takeIf { it.isNotBlank() }
+            val patch = entry.optString("patch").takeIf { it.isNotBlank() }
+                ?: entry.optString("diff").takeIf { it.isNotBlank() }
+                ?: buildString {
+                    val additions = entry.opt("additions")?.toString().orEmpty()
+                    val deletions = entry.opt("deletions")?.toString().orEmpty()
+                    if (additions.isNotBlank() || deletions.isNotBlank()) {
+                        append("+$additions additions, -$deletions deletions")
+                    }
+                }
+            if (path == null && patch.isNullOrEmpty()) return@mapNotNull null
+            OpenCodeDiff(path = path, patch = patch.orEmpty())
+        }
+    }
+
+    /** One `/models` entry: the `provider/model` id plus an optional display name. */
+    data class OpenCodeModel(val ref: String, val label: String?)
+
+    /**
+     * Parse either catalogue shape:
+     *
+     * - **v2 flat**: `{data:[{id,modelID,providerID,name}]}` - one entry per model.
+     * - **v1 providers**: `{providers:[{id,name,models:{id:{name}}}]}` - the models
+     *   map may also arrive as an array of objects with an `id`.
+     *
+     * The result is de-duplicated, bounded and sorted. Sorting is not cosmetic:
+     * `JSONObject` key order is unspecified, so an unsorted list would reshuffle
+     * the same catalogue on every `/models` call.
+     */
+    fun modelsFromResponse(body: JSONObject): List<OpenCodeModel> {
+        val entries = body.optJSONArray("providers") ?: body.optJSONArray("data")
+            ?: return emptyList()
+        val models = mutableListOf<OpenCodeModel>()
+        for (i in 0 until minOf(entries.length(), MAX_MODELS)) {
+            val entry = entries.optJSONObject(i) ?: continue
+            // A flat v2 entry names its own provider.
+            val providerId = entry.optString("providerID").takeIf { it.isNotBlank() }
+            if (providerId != null) {
+                val modelId = entry.optString("id").ifBlank { entry.optString("modelID") }
+                    .takeIf { it.isNotBlank() } ?: continue
+                models += OpenCodeModel(
+                    ref = "$providerId/$modelId",
+                    label = entry.optString("name").takeIf { it.isNotBlank() },
+                )
+                continue
+            }
+            // A v1 provider entry carries its models.
+            val id = entry.optString("id").takeIf { it.isNotBlank() } ?: continue
+            val map = entry.optJSONObject("models")
+            if (map != null) {
+                val keys = map.keys()
+                while (keys.hasNext() && models.size < MAX_MODELS) {
+                    val key = keys.next()
+                    val model = map.optJSONObject(key)
+                    models += OpenCodeModel(
+                        ref = "$id/$key",
+                        label = model?.optString("name")?.takeIf { it.isNotBlank() },
+                    )
+                }
+            } else {
+                val arr = entry.optJSONArray("models") ?: continue
+                for (j in 0 until minOf(arr.length(), MAX_MODELS - models.size)) {
+                    val model = arr.optJSONObject(j) ?: continue
+                    val modelId = model.optString("id").takeIf { it.isNotBlank() } ?: continue
+                    models += OpenCodeModel(
+                        ref = "$id/$modelId",
+                        label = model.optString("name").takeIf { it.isNotBlank() },
+                    )
+                }
+            }
+            if (models.size >= MAX_MODELS) break
+        }
+        return models.distinctBy { it.ref }.sortedBy { it.ref }.take(MAX_MODELS)
+    }
+
+    /** The provider-map spelling, kept as a named entry point for the v1 route. */
+    fun modelsFromProviders(body: JSONObject): List<OpenCodeModel> = modelsFromResponse(body)
+
+    /**
+     * Read the catalogue with the server's startup race handled.
+     *
+     * Measured against `opencode v2.4.2`: the server binds its port before its
+     * providers are loaded, so `GET /api/model?types=chat` answers **HTTP 200 with
+     * `data: []`** for roughly the first two seconds and the real list after that.
+     * Reading it once would tell the user their own machine has no models, so an
+     * empty answer is re-read a bounded number of times. [pause] is injected so the
+     * wait is testable. A failed re-read never replaces an answer already held: a
+     * valid (empty) response must not turn into an error halfway through.
+     */
+    suspend fun modelsWithRetry(
+        attempts: Int = MODELS_ATTEMPTS,
+        delayMs: Long = MODELS_RETRY_DELAY_MS,
+        pause: suspend (Long) -> Unit,
+        fetch: () -> JSONObject,
+    ): List<OpenCodeModel> {
+        // The first read is allowed to fail: the caller reports that as a failed
+        // command rather than as an empty catalogue.
+        var models = modelsFromResponse(fetch())
+        var attempt = 1
+        while (models.isEmpty() && attempt < attempts.coerceAtLeast(1)) {
+            pause(delayMs)
+            attempt++
+            models = runCatching { modelsFromResponse(fetch()) }.getOrNull() ?: continue
+        }
+        return models
+    }
 
     fun sessionPath(version: OpenCodeApiVersion, sessionId: String): String =
         if (version == OpenCodeApiVersion.V1) {

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import json
+import os
 import sys
 
 def send(obj):
@@ -64,6 +65,22 @@ def main():
             send({"method": "turn/completed", "params": {
                 "turn": {"id": "turn_mock"}, "status": "interrupted",
             }})
+        elif method == "model/list":
+            # Shape measured against codex-cli 0.172.0: the human name is
+            # `displayName`, and both `id` and `model` carry the id.
+            send({"id": rid, "result": {"data": [
+                {"id": "mock-model", "model": "mock-model", "displayName": "Mock",
+                 "description": "The mock default"},
+                {"model": "mock-mini", "displayName": "Mock Mini"},
+            ]}})
+        elif method == "thread/compact/start":
+            send({"id": rid, "result": {}})
+        elif method == "review/start":
+            state = os.path.join(os.environ.get("SCREENLINK_E2E_STATE_DIR", "/tmp"),
+                                 "screenlink-mock-codex-review.json")
+            with open(state, "w", encoding="utf-8") as f:
+                json.dump(params, f)
+            send({"id": rid, "result": {}})
         elif method is None and rid == pending_approval:
             send({"method": "serverRequest/resolved", "params": {"requestId": pending_approval}})
             send({"method": "turn/completed", "params": {

@@ -65,7 +65,10 @@ internal object AgentStatusPolicy {
             } else {
                 activeOrWaiting(existing, timeline)
             }
-        is AgentEvent.Status -> existing
+        is AgentEvent.Status,
+        // A `/models` catalogue is an answer, not activity: it must not move the
+        // session out of ERROR or make it look busy while the picker is open.
+        is AgentEvent.ModelChoices -> existing
     }
 
     private fun contentStatus(

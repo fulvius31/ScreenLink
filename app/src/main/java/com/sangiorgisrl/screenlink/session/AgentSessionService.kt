@@ -19,6 +19,8 @@ import com.jcraft.jsch.Session
 import com.sangiorgisrl.screenlink.MainActivity
 import com.sangiorgisrl.screenlink.NotificationIntents
 import com.sangiorgisrl.screenlink.R
+import com.sangiorgisrl.screenlink.i18n.resolve
+import com.sangiorgisrl.screenlink.ssh.friendlySshError
 import com.sangiorgisrl.screenlink.ScreenLinkApp
 import com.sangiorgisrl.screenlink.agent.AgentAdapter
 import com.sangiorgisrl.screenlink.agent.AgentEvent
@@ -65,6 +67,13 @@ class AgentSessionService : Service() {
         const val ACTION_STOP = "com.sangiorgisrl.screenlink.action.AGENT_STOP"
         const val ACTION_STOP_ALL = "com.sangiorgisrl.screenlink.action.AGENT_STOP_ALL"
         const val EXTRA_SESSION_ID = "agentSessionId"
+        /**
+         * Set on [ACTION_STOP] when the user is deleting the session. A plain
+         * stop only detaches from the detached harness; deleting must also end
+         * the remote process, or the Screen session, its holders and its secret
+         * stay on the host with no row left to clean them up.
+         */
+        const val EXTRA_TERMINATE = "agentTerminateRemote"
 
         /**
          * Process-wide ownership tokens. A runner may outlive its service
@@ -84,11 +93,12 @@ class AgentSessionService : Service() {
             )
         }
 
-        fun stop(context: Context, sessionId: String) {
+        fun stop(context: Context, sessionId: String, terminateRemote: Boolean = false) {
             context.startService(
                 Intent(context, AgentSessionService::class.java).apply {
                     action = ACTION_STOP
                     putExtra(EXTRA_SESSION_ID, sessionId)
+                    putExtra(EXTRA_TERMINATE, terminateRemote)
                 },
             )
         }
@@ -112,13 +122,14 @@ class AgentSessionService : Service() {
         when (intent?.action) {
             ACTION_STOP -> {
                 val sessionId = intent.getStringExtra(EXTRA_SESSION_ID)
+                val terminate = intent.getBooleanExtra(EXTRA_TERMINATE, false)
                 if (sessionId != null) {
                     runners.remove(sessionId)?.let { runner ->
                         runner.detachLiveHandle()
-                        runner.shutdown()
+                        runner.shutdown(terminate)
                     }
                 } else {
-                    stopAll()
+                    stopAll(terminate)
                 }
                 maybeStop()
                 return START_NOT_STICKY
@@ -162,7 +173,13 @@ class AgentSessionService : Service() {
                     // runner is still finishing), Reconnect is a deliberate
                     // replacement request; start a fresh epoch and let the old
                     // cleanup become inert.
-                    if (app.agents.session(sessionId)?.status?.isLive == true) {
+                    //
+                    // The runner check closes the window before the status flips
+                    // to CONNECTING: two fast Reconnect taps must not attach a
+                    // second reader to the same pipes, which would split the
+                    // harness's output between two adapters.
+                    val live = app.agents.session(sessionId)?.status?.isLive == true
+                    if (live || (!existing.isStopping && !existing.isFinished)) {
                         refreshNotification()
                         return START_NOT_STICKY
                     }
@@ -201,10 +218,10 @@ class AgentSessionService : Service() {
         maybeStop()
     }
 
-    private fun stopAll() {
+    private fun stopAll(terminateRemote: Boolean = false) {
         runners.values.forEach { runner ->
             runner.detachLiveHandle()
-            runner.shutdown()
+            runner.shutdown(terminateRemote)
         }
         runners.clear()
     }
@@ -309,28 +326,35 @@ class AgentSessionService : Service() {
         /** Serializes the live-handle field with the service's immediate detach path. */
         private val handleLock = Any()
         private var cleanupDone = false
+        /** A runner that is shutting down may be replaced; one that is not may not. */
+        val isStopping: Boolean get() = stopping.get()
+        val isFinished: Boolean get() = cleanupDone
         private var stoppedNotified = false
         @Volatile private var jschSession: Session? = null
         @Volatile private var adapter: AgentAdapter? = null
         @Volatile private var sink: AgentEventSink? = null
         @Volatile private var liveHandle: AgentLiveHandle? = null
+        @Volatile private var terminateOnCleanup = false
         private var runJob: Job? = null
+
+        /** True while this runner is still the one that owns the session's row. */
+        private fun ownsSession(): Boolean = runnerOwnership.isCurrent(sessionId, epoch)
 
         fun run() {
             runJob = runScope.launch {
+                var endpoint: String? = null
                 try {
                     if (stopping.get()) return@launch
                     // Load the prior transcript before any live event can update
                     // the status, so an approval answer sees the whole pending set.
                     store.ensureTimeline(sessionId)
-                    // The previous process is gone; old approval cards are not
-                    // answerable until the harness explicitly re-emits them.
-                    store.clearPendingApprovals(sessionId)
+                    if (!ownsSession()) return@launch
                     store.markStatus(sessionId, AgentSessionStatus.CONNECTING)
                     val connection = app.repository.getSshConnection(agent.connectionId)
                         ?: throw AgentException(getString(R.string.agent_error_connection_missing))
                     val keys = app.repository.getSshKeysForConnection(agent.connectionId)
                     ensureActive()
+                    endpoint = "${connection.host}:${connection.port}"
                     val session = app.sshConnector.connect(connection, keys)
                     jschSession = session
                     ensureActive()
@@ -338,10 +362,20 @@ class AgentSessionService : Service() {
                     sink = eventSink
                     val liveAdapter = app.agentAdapters.create(session, agent, eventSink)
                     adapter = liveAdapter
+                    // A harness that is still running is still waiting on any
+                    // approval it asked for. Clearing those cards would resolve
+                    // them in the UI while the remote turn stays blocked forever,
+                    // so only a fresh process has its pending approvals cleared.
+                    val reattaching = runCatching { liveAdapter.remoteIsAlive() }.getOrDefault(false)
+                    if (!reattaching) {
+                        store.clearPendingApprovals(sessionId)
+                    }
                     liveAdapter.connect()
                     ensureActive()
                     val handle = object : AgentLiveHandle {
                         override suspend fun sendPrompt(text: String) = liveAdapter.sendPrompt(text)
+                        override suspend fun runCommand(name: String, args: String) =
+                            liveAdapter.runCommand(name, args)
                         override suspend fun respondApproval(id: String, decision: ApprovalDecision) =
                             liveAdapter.respondApproval(id, decision)
                         override suspend fun respondUserInput(
@@ -354,6 +388,7 @@ class AgentSessionService : Service() {
                         ) = liveAdapter.respondForm(id, answers)
                         override suspend fun cancelForm(id: String) = liveAdapter.cancelForm(id)
                         override suspend fun interrupt() = liveAdapter.interrupt()
+                        override suspend fun terminateRemote() = liveAdapter.terminateRemote()
                         override fun close() = shutdown()
                     }
                     liveHandle = handle
@@ -379,6 +414,9 @@ class AgentSessionService : Service() {
                     }
                     if (!registered) return@launch
                     liveAdapter.events.collect { event ->
+                        // A replacement runner may own the session by now; its
+                        // events are the ones the row should reflect.
+                        if (!ownsSession()) return@collect
                         // appendEvent() applies the same AgentStatusPolicy that
                         // the JVM tests exercise, so the collector must not issue
                         // a second, unconditional status write that could override
@@ -394,7 +432,7 @@ class AgentSessionService : Service() {
                     // Expected when the user disconnects or the service stops.
                     throw e
                 } catch (e: Exception) {
-                    if (!stopping.get() &&
+                    if (!stopping.get() && ownsSession() &&
                         store.session(sessionId)?.status != AgentSessionStatus.ERROR
                     ) {
                         // Keep a detailed harness/transport error that the event
@@ -403,7 +441,7 @@ class AgentSessionService : Service() {
                         store.markStatus(
                             sessionId,
                             AgentSessionStatus.ERROR,
-                            e.message ?: getString(R.string.agent_error_unknown),
+                            friendlySshError(e, endpoint).resolve(resources),
                         )
                     }
                 } finally {
@@ -424,7 +462,8 @@ class AgentSessionService : Service() {
             }
         }
 
-        fun shutdown() {
+        fun shutdown(terminateRemote: Boolean = false) {
+            if (terminateRemote) terminateOnCleanup = true
             if (!stopping.compareAndSet(false, true)) return
             runJob?.cancel()
             runScope.launch {
@@ -435,10 +474,9 @@ class AgentSessionService : Service() {
         private suspend fun cleanupOnce() = cleanupLock.withLock {
             if (cleanupDone) return@withLock
             cleanupDone = true
-            // A replacement runner may already own this session (the service was
-            // stopped and immediately restarted, or a new service instance was
-            // created). Only the current epoch may touch live state/status.
-            val ownsSession = runnerOwnership.isCurrent(sessionId, epoch)
+            // Deleting a session must also end the detached harness; a plain stop
+            // only detaches from it.
+            if (terminateOnCleanup) runCatching { adapter?.terminateRemote() }
             runCatching { sink?.close() }
             sink = null
             // Detach, rather than closeLive(): closeLive() invokes the
@@ -454,7 +492,11 @@ class AgentSessionService : Service() {
             adapter = null
             runCatching { jschSession?.disconnect() }
             jschSession = null
-            if (ownsSession) {
+            // Closing the adapter and disconnecting SSH take real time. A
+            // replacement runner may have started (and marked CONNECTED) in that
+            // window, so ownership is sampled here, after the slow work, and not
+            // before it.
+            if (runnerOwnership.isCurrent(sessionId, epoch)) {
                 if (stopping.get()) {
                     store.markStatus(sessionId, AgentSessionStatus.STOPPED)
                 } else {

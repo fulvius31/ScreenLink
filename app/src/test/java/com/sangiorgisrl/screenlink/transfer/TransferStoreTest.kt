@@ -342,6 +342,15 @@ class TransferStoreTest {
         var opens = 0
         /** Every session the queue dialled, in order (so a test can kill one). */
         val transports = mutableListOf<FakeTransport>()
+
+        /** The host each handshake was for, in the order the queue dialled it. */
+        val hostsOpened = mutableListOf<String>()
+
+        /**
+         * The host handshake n is expected to dial. It is "lab.example" for every
+         * test but the one that edits the profile while a batch is still running.
+         */
+        var expectedHostAtOpen: (Int) -> String = { "lab.example" }
         /**
          * What the row was showing at each handshake: its `note` is how a test can
          * tell a silent reconnect (nothing shown) from a retry after a failed copy
@@ -407,7 +416,12 @@ class TransferStoreTest {
                 ): TransferTransport {
                     // The queue must hand over the decrypted credentials of the picked row.
                     assertEquals("hunter2", connection.password)
-                    assertEquals("lab.example", connection.host)
+                    hostsOpened += connection.host
+                    assertEquals(
+                        expectedHostAtOpen(hostsOpened.size),
+                        connection.host,
+                        "handshake ${hostsOpened.size} must dial the profile as it is now",
+                    )
                     opens += 1
                     // Snapshot the row this handshake is FOR before dialling: its note
                     // tells a test whether the queue reconnected on its own (nothing
@@ -963,6 +977,60 @@ class TransferStoreTest {
         assertEquals(listOf(null, UiText.Resource(R.string.files_status_reconnecting)), ctx.notesAtOpen)
         assertEquals(listOf(0L, 0L), ctx.bytesAtOpen)
         assertNull(job.note)
+    }
+
+    @Test
+    fun `a host edited while a batch runs is dialled on the next handshake`() = transfer() { ctx, scope ->
+        // A queue can run for minutes. A profile edited in that window - the ordinary
+        // "the server got a new address" edit, which also clears the pinned host key -
+        // must not leave the batch dialling the address it snapshotted when it started:
+        // at best that address is now unreachable, at worst the batch still enforces a
+        // pin the saved row no longer carries, and every copy fails until the app is
+        // restarted.
+        val store = ctx.store(scope)
+        ctx.local.contents["file://a.txt"] = ByteArray(10)
+        ctx.local.contents["file://b.txt"] = ByteArray(10)
+        ctx.fs.addDir(REMOTE_DIR)
+        ctx.expectedHostAtOpen = { n -> if (n == 1) "lab.example" else "lab-new.example" }
+
+        var edited = false
+        ctx.onChunk = {
+            // Kill the link the moment a file lands, so the batch has to handshake
+            // again for the next one, and move the endpoint exactly once, in the
+            // middle of the batch.
+            ctx.transports.last().alive = false
+            if (!edited) {
+                edited = true
+                runBlocking {
+                    ctx.repository.save(
+                        id = CONNECTION_ID,
+                        displayName = "Lab server",
+                        username = "ops",
+                        host = "lab-new.example",
+                        port = 22,
+                        passwordPlain = "hunter2",
+                        screenSessionName = null,
+                    )
+                }
+            }
+        }
+
+        store.enqueueUpload(CONNECTION_ID, "Lab server", REMOTE_DIR, listOf(
+            LocalItem(uri = "file://a.txt", name = "a.txt", sizeBytes = 10L),
+            LocalItem(uri = "file://b.txt", name = "b.txt", sizeBytes = 10L),
+        ))
+
+        ctx.settle()
+
+        assertEquals(2, ctx.opens, "the stale link must have forced exactly one new handshake")
+        assertEquals(
+            listOf("lab.example", "lab-new.example"),
+            ctx.hostsOpened,
+            "the handshake after the edit must dial the new address",
+        )
+        store.jobs.value.forEach { job ->
+            assertEquals(TransferStatus.Completed, job.status, "copy ${job.id} failed")
+        }
     }
 
     @Test

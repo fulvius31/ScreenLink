@@ -17,6 +17,9 @@ import org.json.JSONObject
  */
 object ClaudeStreamJsonProtocol {
 
+    /** Bound on one `/models` catalogue: enough to choose from, short enough to read. */
+    const val MAX_MODELS = 100
+
     fun initializeRequest(requestId: String): String = JSONObject().apply {
         put("type", "control_request")
         put("request_id", requestId)
@@ -168,6 +171,76 @@ object ClaudeStreamJsonProtocol {
         put("request_id", requestId)
         put("request", JSONObject().apply { put("subtype", "interrupt") })
     }.toString()
+
+    /**
+     * `/model`: the SDK's runtime model switch. An empty model resets to the
+     * CLI default; the adapter only sends non-empty ids.
+     */
+    fun setModelRequest(requestId: String, model: String): String = JSONObject().apply {
+        put("type", "control_request")
+        put("request_id", requestId)
+        put("request", JSONObject().apply {
+            put("subtype", "set_model")
+            put("model", model)
+        })
+    }.toString()
+
+    /**
+     * `/models`: the CLI's own model catalogue. Measured against Claude Code
+     * 2.1.289 - the subtype is `list_models` (`get_models` is rejected), and the
+     * answer is `{subtype:"success", response:{models:[{value,displayName,…}]}}`.
+     */
+    fun listModelsRequest(requestId: String): String = JSONObject().apply {
+        put("type", "control_request")
+        put("request_id", requestId)
+        put("request", JSONObject().apply { put("subtype", "list_models") })
+    }.toString()
+
+    /** One `/models` entry. [value] is what `set_model` expects, so it is what the user types back. */
+    data class ClaudeModel(val value: String, val label: String?, val description: String?)
+
+    /**
+     * Parse the `list_models` control response. [inner] is the `response` object of
+     * the `control_response` frame (the shape `sendControlAndAwait` hands back).
+     * A missing `models` array is an empty catalogue, not a parse failure.
+     */
+    fun modelsFromControl(inner: JSONObject): List<ClaudeModel> {
+        val payload = inner.optJSONObject("response") ?: inner
+        val arr = payload.optJSONArray("models") ?: return emptyList()
+        return (0 until minOf(arr.length(), MAX_MODELS)).mapNotNull { i ->
+            val entry = arr.optJSONObject(i) ?: return@mapNotNull null
+            val value = entry.optString("value").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            ClaudeModel(
+                value = value,
+                label = entry.optString("displayName").takeIf { it.isNotBlank() },
+                description = entry.optString("description").takeIf { it.isNotBlank() },
+            )
+        }
+    }
+
+    /** `/permissions`: the SDK's runtime permission-mode switch. */
+    fun setPermissionModeRequest(requestId: String, mode: String): String = JSONObject().apply {
+        put("type", "control_request")
+        put("request_id", requestId)
+        put("request", JSONObject().apply {
+            put("subtype", "set_permission_mode")
+            put("mode", mode)
+        })
+    }.toString()
+
+    /**
+     * Map a user-typed mode word onto Claude's wire mode name. The app's own
+     * `ask` word is accepted so the autocomplete hint and the launch flag do
+     * not disagree. Anything else returns null and the caller shows usage.
+     */
+    fun claudeModeOf(argument: String): String? = when (
+        argument.lowercase().replace(" ", "").replace("-", "")
+    ) {
+        "default", "ask" -> "default"
+        "plan" -> "plan"
+        "acceptedits" -> "acceptEdits"
+        else -> null
+    }
 
     /**
      * Per-process parser state: Claude's streaming input JSON deltas are keyed by

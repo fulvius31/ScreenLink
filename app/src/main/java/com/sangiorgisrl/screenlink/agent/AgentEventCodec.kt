@@ -84,6 +84,19 @@ object AgentEventCodec {
                 if (event.byUser) put("byUser", true)
                 if (event.cancelled) put("cancelled", true)
             }
+            is AgentEvent.ModelChoices -> {
+                put("kind", "model_choices")
+                put("models", JSONArray().apply {
+                    event.models.forEach { choice ->
+                        put(JSONObject().apply {
+                            put("id", choice.id)
+                            choice.label?.let { put("label", it) }
+                            choice.description?.let { put("description", it) }
+                        })
+                    }
+                })
+                event.current?.let { put("current", it) }
+            }
             is AgentEvent.Status -> {
                 put("kind", "status")
                 put("text", event.text)
@@ -155,6 +168,27 @@ object AgentEventCodec {
                 o.optBoolean("byUser", false),
                 o.optBoolean("cancelled", false),
             )
+            "model_choices" -> {
+                val catalogue = o.optJSONArray("models")
+                AgentEvent.ModelChoices(
+                    id, at,
+                    if (catalogue == null) {
+                        emptyList()
+                    } else {
+                        (0 until catalogue.length()).mapNotNull { i ->
+                            val entry = catalogue.optJSONObject(i) ?: return@mapNotNull null
+                            val choiceId = entry.optString("id").takeIf { it.isNotBlank() }
+                                ?: return@mapNotNull null
+                            AgentModelChoice(
+                                id = choiceId,
+                                label = entry.optString("label").takeIf { it.isNotBlank() },
+                                description = entry.optString("description").takeIf { it.isNotBlank() },
+                            )
+                        }
+                    },
+                    o.optString("current").takeIf { it.isNotBlank() },
+                )
+            }
             "status" -> AgentEvent.Status(
                 id,
                 at,
@@ -520,6 +554,7 @@ object AgentSessionCodec {
         put("updatedAt", session.updatedAt)
         session.lastError?.let { put("lastError", it) }
         session.version?.let { put("version", it) }
+        session.profile?.let { put("profile", it) }
     }
 
     fun fromJson(o: JSONObject): AgentSession? {
@@ -540,6 +575,7 @@ object AgentSessionCodec {
             updatedAt = o.optLong("updatedAt"),
             lastError = o.optString("lastError").takeIf { it.isNotBlank() },
             version = o.optString("version").takeIf { it.isNotBlank() },
+            profile = o.optString("profile").takeIf { it.isNotBlank() },
         )
     }
 }

@@ -7,6 +7,8 @@ import androidx.lifecycle.viewModelScope
 import com.sangiorgisrl.screenlink.R
 import com.sangiorgisrl.screenlink.ScreenLinkApp
 import com.sangiorgisrl.screenlink.data.ConnectionEntity
+import com.sangiorgisrl.screenlink.data.SshEndpoint
+import com.sangiorgisrl.screenlink.data.endpoint
 import com.sangiorgisrl.screenlink.i18n.UiText
 import com.sangiorgisrl.screenlink.i18n.uiArg
 import com.sangiorgisrl.screenlink.transfer.BrowseGeneration
@@ -135,7 +137,24 @@ class FilesViewModel(
      * as "Could not open the folder"), and one call at a time on one channel - so
      * a new button cannot forget them.
      */
-    private val browse = BrowseSession(open = { ensureTransport() })
+    private val browse = BrowseSession(
+        open = { ensureTransport() },
+        // The connection may be edited while this screen is open - the ordinary
+        // "the server got a new address" edit. The channel in hand still answers,
+        // so liveness alone would keep browsing the machine the host USED to point
+        // at. Compare it against the saved profile instead.
+        isCurrent = { browseMatchesSavedEndpoint() },
+    )
+
+    /** The endpoint [browse]'s channel was dialled for, or null when it is closed. */
+    private var browseEndpoint: SshEndpoint? = null
+
+    private suspend fun browseMatchesSavedEndpoint(): Boolean {
+        val opened = browseEndpoint ?: return true
+        val id = _state.value.connectionId
+        if (id <= 0L) return false
+        return repository.getSshConnection(id)?.endpoint() == opened
+    }
 
     /**
      * Which browse answer still counts (see [BrowseGeneration]): a late listing from
@@ -633,11 +652,16 @@ class FilesViewModel(
         if (id <= 0L) throw ConnectionGoneException()
         val connection = repository.getSshConnection(id) ?: throw ConnectionGoneException()
         val keys = repository.getSshKeysForConnection(id)
-        return app.transferTransports.open(connection, keys)
+        val transport = app.transferTransports.open(connection, keys)
+        // What this channel is FOR, so [browseMatchesSavedEndpoint] can tell an
+        // edited profile from a live one.
+        browseEndpoint = connection.endpoint()
+        return transport
     }
 
     /** Hand the browsing channel back (connection changed, or the screen is gone). */
     private fun closeBrowseSession() {
+        browseEndpoint = null
         // NOT viewModelScope: [onCleared] runs this at the exact moment that scope is
         // already cancelled, so the launch would never run and the SSH session would
         // be left to the GC (a server holding a dead SFTP channel open).

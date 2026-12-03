@@ -130,6 +130,12 @@ data class AgentSession(
     val updatedAt: Long,
     val lastError: String? = null,
     val version: String? = null,
+    /**
+     * Codex config profile (`$CODEX_HOME/<name>.config.toml`). Only Codex uses
+     * it; it is applied at launch as `-c` overrides because `codex app-server`
+     * has no `--profile` flag.
+     */
+    val profile: String? = null,
 ) {
     val isLive: Boolean get() = status.isLive
 }
@@ -144,6 +150,17 @@ enum class AgentApprovalKind {
 /** One selectable option on a structured user-input question. */
 data class AgentQuestionOption(
     val label: String,
+    val description: String? = null,
+)
+
+/**
+ * One entry of a `/models` catalogue. [id] is the machine value the harness
+ * expects (`provider/model` for OpenCode, an alias for Claude, a model id for
+ * Codex); [label] and [description] are what the row shows.
+ */
+data class AgentModelChoice(
+    val id: String,
+    val label: String? = null,
     val description: String? = null,
 )
 
@@ -301,6 +318,14 @@ enum class AgentStatusKind(@StringRes val textRes: Int) {
     APPROVAL_RESOLVED(R.string.agent_approval_resolved),
     APPROVAL_CLEARED(R.string.agent_approval_cleared),
     PROCESS_ENDED(R.string.agent_status_process_ended),
+    SLASH_UNKNOWN(R.string.agent_slash_unknown),
+    SLASH_UNSUPPORTED(R.string.agent_slash_unsupported),
+    SLASH_MODEL_SWITCHED(R.string.agent_slash_model_switched),
+    SLASH_MODE_SWITCHED(R.string.agent_slash_mode_switched),
+    SLASH_SHARE_LINK(R.string.agent_slash_share_link),
+    SLASH_DIFF_COUNT(R.string.agent_slash_diff_count),
+    SLASH_DIFF_NONE(R.string.agent_slash_diff_none),
+    SLASH_REATTACHED(R.string.agent_slash_reattached),
 }
 
 data class AgentUsage(
@@ -417,6 +442,19 @@ sealed interface AgentEvent {
         val byUser: Boolean = false,
         /** True when this app cancelled a form instead of answering it. */
         val cancelled: Boolean = false,
+    ) : AgentEvent
+
+    /**
+     * A `/models` catalogue as a tappable picker. The transcript must not ask the
+     * user to copy an id out of a text blob and paste it back: every entry is a
+     * choice the composer can send, exactly like a question option.
+     */
+    data class ModelChoices(
+        override val eventId: String = newId(),
+        override val at: Long = System.currentTimeMillis(),
+        val models: List<AgentModelChoice>,
+        /** The model the harness reports as active, when it reports one. */
+        val current: String? = null,
     ) : AgentEvent
 
     data class Status(

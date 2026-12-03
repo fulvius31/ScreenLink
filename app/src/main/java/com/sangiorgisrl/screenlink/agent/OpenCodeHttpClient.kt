@@ -52,11 +52,17 @@ class OpenCodeHttpClient(
     fun request(method: String, path: String, body: String? = null): JSONObject {
         val text = requestText(method, path, body)
         if (text.isBlank()) return JSONObject()
-        return runCatching { JSONObject(text) }.getOrElse {
-            // Some v1 endpoints return a bare JSON array; the callers that need
-            // an object response treat that as empty.
-            JSONObject()
-        }
+        runCatching { JSONObject(text) }.getOrNull()?.let { return it }
+        // Some v1 endpoints return a bare JSON array; the callers that need an
+        // object response treat that as empty and read the list via requestArray.
+        if (runCatching { JSONArray(text) }.isSuccess) return JSONObject()
+        // A 200 whose body is not JSON is NOT an empty answer. A v2 server serves
+        // its web app for any path it does not know, so an old route comes back as
+        // HTML with a success code. Reading that as "the server has nothing" tells
+        // the user their models do not exist, which is a lie about their own box.
+        throw AgentException(
+            "OpenCode answered $path with a non-JSON body: ${text.take(120).replace('\n', ' ')}",
+        )
     }
 
     /**

@@ -21,6 +21,16 @@ interface AgentAdapter : AutoCloseable {
     suspend fun respondApproval(id: String, decision: ApprovalDecision)
 
     /**
+     * Execute a native slash command over this harness's machine protocol.
+     * Results (model lists, switch confirmations) are emitted as events on the
+     * sink; failures throw with a message the transcript can show. Harnesses
+     * without a protocol call for the command fail closed.
+     */
+    suspend fun runCommand(name: String, args: String) {
+        throw AgentException("This harness does not support the /$name command")
+    }
+
+    /**
      * Answer a structured request_user_input prompt. Harnesses without such a
      * protocol fail closed instead of silently sending an empty answer.
      */
@@ -39,6 +49,25 @@ interface AgentAdapter : AutoCloseable {
     }
 
     suspend fun interrupt()
+
+    /**
+     * Whether [connect] would re-attach to a harness that is already running
+     * instead of starting a new one.
+     *
+     * The runner uses this before clearing pending approvals: a fresh process
+     * cannot answer an old request id, but a harness that kept running is still
+     * waiting on it, so resolving the card would deadlock the turn.
+     */
+    suspend fun remoteIsAlive(): Boolean = false
+
+    /**
+     * End the harness process itself. [close] only detaches from a detached
+     * harness, which deliberately keeps running so a dropped connection does not
+     * lose a turn; this is the call that means "the user ended the session".
+     * Harnesses that are not detached terminate with the channel.
+     */
+    fun terminateRemote() = Unit
+
     override fun close()
 }
 

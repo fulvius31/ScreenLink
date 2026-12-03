@@ -47,9 +47,19 @@ harness-reported auth failure as long as the protocol produced a terminal
 result. A real OpenCode model turn is not attempted because provider
 authentication is machine-specific.
 
-The script looks for OpenCode at
-`/tmp/opencode-install/node_modules/.bin/opencode`. To install the same
-version without changing a global npm prefix:
+The script looks for OpenCode in this order: `SCREENLINK_E2E_OPENCODE_BIN_DIR`,
+`command -v opencode`, `~/.opencode/bin/opencode`, then
+`/tmp/opencode-install/node_modules/.bin/opencode`. A normal OpenCode install in
+`~/.opencode/bin` is therefore picked up without extra configuration.
+
+The `--real` sshd deliberately exposes a minimal `PATH` (`/usr/local/bin:/usr/bin:/bin`).
+The app must find the harnesses through the account's own login-shell PATH and its
+common install locations; injecting `.npm-global`, `.local` or `.opencode` into
+sshd would hide the zsh resolution bug this suite exists to catch. The mock sshd
+uses a stand-in login shell (`mock-login-shell`) so its mock bin stays first,
+while `--real` runs the account's real shell (zsh included).
+
+To install OpenCode under the usual location:
 
 ```bash
 npm install --prefix /tmp/opencode-install opencode-ai

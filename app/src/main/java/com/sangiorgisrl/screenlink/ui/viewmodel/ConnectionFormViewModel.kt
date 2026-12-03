@@ -44,6 +44,10 @@ class ConnectionFormViewModel(
          * (Typing a new password turns this off again.)
          */
         val clearPassword: Boolean = false,
+        /** True when a host key is pinned for this connection (edit mode only). */
+        val hasPinnedKey: Boolean = false,
+        /** True once the user forgot the pin in this form; the next connect re-asks. */
+        val hostKeyForgotten: Boolean = false,
         val isLoading: Boolean = true,
         val error: UiText? = null,
         /**
@@ -60,7 +64,8 @@ class ConnectionFormViewModel(
             "FormState(displayName=$displayName, username=$username, host=$host, " +
                 "port=$port, password=<redacted>, screenSessionName=$screenSessionName, " +
                 "showPassword=$showPassword, hasSavedPassword=$hasSavedPassword, " +
-                "clearPassword=$clearPassword, isLoading=$isLoading, error=$error, " +
+                "clearPassword=$clearPassword, hasPinnedKey=$hasPinnedKey, " +
+                "hostKeyForgotten=$hostKeyForgotten, isLoading=$isLoading, error=$error, " +
                 "showFieldErrors=$showFieldErrors, sshKeyCount=${sshKeys.size}, " +
                 "selectedKeyIds=$selectedKeyIds)"
     }
@@ -89,6 +94,7 @@ class ConnectionFormViewModel(
                 port = existing?.port?.toString() ?: "22",
                 password = "",
                 hasSavedPassword = existing?.passwordEnc?.isNotEmpty() == true,
+                hasPinnedKey = existing?.serverFingerprint?.isNotEmpty() == true,
                 screenSessionName = existing?.screenSessionName ?: "",
                 sshKeys = keys,
                 selectedKeyIds = selected,
@@ -115,6 +121,39 @@ class ConnectionFormViewModel(
         it.copy(screenSessionName = value.replace(Regex("[\r\n\u0000]"), ""))
     }
     fun togglePasswordVisibility() = _state.update { it.copy(showPassword = !it.showPassword) }
+
+    /**
+     * Forget the pinned host key for this connection. The next connection probes the
+     * key and asks the user to confirm it again before any credential is sent, which
+     * is what a host that really changed needs (a new machine at the same address, a
+     * rebuilt sshd). It is an explicit action: a mismatch is never accepted silently.
+     */
+    fun forgetHostKey() {
+        if (connectionId == 0L) return
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { repository.forgetFingerprint(connectionId) }
+                _state.update {
+                    it.copy(
+                        hasPinnedKey = false,
+                        hostKeyForgotten = true,
+                        error = null,
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        error = UiText.Resource(
+                            R.string.form_hostkey_forget_failed,
+                            UiText.Literal(e.message ?: e.javaClass.simpleName),
+                        ),
+                    )
+                }
+            }
+        }
+    }
 
     /** Flip the explicit "remove the saved password" flag (form show/clear only). */
     fun toggleClearPassword() = _state.update { it.copy(clearPassword = !it.clearPassword) }

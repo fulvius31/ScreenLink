@@ -25,6 +25,9 @@ object CodexAppServerProtocol {
     const val CLIENT_TITLE = "ScreenLink"
     const val CLIENT_VERSION = "1.1.1"
 
+    /** Bound the model catalogue a single `/models` can render. */
+    private const val MAX_MODELS = 64
+
     /**
      * The question ids that must be answered. Codex documents one to three
      * questions, and the UI renders exactly that many; validating more ids
@@ -145,6 +148,74 @@ object CodexAppServerProtocol {
                 put("turnId", turnId)
             })
         }.toString()
+
+    /** `model/list` answers the `/models` command on app-servers that have it. */
+    fun modelListRequest(id: Long): String = JSONObject().apply {
+        put("id", id)
+        put("method", "model/list")
+        put("params", JSONObject())
+    }.toString()
+
+    /** `thread/compact/start` is the manual compaction the `/compact` command maps to. */
+    fun threadCompactStartRequest(id: Long, threadId: String): String = JSONObject().apply {
+        put("id", id)
+        put("method", "thread/compact/start")
+        put("params", JSONObject().apply { put("threadId", threadId) })
+    }.toString()
+
+    /**
+     * `review/start` runs the built-in reviewer. With no argument it reviews
+     * uncommitted changes; an argument names the base branch to diff against.
+     * Both targets are documented; anything else stays uncommittedChanges so a
+     * stray argument cannot select an unintended target.
+     */
+    fun reviewStartRequest(id: Long, threadId: String, branch: String?): String = JSONObject().apply {
+        put("id", id)
+        put("method", "review/start")
+        put("params", JSONObject().apply {
+            put("threadId", threadId)
+            put(
+                "target",
+                if (branch.isNullOrBlank()) {
+                    JSONObject().apply { put("type", "uncommittedChanges") }
+                } else {
+                    JSONObject().apply {
+                        put("type", "baseBranch")
+                        put("branch", branch.trim())
+                    }
+                },
+            )
+        })
+    }.toString()
+
+    /** One entry of a `model/list` response. */
+    data class CodexModel(val id: String, val label: String?, val description: String?)
+
+    /**
+     * Parse a `model/list` response leniently: the array has appeared as both
+     * `data` and `models`, and the id field as `model` or `id`. Unknown extra
+     * fields are ignored; a response this parser cannot read yields no models
+     * rather than a crash.
+     */
+    fun modelsFromResult(message: JSONObject): List<CodexModel> {
+        val result = message.optJSONObject("result") ?: return emptyList()
+        val arr = result.optJSONArray("data") ?: result.optJSONArray("models") ?: return emptyList()
+        return (0 until minOf(arr.length(), MAX_MODELS)).mapNotNull { i ->
+            val entry = arr.optJSONObject(i) ?: return@mapNotNull null
+            val id = entry.optString("model").takeIf { it.isNotBlank() }
+                ?: entry.optString("id").takeIf { it.isNotBlank() }
+                ?: return@mapNotNull null
+            CodexModel(
+                id = id,
+                // app-server 0.172.0 spells the human name `displayName`; older
+                // builds used `name`/`label`, so all three are accepted.
+                label = entry.optString("displayName").takeIf { it.isNotBlank() }
+                    ?: entry.optString("name").takeIf { it.isNotBlank() }
+                    ?: entry.optString("label").takeIf { it.isNotBlank() },
+                description = entry.optString("description").takeIf { it.isNotBlank() },
+            )
+        }
+    }
 
     /**
      * Respond to a server-initiated request with the exact JSON-RPC id and the

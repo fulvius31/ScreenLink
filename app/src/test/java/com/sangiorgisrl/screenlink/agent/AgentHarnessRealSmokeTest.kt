@@ -77,6 +77,9 @@ class AgentHarnessRealSmokeTest {
                 assertTrue(started.remoteSessionId.isNotBlank())
             }
         } finally {
+            // The harness runs in a detached Screen session, so close() alone
+            // leaves it running on the host. Delete it the way the app does.
+            runCatching { adapter.terminateRemote() }
             adapter.close()
             collector.cancel()
             session.disconnect()
@@ -118,6 +121,9 @@ class AgentHarnessRealSmokeTest {
                 )
             }
         } finally {
+            // The harness runs in a detached Screen session, so close() alone
+            // leaves it running on the host. Delete it the way the app does.
+            runCatching { adapter.terminateRemote() }
             adapter.close()
             collector.cancel()
             session.disconnect()
@@ -152,8 +158,28 @@ class AgentHarnessRealSmokeTest {
                 awaitEvent(events, "real OpenCode SSE readiness") {
                     it is AgentEvent.Status && it.kind == AgentStatusKind.OPENCODE_CONNECTED
                 }
+
+                // The catalogue must come back as tappable choices against the
+                // real v2 server, not as the empty answer a mis-routed request
+                // used to produce.
+                adapter.runCommand("models", "")
+                val catalogue = awaitEvent(events, "real OpenCode model catalogue") {
+                    it is AgentEvent.ModelChoices
+                } as AgentEvent.ModelChoices
+                assertTrue(
+                    catalogue.models.isNotEmpty(),
+                    "the real server answers /api/model with chat models",
+                )
+                assertTrue(
+                    catalogue.models.all { it.id.contains('/') },
+                    "OpenCode ids must be provider/model so a tap is a valid /model: " +
+                        catalogue.models.joinToString { it.id },
+                )
             }
         } finally {
+            // The harness runs in a detached Screen session, so close() alone
+            // leaves it running on the host. Delete it the way the app does.
+            runCatching { adapter.terminateRemote() }
             adapter.close()
             collector.cancel()
             session.disconnect()
@@ -221,7 +247,8 @@ class AgentHarnessRealSmokeTest {
             is AgentEvent.AssistantMessage -> "AssistantMessage(${event.text})"
             is AgentEvent.Error -> "Error(${event.message})"
             is AgentEvent.TurnFinished -> "TurnFinished(${event.status})"
-            is AgentEvent.Status -> "Status(${event.kind})"
+            is AgentEvent.Status -> "Status(${event.kind}, ${event.text.take(120).replace('\n', ' ')})"
+            is AgentEvent.ModelChoices -> "ModelChoices(${event.models.size})"
             else -> event::class.simpleName.orEmpty()
         }
     }

@@ -11,6 +11,7 @@ import com.sangiorgisrl.screenlink.ssh.SshClient
 import com.sangiorgisrl.screenlink.ssh.HostKeyTrustPrompt
 import com.sangiorgisrl.screenlink.ssh.SshConnector
 import com.sangiorgisrl.screenlink.agent.AgentAdapterFactory
+import com.sangiorgisrl.screenlink.agent.AgentScreenChannel
 import com.sangiorgisrl.screenlink.agent.AgentSessionStore
 import com.sangiorgisrl.screenlink.transfer.ContentLocalFiles
 import com.sangiorgisrl.screenlink.transfer.SftpTransportFactory
@@ -63,7 +64,24 @@ class ScreenLinkApp : Application() {
 
     // --- AI agents (Codex / Claude Code / OpenCode) ---------------------------
     /** Persisted metadata + normalized transcript; live transports live in the service. */
-    val agents: AgentSessionStore by lazy { AgentSessionStore(this) }
+    val agents: AgentSessionStore by lazy {
+        AgentSessionStore(this).also { store ->
+            // The store cannot open SSH itself, but deleting a session that is
+            // already disconnected must still stop the harness running detached
+            // on the host (its Screen session, holders and secret file).
+            store.remoteTerminator = terminate@ { session ->
+                val connection = repository.getSshConnection(session.connectionId)
+                    ?: return@terminate
+                val keys = repository.getSshKeysForConnection(session.connectionId)
+                val jsch = sshConnector.connect(connection, keys)
+                try {
+                    AgentScreenChannel(sshClient, jsch, session.id).kill()
+                } finally {
+                    runCatching { jsch.disconnect() }
+                }
+            }
+        }
+    }
     val agentAdapters: AgentAdapterFactory by lazy { AgentAdapterFactory(sshClient) }
 
     // --- file transfer ("scp") ------------------------------------------------

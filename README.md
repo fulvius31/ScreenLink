@@ -12,7 +12,7 @@ with Codex, Claude and opencode, and it doubles as my phone's window into them: 
 opening the laptop every time, I fire up ScreenLink to check in on those agents from anywhere
 - the sessions keep running, and so do the agents.
 
-![CI](https://github.com/fulvius31/ScreenLink/actions/workflows/ci.yml/badge.svg) ![Android](https://img.shields.io/badge/Android-8.0%2B-3DDC84) ![Kotlin](https://img.shields.io/badge/Kotlin-2.1.20-7F52FF) ![Compose](https://img.shields.io/badge/Compose-Material%203-4285F4) ![minSdk](https://img.shields.io/badge/minSdk-26-blue) ![Lint](https://img.shields.io/badge/Lint-0%20errors-brightgreen) ![Tests](https://img.shields.io/badge/Tests-917%20JVM-25C2A0)
+![CI](https://github.com/fulvius31/ScreenLink/actions/workflows/ci.yml/badge.svg) ![Android](https://img.shields.io/badge/Android-8.0%2B-3DDC84) ![Kotlin](https://img.shields.io/badge/Kotlin-2.1.20-7F52FF) ![Compose](https://img.shields.io/badge/Compose-Material%203-4285F4) ![minSdk](https://img.shields.io/badge/minSdk-26-blue) ![Lint](https://img.shields.io/badge/Lint-0%20errors-brightgreen) ![Tests](https://img.shields.io/badge/Tests-1046%20JVM-25C2A0)
 
 ---
 
@@ -29,6 +29,15 @@ opening the laptop every time, I fire up ScreenLink to check in on those agents 
   row still reads Attached - which is why the confirmation never promises the change is
   local to this phone. (Two displays at once needs the other side to have used
   `screen -x`: the app itself attaches with `-dr`, dropping other clients on the way in.)
+- **A server that moves** - editing the host or port of a saved connection drops its pinned
+  host key, because a key is a statement about an endpoint, not about a row: the next connection
+  probes the new address and asks you to confirm **that** fingerprint rather than silently
+  trusting it or falsely crying man-in-the-middle. Everything already running follows the edit -
+  a copy queue re-dials on its next handshake, the Files browser and the Overview session list
+  drop a tunnel that points at the old address - so the app never keeps talking to the machine
+  the host used to mean. A genuinely changed key still fails the handshake before any password
+  or key leaves the phone, and `Forget saved host key` on the connection is the explicit way
+  back when the address string stayed the same but the machine behind it did not.
 - **Terminal** - a true VT emulator on an SSH pty with **multiple sessions as tabs**. Each tab
   survives backgrounding and even Activity teardown via a foreground service, the notification
   deep-links back into the live terminal, and leaving the terminal never kills a session.
@@ -53,7 +62,30 @@ opening the laptop every time, I fire up ScreenLink to check in on those agents 
   **structured forms** for Codex, Claude Code and OpenCode, with options, multi-select,
   "Other" free text, masked secret answers, conditional fields, booleans, numbers and
   external auth links. The composer sends follow-ups over the same structured protocol, and
-  approvals are explicit - allow once, allow for session, or deny. Reconnecting a session
+  approvals are explicit - allow once, allow for session, or deny. **The agent runs detached
+  in its own GNU Screen session on the server**, so a dropped SSH tunnel, a phone that sleeps
+  or closing the app never kills it or the turn in flight: reconnecting re-attaches to the
+  same process and the transcript keeps going (deleting the session is what ends it). The
+  composer completes **slash commands** - `/help`, `/status`, `/usage`, `/models`, `/model`,
+  `/compact`, `/permissions`, `/review`, `/diff`, `/share`, `/init`, `/exit` - and each one
+  maps to what that harness's protocol really offers: Codex `model/list` and
+  `thread/compact/start`, Claude `list_models`, `set_model` and `set_permission_mode`,
+  OpenCode `GET /api/model` and `/session/:id/summarize` plus share toggles. A command the protocol cannot
+  express says so plainly instead of inventing an answer, and an unknown `/…` is refused
+  rather than sent to the model as a guess. `/models` comes back as a **tappable picker** -
+  each row sends `/model <id>` for you, so no model id has to be copied out of a paragraph -
+  a **Codex config profile** (`~/.codex/<name>.config.toml`) can be selected when starting a
+  Codex session and is applied as the `-c` overrides `codex app-server` accepts, and answers
+  render as **Markdown** - headings, lists,
+  fenced code blocks, pipe tables, inline `code` and tappable links - while the copy action still gives you
+  the original text, and anything that is not Markdown is shown exactly as written. A
+  streaming turn shows a live **≈ tok/s** reading, and the turn's own row carries the exact
+  **tok/s** computed from the token counts the harness reports when it finishes. Each
+  session is **named after the folder it works in** - `screen-on-android`, not `Codex (3)` -
+  with the **model that ran last** beside it (`screen-on-android · gpt-5`), and the model
+  field opens with the model you used last on that server; you can type your own name or
+  rename it later; the **workspace folder is browsed on the
+  server** with breadcrumbs, using the same file browser as the Files screen. Reconnecting a session
   reloads approvals and forms that were already pending on the server, so a dropped tunnel
   does not silently park a turn. Claude interactive tools or dialogs this app cannot render
   are declined fail-closed instead of parking the turn, and OpenCode v2 forms the app cannot
@@ -63,9 +95,12 @@ opening the laptop every time, I fire up ScreenLink to check in on those agents 
   transcripts stay on the phone (8 MB rotation, 1M-character ordinary-transcript text budget;
   pending approvals are preserved), and deleting a session stops
   the remote process if it is still live and removes both the metadata and the local
-  transcript. Harness binaries are resolved through the remote login shell; common
-  npm/nvm/Homebrew install paths are appended for non-interactive shells, and the resolved
-  absolute path is launched directly. Disconnecting an OpenCode session terminates the private
+  transcript. Harness binaries are resolved through the account's real login shell (`$SHELL
+  -l -i -c`, so a zsh `.zshrc` PATH is honored); the sanitized PATH is captured once per SSH
+  session and common npm/nvm/Volta/Bun/pnpm/Homebrew/OpenCode locations are appended. Each
+  harness then runs in its own isolated `/bin/sh -c` session, so zsh aliases, glob rules and
+  startup output cannot reinterpret the machine protocol, and the resolved absolute path is
+  launched directly. Disconnecting an OpenCode session terminates the private
   loopback server as well as the SSH forward.
 - **File copies (SFTP)** - any file type, both directions, over the same pinned connection:
   share a file in from any app or pick files, browse the server, send; or tick remote files and
@@ -128,10 +163,12 @@ opening the laptop every time, I fire up ScreenLink to check in on those agents 
   ScreenLink never asks for Codex/Claude/OpenCode credentials, and the app never reads agent
   output through a terminal emulator. ANSI/OSC/DCS/APC control sequences are stripped before
   Compose sees the text. The OpenCode server password is generated per session, written to a
-  `0600` remote temp file over stdin (never the command line), sourced into the server process,
-  and deleted immediately; cleartext HTTP is permitted only for `127.0.0.1`/`localhost`
+  `0600` remote file inside a `0700` directory over stdin (never the command line), sourced
+  into the server process, and **kept for the life of the session** so a reconnect can
+  re-attach to the same server instead of starting a second one; deleting the session removes
+  it with the directory. Cleartext HTTP is permitted only for `127.0.0.1`/`localhost`
   because the server is reached through an SSH forward. Agent transcripts are app-private
-  files, deleted with the session.
+  files, deleted with the session; unlike SSH credentials they are not encrypted at rest.
 - Sessions belong to you: `forceStop` and system back on the terminal **never disconnect**.
 
 ## Requirements
@@ -146,7 +183,9 @@ opening the laptop every time, I fire up ScreenLink to check in on those agents 
   - For **AI agents**, install and sign in to whichever harnesses you want on that host:
     Codex with `app-server` support, Claude Code with print/stream-json and stdio permission
     prompts, or OpenCode with `serve` support. Sign-in and provider configuration happen **on
-    the server**, not in ScreenLink. Agent sessions do not need GNU Screen.
+    the server**, not in ScreenLink. Agent sessions also need **GNU Screen**: the harness runs
+    in a detached Screen session, so losing the SSH connection pauses the app's view of it
+    instead of killing a turn that is already running.
 
 ## Build
 
@@ -164,7 +203,7 @@ Temurin 17.
   -Pscreenlink.releaseStorePassword=... \
   -Pscreenlink.releaseKeyAlias=... \
   -Pscreenlink.releaseKeyPassword=...
-./gradlew :app:testDebugUnitTest            # 917 JVM tests (6 E2E tests skip unless configured)
+./gradlew :app:testDebugUnitTest            # 1046 JVM tests (7 E2E tests skip unless configured)
 ./gradlew :app:lint                         # 0 errors / 0 warnings, all variants
 ./gradlew :app:connectedDebugAndroidTest    # on-device SSH + SFTP + screen lifecycle
 ```
@@ -199,8 +238,10 @@ questions, and OpenCode v2 HTTP/SSE hydration, typed forms, form cancellation, p
 streaming and reconnect behavior. The `--real` smoke tests verify the real Codex and Claude
 wire paths and, when an OpenCode binary is installed, real OpenCode server startup, session
 creation and SSE readiness. Expired credentials are accepted as long as the harness reaches a
-terminal result. See [`tools/e2e/README.md`](tools/e2e/README.md) for details. The E2E tests are
-skipped by the normal CI gate unless their environment variables are set.
+terminal result. The `--real` sshd deliberately exposes a minimal `PATH` and runs the account's
+real login shell (zsh included), so the suite exercises the same login-PATH resolution the app
+uses on a normal server. See [`tools/e2e/README.md`](tools/e2e/README.md) for details. The E2E
+tests are skipped by the normal CI gate unless their environment variables are set.
 
 Kotlin 2.1.20 and Jetpack Compose (Material 3), Room plus the Android Keystore,
 `com.github.mwiede:jsch:2.28.8` with `org.bouncycastle:bcprov-jdk18on:1.86`, compile/target
@@ -214,6 +255,14 @@ ScreenLink pins the SSH policy in `ssh/SshAlgorithmPolicy.kt`: SHA-2 MACs only, 
 ciphers only, and modern host-key/public-key algorithms only. A server that cannot
 negotiate that policy is refused rather than silently downgraded; `ssh-rsa`, SHA-1
 key exchange, AES-CBC and 3DES are not offered.
+
+Host keys are pinned per connection. Editing a connection's host or port clears the pin
+automatically, and the connection form has an explicit **Forget saved host key** action for
+the case where the address stayed the same but the machine behind it changed (a different
+host at the same IP, a rebuilt sshd). Forgetting re-runs first contact, so the next connect
+shows the fingerprint and waits for your confirmation before any password or key is sent.
+A timeout names the address the app actually dialed, so an edited profile that does not
+connect tells you whether the new address is being tried or is simply unreachable.
 
 ## Use it
 
@@ -269,6 +318,16 @@ key exchange, AES-CBC and 3DES are not offered.
   are deliberate: a runaway tool must not be able to OOM the phone. An error that the harness
   reports as non-terminal (for example a denied tool call that the turn continues past) is
   shown in the transcript without leaving the live session permanently marked ERROR.
+- The **tokens-per-second** reading is honest about what it can measure: while a turn streams the
+  harness has only sent characters, so the live number is an estimate (characters ÷ 4) and is
+  shown as `≈ N tok/s`. The exact figure appears on the finished turn's row, computed from the
+  token counts that harness reports, over the window the model was actually writing - prompt
+  handling, approval waits and tool calls are not counted as generation. A turn that generated no
+  text, or a window shorter than two seconds, reports nothing rather than a made-up number, and
+  harnesses that send no usage data (an interrupted Claude turn) simply show no rate.
+- The model the agent form **remembers** is the one that ran last on that server, not a live
+  catalogue check. If the harness no longer offers it, clear the field for the harness default or
+  pick a current one from the `/models` picker inside a session.
 - **Advanced dictation is alpha software on a short list of devices** (`1.0.0-alpha1`, no
   compatibility promise): Pixel 10/11 only, never with an unlocked bootloader, model downloaded
   on demand (hundreds of MB), one app at a time, inference only in the foreground. Any of those

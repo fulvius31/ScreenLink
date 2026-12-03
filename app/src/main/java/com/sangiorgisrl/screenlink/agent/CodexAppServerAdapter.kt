@@ -37,9 +37,13 @@ class CodexAppServerAdapter(
     private val approvalParams = ConcurrentHashMap<String, JSONObject>()
     private val closed = AtomicBoolean(false)
     private var channel: SshLineChannel? = null
+    /** The detached remote harness this adapter attaches to; survives disconnects. */
+    private val screen = AgentScreenChannel(ssh, sshSession, agent.id)
     private var threadId: String? = agent.remoteSessionId
     private val turns = CodexTurnTracker()
     private var connected = false
+    /** Updated by `/model`; applies to the next turn without reopening the thread. */
+    @Volatile private var currentModel: String? = agent.model
 
     override val events: Flow<AgentEvent> = sink.events
     override val remoteSessionId: String? get() = threadId
@@ -47,12 +51,47 @@ class CodexAppServerAdapter(
     override suspend fun connect() = withContext(Dispatchers.IO) {
         if (connected) return@withContext
         val workspace = resolveWorkspace()
-        val binaryPath = AgentBinaryResolver.resolve(ssh, sshSession, agent.harness)
-        val exec = ssh.openExecChannel(
-            sshSession,
-            AgentCommandBuilder.codexAppServer(workspace, binaryPath),
-            pty = false,
-        )
+        val remote = AgentBinaryResolver.resolveOrThrow(ssh, sshSession, agent.harness)
+        // A detached harness from an earlier connection is the same process with
+        // the same thread, so it is re-attached instead of restarted.
+        val resumed = screen.isAlive()
+        if (!resumed) {
+            // A Codex profile is applied as `-c` overrides: `codex app-server`
+            // rejects `--profile`, but the assignments the profile file layers are
+            // exactly what `-c key=value` accepts.
+            val configOverrides = agent.profile?.takeIf { it.isNotBlank() }?.let { profile ->
+                if (!CodexProfiles.isValidName(profile)) {
+                    throw AgentException(
+                        "Codex profile names may only contain letters, digits, '.', '_' and '-'"
+                    )
+                }
+                val toml = screen.readCodexProfile(profile)
+                    ?: throw AgentException(
+                        "Codex profile \"$profile\" was not found at " +
+                            CodexProfiles.remotePathExpression(profile) +
+                            " on the host"
+                    )
+                val parsed = CodexProfiles.overrides(toml)
+                if (parsed.skipped > 0) {
+                    sink.offer(
+                        AgentEvent.Status(
+                            text = "${parsed.skipped} setting(s) in the Codex profile were " +
+                                "not applied: only single-line TOML values can be passed through",
+                        )
+                    )
+                }
+                parsed.args
+            }.orEmpty()
+            screen.start(
+                AgentCommandBuilder.codexAppServerScript(
+                    workspace,
+                    remote.binaryPath,
+                    remote.loginPath,
+                    configOverrides,
+                )
+            )
+        }
+        val exec = screen.attach()
         val lineChannel = SshLineChannel(exec)
         channel = lineChannel
         lineChannel.startReader(
@@ -68,6 +107,20 @@ class CodexAppServerAdapter(
             },
             onClosed = ::onClosed,
         )
+        if (resumed) {
+            // The harness already completed `initialize` and already owns this
+            // thread; sending the handshake again on a live stream would be a
+            // protocol error. Requests that were in flight when the connection
+            // dropped are gone, but the turn itself kept running.
+            sink.offer(
+                AgentEvent.Status(
+                    text = "Re-attached to the Codex harness that kept running",
+                    kind = AgentStatusKind.SLASH_REATTACHED,
+                )
+            )
+            connected = true
+            return@withContext
+        }
         val initId = ids.next()
         val init = request(
             CodexAppServerProtocol.initializeRequest(initId),
@@ -141,7 +194,7 @@ class CodexAppServerAdapter(
         } else {
             val requestId = ids.next()
             val response = request(
-                CodexAppServerProtocol.turnStartRequest(requestId, id, text, agent.model),
+                CodexAppServerProtocol.turnStartRequest(requestId, id, text, currentModel),
                 requestId.toString(),
                 REQUEST_TIMEOUT_MS,
             )
@@ -206,6 +259,10 @@ class CodexAppServerAdapter(
         Unit
     }
 
+    override suspend fun remoteIsAlive(): Boolean = withContext(Dispatchers.IO) {
+        screen.isAlive()
+    }
+
     override suspend fun interrupt() = withContext(Dispatchers.IO) {
         val id = threadId ?: return@withContext
         val snapshot = turns.snapshot()
@@ -224,6 +281,94 @@ class CodexAppServerAdapter(
         turns.onInterrupted()
     }
 
+    override suspend fun runCommand(name: String, args: String) = withContext(Dispatchers.IO) {
+        val id = threadId ?: throw AgentException("Codex session is not connected")
+        when (name) {
+            "models" -> {
+                val requestId = ids.next()
+                val response = request(
+                    CodexAppServerProtocol.modelListRequest(requestId),
+                    requestId.toString(),
+                    REQUEST_TIMEOUT_MS,
+                )
+                if (response.has("error")) {
+                    throw AgentException("Codex could not list models: ${errorText(response)}")
+                }
+                val models = CodexAppServerProtocol.modelsFromResult(response)
+                if (models.isEmpty()) {
+                    sink.offer(AgentEvent.Status(text = "Codex reported no models"))
+                } else {
+                    sink.offer(
+                        AgentEvent.ModelChoices(
+                            models = models.map { model ->
+                                AgentModelChoice(
+                                    id = model.id,
+                                    label = model.label,
+                                    description = model.description,
+                                )
+                            },
+                            current = currentModel,
+                        )
+                    )
+                }
+            }
+            "model" -> {
+                val model = args.trim()
+                if (model.isEmpty()) {
+                    val current = currentModel
+                    sink.offer(
+                        AgentEvent.Status(
+                            text = if (current.isNullOrBlank()) {
+                                "Codex is using its default model; use /model <id> to switch"
+                            } else {
+                                "Codex is using $current; use /model <id> to switch"
+                            },
+                        )
+                    )
+                } else {
+                    if (!SlashCommands.isSafeMachineValue(model)) {
+                        throw AgentException("Model id contains unsupported characters")
+                    }
+                    currentModel = model
+                    sink.offer(
+                        AgentEvent.Status(
+                            text = "Codex will use $model for the next turn",
+                            kind = AgentStatusKind.SLASH_MODEL_SWITCHED,
+                            arg1 = model,
+                        )
+                    )
+                }
+            }
+            "compact" -> {
+                val requestId = ids.next()
+                val response = request(
+                    CodexAppServerProtocol.threadCompactStartRequest(requestId, id),
+                    requestId.toString(),
+                    REQUEST_TIMEOUT_MS,
+                )
+                if (response.has("error")) {
+                    throw AgentException("Codex could not start compaction: ${errorText(response)}")
+                }
+            }
+            "review" -> {
+                val branch = args.trim()
+                if (branch.isNotEmpty() && !SlashCommands.isSafeMachineValue(branch)) {
+                    throw AgentException("Branch name contains unsupported characters")
+                }
+                val requestId = ids.next()
+                val response = request(
+                    CodexAppServerProtocol.reviewStartRequest(requestId, id, branch),
+                    requestId.toString(),
+                    REQUEST_TIMEOUT_MS,
+                )
+                if (response.has("error")) {
+                    throw AgentException("Codex could not start the review: ${errorText(response)}")
+                }
+            }
+            else -> throw AgentException("Codex does not support the /$name command")
+        }
+    }
+
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
         pending.values.forEach { it.cancel() }
@@ -236,6 +381,8 @@ class CodexAppServerAdapter(
         turns.reset()
         connected = false
     }
+
+    override fun terminateRemote() = screen.kill()
 
     private fun onLine(line: String) {
         val json = runCatching { JSONObject(line) }.getOrNull()

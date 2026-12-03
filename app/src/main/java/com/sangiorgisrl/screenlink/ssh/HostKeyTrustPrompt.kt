@@ -51,7 +51,17 @@ class HostKeyTrustPrompt : HostKeyConfirmation {
         val question = Question(challenge, CompletableDeferred())
         // Only one question at a time: whoever loses the race is refused instead of
         // stacking a second dialog whose buttons would answer the wrong connection.
-        if (!active.compareAndSet(null, question)) return false
+        //
+        // The SAME server asking twice is not a second question. Two taps on Connect,
+        // or a terminal tab and a copy queue starting together, otherwise make the
+        // second connect fail with "the host key was not confirmed" for a key nobody
+        // ever refused - which reads exactly like the connection itself is broken.
+        val existing = active.get()
+        if (existing != null) return joinOrRefuse(existing, challenge)
+        if (!active.compareAndSet(null, question)) {
+            val raced = active.get() ?: return false
+            return joinOrRefuse(raced, challenge)
+        }
         synchronized(stateLock) {
             pendingQuestion = question
             _pending.value = challenge
@@ -60,8 +70,26 @@ class HostKeyTrustPrompt : HostKeyConfirmation {
             question.answer.await()
         } finally {
             active.compareAndSet(question, null)
+            // Whatever ends the wait - an answer, a cancelled connect, the confirm
+            // window expiring - anyone who joined this question is released with it.
+            question.answer.complete(false)
             clearIfStillCurrent(question)
         }
+    }
+
+    /**
+     * Joins [existing] when both challenges describe the same server, and refuses
+     * otherwise. The fingerprint is part of the identity on purpose: the same host
+     * presenting a different key is the man-in-the-middle shape, and two questions
+     * about it must never collapse into one approval.
+     */
+    private suspend fun joinOrRefuse(existing: Question, challenge: HostKeyChallenge): Boolean {
+        val other = existing.challenge
+        val sameServer = other.connectionId == challenge.connectionId &&
+            other.host == challenge.host &&
+            other.port == challenge.port &&
+            other.fingerprint == challenge.fingerprint
+        return sameServer && existing.answer.await()
     }
 
     /** Called by the dialog: did the user vouch for the key currently on screen? */

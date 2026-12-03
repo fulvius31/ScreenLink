@@ -124,6 +124,12 @@
     <string name="form_password_keep">Lascia vuoto per tenere la password salvata.</string>
     <string name="form_password_remove">Rimuovi la password salvata</string>
     <string name="form_password_cleared">La password salvata verrà rimossa quando salvi.</string>
+    <string name="form_hostkey_pinned">C\'è una chiave host fissata per questo server.</string>
+    <string name="form_hostkey_forget">Dimentica la chiave salvata</string>
+    <string name="form_hostkey_forgotten">La prossima connessione ti chiederà di confermare di nuovo la chiave host.</string>
+    <string name="form_hostkey_forget_title">Dimenticare la chiave salvata?</string>
+    <string name="form_hostkey_forget_body">L\'app dimenticherà la chiave di cui si fida per questo server. La prossima connessione ti chiederà di confrontare l\'impronta del server prima di inviare qualsiasi password o chiave. Fallo solo se sai che la macchina è davvero cambiata: un\'altra macchina allo stesso indirizzo o un sshd reinstallato.</string>
+    <string name="form_hostkey_forget_failed">Impossibile dimenticare la chiave: %1$s</string>
     <string name="form_section_screen">GNU Screen</string>
     <string name="form_field_screen_session">Sessione screen predefinita (facoltativa)</string>
     <string name="form_screen_session_help">Viene ricollegata ogni volta che apri questa connessione.</string>
@@ -200,11 +206,12 @@
     <string name="err_host_not_found">Host non trovato (%1$s)</string>
     <string name="err_host_not_found_plain">Host non trovato</string>
     <string name="err_timeout">Connessione scaduta</string>
+    <string name="err_timeout_endpoint">Timeout durante la connessione a %1$s. Controlla l\'indirizzo e che l\'host sia raggiungibile da questa rete.</string>
     <string name="err_auth_failed">Autenticazione fallita — controlla il nome utente e la password</string>
     <string name="err_refused">Connessione rifiutata</string>
     <string name="err_server_closed">Errore SSH: il server ha chiuso la connessione</string>
     <string name="err_connection_dropped">La connessione con il server è caduta — controlla la rete e riprova</string>
-    <string name="err_hostkey_changed">La chiave dell\'host è cambiata da quando questa connessione è stata salvata: possibile attacco man-in-the-middle.\nTorna indietro e verifica l\'impronta del server.</string>
+    <string name="err_hostkey_changed">La chiave dell\'host è cambiata da quando questa connessione è stata salvata: possibile attacco man-in-the-middle.\nSe l\'host è davvero cambiato (un\'altra macchina allo stesso indirizzo, un sshd reinstallato), apri la connessione e usa Dimentica la chiave salvata, poi conferma la nuova chiave. Altrimenti verifica l\'impronta del server.</string>
 
     <!-- conferma della chiave dell'host al primo contatto (trust-on-first-use, chiesta
          PRIMA che venga inviata una credenziale, quindi sta accanto alle altre frasi
@@ -605,8 +612,23 @@
     <string name="agent_workspace">Directory di lavoro remota</string>
     <string name="agent_workspace_help">L\'agente viene eseguito qui. Usa un percorso assoluto o ~/progetto.</string>
     <string name="agent_workspace_default">~/</string>
+    <string name="agent_session_name">Nome della sessione</string>
+    <string name="agent_session_name_help">Usa il nome della cartella. Scrivine uno tuo per sostituirlo.</string>
+    <string name="agent_browse_folders">Sfoglia le cartelle sul server</string>
+    <string name="agent_folder_picker_title">Scegli una cartella</string>
+    <string name="agent_folder_choose">Usa questa cartella</string>
+    <string name="agent_folder_up">Cartella superiore</string>
+    <string name="agent_folder_empty">Nessuna cartella qui.</string>
+    <string name="agent_folder_retry">Riprova</string>
+    <string name="agent_rename">Rinomina</string>
+    <string name="agent_rename_title">Rinomina sessione</string>
+    <string name="agent_rename_confirm">Salva nome</string>
+    <string name="agent_error_rename">Impossibile rinominare la sessione: %1$s</string>
     <string name="agent_model">Modello (opzionale)</string>
     <string name="agent_model_help">Lascia vuoto per usare il modello predefinito dell\'agente. OpenCode richiede provider/modello.</string>
+    <string name="agent_profile">Profilo Codex (opzionale)</string>
+    <string name="agent_profile_help">Un profilo da ~/.codex/&lt;nome&gt;.config.toml. Si applica solo all\'avvio di Codex.</string>
+    <string name="agent_profile_invalid">Usa solo lettere, cifre, \'.\', \'_\' o \'-\'.</string>
     <string name="agent_permission_mode">Modalità permessi</string>
     <string name="agent_permission_ask">Chiedimi</string>
     <string name="agent_permission_ask_help">I comandi e le modifiche ai file attendono la tua approvazione.</string>
@@ -662,6 +684,8 @@
     <string name="agent_turn_failed">Non riuscito</string>
     <string name="agent_turn_status">Turno %1$s</string>
     <string name="agent_usage" tools:ignore="PluralsCandidate">%1$d token di input · %2$d token di output</string>
+    <string name="agent_turn_rate">%1$d tok/s</string>
+    <string name="agent_streaming_rate">≈ %1$d tok/s</string>
     <string name="agent_remote_session">Sessione remota: %1$s</string>
     <string name="agent_workspace_label">Directory di lavoro: %1$s</string>
     <string name="agent_model_label">Modello: %1$s</string>
@@ -774,6 +798,47 @@
     <string name="agent_status_claude_dialog_unsupported">Claude ha richiesto una finestra di dialogo interattiva (%1$s) che ScreenLink non può visualizzare; si chiuderà da sola</string>
 
     <string name="agent_status_process_ended">Il processo dell\'agente è terminato</string>
+    <string name="agent_slash_unknown">Comando sconosciuto: %1$s. Digita /help per i comandi supportati.</string>
+    <string name="agent_slash_unsupported">%1$s non è disponibile nel protocollo macchina di questo agente.</string>
+    <string name="agent_slash_unsupported_short">non disponibile qui</string>
+    <string name="agent_slash_model_switched">Modello cambiato in %1$s</string>
+    <string name="agent_slash_mode_switched">Modalità di autorizzazione cambiata in %1$s</string>
+    <string name="agent_slash_share_link">Link di condivisione: %1$s</string>
+    <string name="agent_slash_diff_count">OpenCode ha registrato %1$s file modificati in questa sessione</string>
+    <string name="agent_slash_diff_none">OpenCode non ha registrato modifiche ai file in questa sessione</string>
+    <string name="agent_slash_reattached">Ricollegato all\'harness che ha continuato a essere in esecuzione sul server</string>
+    <string name="agent_slash_help_title">Comandi disponibili:</string>
+    <string name="agent_slash_more">Scrivi per restringire l’elenco</string>
+    <string name="agent_slash_usage_none">Nessun uso di token registrato per questa sessione.</string>
+    <string name="agent_slash_usage_total">Token della sessione: %1$s in ingresso / %2$s in uscita</string>
+    <string name="agent_slash_model_current">Modello attuale: %1$s</string>
+    <string name="agent_slash_model_default">Modello attuale: quello predefinito dell\'agente</string>
+    <string name="agent_slash_model_hint">Usa /model &lt;alias o id&gt; per cambiare.</string>
+    <string name="agent_cmd_help">Elenca i comandi supportati da questa sessione</string>
+    <string name="agent_cmd_status">Mostra i dettagli di agente, modello, autorizzazioni e sessione</string>
+    <string name="agent_cmd_usage">Mostra l\'uso di token registrato per questa sessione</string>
+    <string name="agent_cmd_models">Elenca i modelli offerti da questo agente</string>
+    <string name="agent_models_title">Modelli</string>
+    <string name="agent_models_count">%1$d disponibili</string>
+    <string name="agent_models_hint">Tocca un modello per usarlo.</string>
+    <string name="agent_models_offline">Ricollega questa sessione per cambiare modello.</string>
+    <string name="agent_models_filter">Filtro</string>
+    <string name="agent_models_current">attuale</string>
+    <string name="agent_models_none">Nessun modello corrisponde al filtro.</string>
+    <string name="agent_cmd_model">Cambia il modello: /model &lt;id&gt;</string>
+    <string name="agent_cmd_compact">Comprime il contesto della conversazione</string>
+    <string name="agent_cmd_stop">Interrompe il turno corrente</string>
+    <string name="agent_cmd_exit">Disconnette questa sessione; la trascrizione resta</string>
+    <string name="agent_cmd_permissions">Cambia la modalità di autorizzazione: default, plan o acceptEdits</string>
+    <string name="agent_cmd_review">Esegue il revisore di codice di Codex</string>
+    <string name="agent_cmd_diff">Mostra le modifiche ai file registrate per questa sessione</string>
+    <string name="agent_cmd_share">Crea un link di condivisione per questa sessione</string>
+    <string name="agent_cmd_unshare">Rimuove il link di condivisione</string>
+    <string name="agent_cmd_init">Genera CLAUDE.md per questo progetto</string>
+    <string name="agent_cmd_clear">Cancella la conversazione (crea invece una nuova sessione)</string>
+    <string name="agent_cmd_new">Inizia una nuova conversazione (crea una sessione dalla schermata Agenti)</string>
+    <string name="agent_cmd_undo">Annulla l\'ultima modifica</string>
+    <string name="agent_cmd_mcp">Gestisce i server MCP</string>
     <string name="agent_form_title">L\'agente ha bisogno di informazioni</string>
     <string name="agent_form_answered">Risposta inviata</string>
     <string name="agent_form_submit">Invia</string>

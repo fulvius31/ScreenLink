@@ -32,6 +32,7 @@ class OpenCodeAdapter(
     }
 
     private val closed = AtomicBoolean(false)
+    private val screen = AgentScreenChannel(ssh, sshSession, agent.id)
     private val transportClosed = AtomicBoolean(false)
     private val sseReady = CompletableDeferred<Unit>()
     // Written by the connect/close coroutine and read by the SSE and action
@@ -41,6 +42,8 @@ class OpenCodeAdapter(
     @Volatile private var version: OpenCodeApiVersion? = null
     @Volatile private var sessionId: String? = agent.remoteSessionId
     @Volatile private var connected = false
+    /** Updated by `/model`; v1 carries it on each prompt, v2 switches the session. */
+    @Volatile private var currentModel: String? = agent.model
     @Volatile private var sseThread: Thread? = null
     /** Forms waiting for a reply, keyed by the OpenCode form id shown in the UI. */
     private val pendingForms = ConcurrentHashMap<String, AgentForm>()
@@ -67,17 +70,20 @@ class OpenCodeAdapter(
             )
         }
         val workspace = resolved.stdout.trim()
-        val binaryPath = AgentBinaryResolver.resolve(ssh, sshSession, agent.harness)
+        val remote = AgentBinaryResolver.resolveOrThrow(ssh, sshSession, agent.harness)
         val started = OpenCodeServerProcess(
             ssh,
             sshSession,
             workspace,
             sink,
-            binaryPath,
+            agent.id,
+            remote.binaryPath,
+            remote.loginPath,
             onServerClosed = {
                 reportTransportClosed("OpenCode server process closed")
             },
         ).start()
+        server = started
         var http: OpenCodeHttpClient? = null
         try {
             server = started
@@ -185,7 +191,7 @@ class OpenCodeAdapter(
         http.request(
             "POST",
             OpenCodeProtocol.promptPath(apiVersion, id),
-            OpenCodeProtocol.promptBody(apiVersion, text, agent.model),
+            OpenCodeProtocol.promptBody(apiVersion, text, currentModel),
         )
         Unit
     }
@@ -249,6 +255,11 @@ class OpenCodeAdapter(
         Unit
     }
 
+    override suspend fun remoteIsAlive(): Boolean = withContext(Dispatchers.IO) {
+        // The server lives in the same detached Screen session as a harness.
+        screen.isAlive()
+    }
+
     override suspend fun interrupt() = withContext(Dispatchers.IO) {
         val http = client ?: return@withContext
         val id = sessionId ?: return@withContext
@@ -256,6 +267,203 @@ class OpenCodeAdapter(
         http.request("POST", OpenCodeProtocol.interruptPath(apiVersion, id), null)
         Unit
     }
+
+    override suspend fun runCommand(name: String, args: String) = withContext(Dispatchers.IO) {
+        val http = client ?: throw AgentException("OpenCode session is not connected")
+        val id = sessionId ?: throw AgentException("OpenCode session id is missing")
+        val apiVersion = version ?: throw AgentException("OpenCode API version is unknown")
+        when (name) {
+            "models" -> {
+                // A single read is not enough: the server answers its own catalogue
+                // route with an empty list for the first seconds after it starts.
+                val models = OpenCodeProtocol.modelsWithRetry(pause = { delay(it) }) {
+                    requestWithFallback(
+                        http,
+                        "GET",
+                        OpenCodeProtocol.modelsPath(apiVersion),
+                        OpenCodeProtocol.modelsFallbackPath(apiVersion),
+                    )
+                }
+                if (models.isEmpty()) {
+                    // Every read came back empty. That may be the truth (no provider
+                    // is enabled for this location) or a server that is still cold,
+                    // so the notice says what was observed and what would settle it,
+                    // rather than asserting the user has no models.
+                    sink.offer(
+                        AgentEvent.Status(
+                            text = "OpenCode reported no chat models for this location; " +
+                                "if the server has just started, try /models again"
+                        )
+                    )
+                } else {
+                    sink.offer(
+                        AgentEvent.ModelChoices(
+                            models = models.map { model ->
+                                AgentModelChoice(id = model.ref, label = model.label)
+                            },
+                            current = currentModel,
+                        )
+                    )
+                }
+            }
+            "model" -> {
+                val model = args.trim()
+                if (model.isEmpty()) {
+                    val current = currentModel
+                    sink.offer(
+                        AgentEvent.Status(
+                            text = if (current.isNullOrBlank()) {
+                                "OpenCode is using its default model; use /model <provider/model> to switch"
+                            } else {
+                                "OpenCode is using $current; use /model <provider/model> to switch"
+                            },
+                        )
+                    )
+                    return@withContext
+                }
+                if (OpenCodeProtocol.modelRef(model) == null) {
+                    throw AgentException("OpenCode model ids are provider/model; usage: /model <provider/model>")
+                }
+                if (apiVersion == OpenCodeApiVersion.V2) {
+                    val path = OpenCodeProtocol.modelSwitchPath(apiVersion, id)
+                        ?: throw AgentException("This OpenCode server cannot switch models")
+                    http.request(
+                        "POST",
+                        path,
+                        OpenCodeProtocol.modelSwitchBody(model)
+                            ?: throw AgentException("OpenCode model id is invalid"),
+                    )
+                }
+                // v1 carries the model on each prompt, so updating the field
+                // is the switch; v2 has now also updated the session itself.
+                currentModel = model
+                sink.offer(
+                    AgentEvent.Status(
+                        text = "OpenCode will use $model",
+                        kind = AgentStatusKind.SLASH_MODEL_SWITCHED,
+                        arg1 = model,
+                    )
+                )
+            }
+            "compact" -> {
+                val model = currentModel ?: sessionModel(http, apiVersion, id)
+                if (model.isNullOrBlank()) {
+                    throw AgentException(
+                        "OpenCode summarize needs a model; set one with /model <provider/model> first"
+                    )
+                }
+                val body = OpenCodeProtocol.summarizeBody(model)
+                    ?: throw AgentException("OpenCode model id is invalid: $model")
+                requestWithFallback(
+                    http,
+                    "POST",
+                    OpenCodeProtocol.summarizePath(apiVersion, id),
+                    OpenCodeProtocol.summarizeFallbackPath(apiVersion, id),
+                    body,
+                )
+                sink.offer(
+                    AgentEvent.Status(
+                        text = "OpenCode is compacting the conversation",
+                        kind = AgentStatusKind.OPENCODE_COMPACTING,
+                    )
+                )
+            }
+            "share" -> {
+                val body = requestWithFallback(
+                    http,
+                    "POST",
+                    OpenCodeProtocol.sharePath(apiVersion, id),
+                    OpenCodeProtocol.shareFallbackPath(apiVersion, id),
+                    null,
+                )
+                val url = OpenCodeProtocol.shareUrlFromResponse(body)
+                if (url == null) {
+                    sink.offer(
+                        AgentEvent.Status(
+                            text = "OpenCode shared the session but reported no link",
+                        )
+                    )
+                } else {
+                    sink.offer(
+                        AgentEvent.Status(
+                            text = "Share link: $url",
+                            kind = AgentStatusKind.SLASH_SHARE_LINK,
+                            arg1 = url,
+                        )
+                    )
+                }
+            }
+            "unshare" -> {
+                requestWithFallback(
+                    http,
+                    "DELETE",
+                    OpenCodeProtocol.sharePath(apiVersion, id),
+                    OpenCodeProtocol.shareFallbackPath(apiVersion, id),
+                    null,
+                )
+                sink.offer(
+                    AgentEvent.Status(text = "OpenCode removed the share link for this session")
+                )
+            }
+            "diff" -> {
+                val body = requestWithFallback(
+                    http,
+                    "GET",
+                    OpenCodeProtocol.diffPath(apiVersion, id),
+                    OpenCodeProtocol.diffFallbackPath(apiVersion, id),
+                )
+                val diffs = OpenCodeProtocol.diffsFromResponse(body)
+                diffs.forEach { diff ->
+                    sink.offer(AgentEvent.Diff(path = diff.path, patch = diff.patch))
+                }
+                sink.offer(
+                    AgentEvent.Status(
+                        text = if (diffs.isEmpty()) {
+                            "OpenCode reported no file changes for this session"
+                        } else {
+                            "OpenCode reported ${diffs.size} changed file(s)"
+                        },
+                        kind = if (diffs.isEmpty()) {
+                            AgentStatusKind.SLASH_DIFF_NONE
+                        } else {
+                            AgentStatusKind.SLASH_DIFF_COUNT
+                        },
+                        arg1 = diffs.size.toString(),
+                    )
+                )
+            }
+            else -> throw AgentException("OpenCode does not support the /$name command")
+        }
+    }
+
+    /**
+     * Try the version-native route, then the compatibility route when the
+     * server 404s. A non-404 failure is real and propagates.
+     */
+    private fun requestWithFallback(
+        http: OpenCodeHttpClient,
+        method: String,
+        path: String,
+        fallbackPath: String?,
+        body: String? = null,
+    ): JSONObject = try {
+        http.request(method, path, body)
+    } catch (e: Exception) {
+        if (fallbackPath == null || !e.isNotFound()) throw e
+        http.request(method, fallbackPath, body)
+    }
+
+    /** The model the server reports for this session, if any. */
+    private fun sessionModel(
+        http: OpenCodeHttpClient,
+        apiVersion: OpenCodeApiVersion,
+        sessionId: String,
+    ): String? = runCatching {
+        OpenCodeProtocol.sessionModelFromResponse(
+            apiVersion,
+            http.request("GET", OpenCodeProtocol.sessionPath(apiVersion, sessionId)),
+        )
+    }.getOrNull()
 
     /**
      * One fatal transport failure per session. The server-process watcher and
@@ -267,6 +475,10 @@ class OpenCodeAdapter(
         sink.offer(AgentEvent.Error(message = message))
         sink.close()
         connected = false
+    }
+
+    override fun terminateRemote() {
+        runCatching { server?.terminateRemote() }
     }
 
     override fun close() {

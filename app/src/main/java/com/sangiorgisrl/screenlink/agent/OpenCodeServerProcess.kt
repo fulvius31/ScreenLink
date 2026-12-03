@@ -5,35 +5,45 @@ import com.jcraft.jsch.Session
 import com.sangiorgisrl.screenlink.ssh.SshClient
 import java.security.SecureRandom
 import java.util.Base64
-import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * Starts a private OpenCode HTTP server over one SSH exec channel, forwards its
- * loopback port to Android, and owns the lifecycle of both.
+ * Starts a private OpenCode HTTP server inside a detached GNU Screen session on
+ * the remote host and forwards its loopback port to Android.
  *
- * The server password is written to a 0600 remote temp file over stdin, sourced
- * by the server command, then removed when the session closes. It never appears
- * in the remote process command line or in the app's logs.
+ * The server is deliberately not a child of the SSH channel: a dropped
+ * connection must not kill it, because the user's session, its pending
+ * approvals and any running turn live in that process. Closing the app's
+ * connection therefore only removes the port forward; [Handle.terminateRemote]
+ * is what actually stops the server.
+ *
+ * The server password is written to a 0600 file in the session's own private
+ * directory and kept there for the life of the session, so a reconnect on a new
+ * SSH connection can re-attach to the same server instead of starting a second
+ * one. It never appears in the remote command line or in the app's logs.
  */
 class OpenCodeServerProcess(
     private val ssh: SshClient,
     private val sshSession: Session,
     private val workspace: String,
     private val sink: AgentEventSink,
+    private val agentSessionId: String,
     private val binaryPath: String? = null,
+    private val loginPath: String? = null,
     private val onServerClosed: (() -> Unit)? = null,
 ) {
     companion object {
         private const val TAG = "OpenCodeServer"
         private const val READY_TIMEOUT_MS = 25_000L
-        private const val PASSWORD_GRACE_MS = 750L
+        private const val READY_POLL_MS = 500L
+        private const val ALIVE_POLL_MS = 5_000L
         private const val ATTEMPTS = 3
+        /** `opencode server listening on http://127.0.0.1:PORT`. */
+        private val LISTENING_PORT = Regex("""127\.0\.0\.1:(\d{1,5})""")
     }
 
     class Handle internal constructor(
@@ -41,24 +51,68 @@ class OpenCodeServerProcess(
         val password: String,
         val remotePort: Int,
         private val localPort: Int,
-        private val ssh: SshClient,
         private val sshSession: Session,
-        private val server: SshLineChannel,
-        private val envFile: String,
-        private val pidFile: String,
+        private val screen: AgentScreenChannel,
         private val closing: AtomicBoolean,
+        /** True when this handle re-attached to a server that was already running. */
+        val resumed: Boolean = false,
     ) : AutoCloseable {
+        private var watcher: Thread? = null
+
+        /**
+         * Notice the detached server dying while the app is attached. The HTTP
+         * and SSE layers usually see this first; this is the backstop for a
+         * server that exits without ever serving a byte.
+         */
+        fun watchAlive() {
+            if (watcher != null) return
+            watcher = Thread({
+                while (!closing.get() && !Thread.currentThread().isInterrupted()) {
+                    try {
+                        Thread.sleep(ALIVE_POLL_MS)
+                    } catch (e: InterruptedException) {
+                        break
+                    }
+                    if (closing.get()) break
+                    val alive = try {
+                        screen.isAlive()
+                    } catch (e: Exception) {
+                        // A broken transport is the runner's problem, not the
+                        // server's; stop watching rather than end the session.
+                        break
+                    }
+                    if (!alive) {
+                        if (!closing.get()) onServerClosedCallback?.invoke()
+                        break
+                    }
+                }
+            }, "screenlink-opencode-watch").apply { isDaemon = true }
+            watcher?.start()
+        }
+
+        /** Set by the owner when the server process itself goes away. */
+        var onServerClosedCallback: (() -> Unit)? = null
+
+        /** Stop forwarding only. The server keeps running for the next attach. */
         override fun close() {
             if (!closing.compareAndSet(false, true)) return
-            // Disconnect the protocol channel first, then terminate the
-            // supervising shell's child by pid. OpenSSH does not reliably
-            // deliver SIGHUP to a remote child when an exec channel closes, so
-            // relying on the channel alone would leave the private HTTP server
-            // listening after a disconnect.
-            runCatching { server.close() }
+            watcher?.interrupt()
+            watcher = null
             runCatching { sshSession.delPortForwardingL(localPort) }
-            runCatching { ssh.exec(sshSession, AgentCommandBuilder.killPidFile(pidFile), 10_000) }
-            runCatching { ssh.exec(sshSession, AgentCommandBuilder.deleteFile(envFile), 10_000) }
+        }
+
+        /**
+         * The user ended the session: stop the server, remove the forward and
+         * clean the directory. The forward is removed here as well as in [close]
+         * because setting [closing] makes the later close() a no-op, and a leaked
+         * forward keeps a local port bound to a dead remote port.
+         */
+        fun terminateRemote() {
+            closing.set(true)
+            watcher?.interrupt()
+            watcher = null
+            runCatching { sshSession.delPortForwardingL(localPort) }
+            screen.kill()
         }
     }
 
@@ -91,120 +145,156 @@ class OpenCodeServerProcess(
     }
 
     private suspend fun startOnce(): Handle {
-        val secret = randomSecret()
-        val envFile = "/tmp/screenlink-opencode-${UUID.randomUUID()}.env"
-        val pidFile = "/tmp/screenlink-opencode-${UUID.randomUUID()}.pid"
+        val screen = AgentScreenChannel(ssh, sshSession, agentSessionId)
         val closing = AtomicBoolean(false)
-        var server: SshLineChannel? = null
         var localPort: Int? = null
+        var resuming = false
         try {
-            val write = ssh.execWithInput(
-                sshSession,
-                AgentCommandBuilder.writeEnvFile(envFile),
-                (
-                    "OPENCODE_PASSWORD=$secret\n" +
-                        "OPENCODE_SERVER_PASSWORD=$secret\n"
-                    ).toByteArray(Charsets.UTF_8),
-                timeoutMs = 10_000,
-            )
-            if (write.exitStatus != 0) {
-                throw AgentException(
-                    "Could not write the OpenCode server secret: ${write.stderr.ifBlank { write.stdout }}"
+            resuming = screen.isAlive()
+            val port: Int
+            val password: String
+            if (resuming) {
+                port = screen.readFile("port")?.trim()?.toIntOrNull()
+                    ?: throw AgentException(
+                        "The OpenCode server that is still running did not record its port"
+                    )
+                password = storedPassword(screen)
+                    ?: throw AgentException(
+                        "The OpenCode server that is still running did not record its password"
+                    )
+                Log.i(TAG, "Re-attaching to the OpenCode server on remote port $port")
+            } else {
+                val requestedPort = randomPort()
+                val secret = randomSecret()
+                if (!screen.writeFile("env", envContents(secret))) {
+                    throw AgentException("Could not write the OpenCode server secret")
+                }
+                if (!screen.writeFile("port", "$requestedPort\n")) {
+                    throw AgentException("Could not record the OpenCode server port")
+                }
+                screen.startDetached(
+                    AgentCommandBuilder.openCodeServeScript(
+                        workspace = workspace,
+                        port = requestedPort,
+                        // Already shell-quoted and $HOME-expanding: the script
+                        // runs in its own /bin/sh.
+                        envFile = AgentCommandBuilder.agentFileExpression(agentSessionId, "env"),
+                        binaryPath = binaryPath,
+                        loginPath = loginPath,
+                    )
                 )
+                val ready = awaitListening(screen, secret, requestedPort)
+                port = ready.port
+                password = ready.password
+                // A build that prints its own password instead of honoring the
+                // environment secret must have that value persisted: the next
+                // re-attach authenticates from the env file, and the secret we
+                // generated would answer 401 forever.
+                if (ready.password != secret) {
+                    screen.writeFile("env", envContents(ready.password))
+                }
+                if (ready.port != requestedPort) {
+                    screen.writeFile("port", "${ready.port}\n")
+                }
             }
-            val port = randomPort()
-            val exec = ssh.openExecChannel(
-                sshSession,
-                AgentCommandBuilder.openCodeServer(workspace, port, envFile, pidFile, binaryPath),
-                pty = false,
-            )
-            val lineChannel = SshLineChannel(exec)
-            server = lineChannel
-            val ready = CompletableDeferred<Unit>()
-            var processReady = false
-            // Some OpenCode builds generate a password when the environment is
-            // not recognized and print it on the line immediately after the
-            // listening line. Keep the value in a deferred so startup cannot read
-            // the fallback secret before that line has been processed.
-            val generatedPassword = CompletableDeferred<String>()
-            lineChannel.startReader(
-                onLine = { line ->
-                    when {
-                        line.contains("server listening on", ignoreCase = true) -> {
-                            if (!ready.isCompleted) ready.complete(Unit)
-                        }
-                        line.contains("server password ", ignoreCase = true) -> {
-                            val candidate = AgentSanitizer.clean(
-                                line.substringAfter("server password ").trim()
-                            ).takeIf { it.isNotBlank() }
-                            if (candidate != null && !generatedPassword.isCompleted) {
-                                generatedPassword.complete(candidate)
-                            }
-                        }
-                        line.contains("error", ignoreCase = true) ||
-                            line.contains("fatal", ignoreCase = true) -> {
-                            Log.w(TAG, "OpenCode server: ${line.take(500)}")
-                        }
-                    }
-                },
-                onError = { message ->
-                    if (!ready.isCompleted) ready.completeExceptionally(AgentException(message))
-                },
-                onClosed = {
-                    if (!closing.get()) {
-                        if (!ready.isCompleted) {
-                            ready.completeExceptionally(
-                                AgentException(
-                                    "OpenCode server closed before listening" +
-                                        lineChannel.stderrTail().takeIf { it.isNotBlank() }
-                                            ?.let { ": ${it.take(1_000)}" }.orEmpty()
-                                )
-                            )
-                        } else if (processReady) {
-                            // The SSE stream is the primary output path, but a
-                            // server process that exits after readiness should end
-                            // the session immediately rather than waiting for a
-                            // forwarded TCP connection to notice.
-                            onServerClosed?.invoke()
-                        }
-                    }
-                },
-            )
-            val started = withTimeoutOrNull(READY_TIMEOUT_MS) { ready.await() }
-            if (started == null) {
-                throw AgentException("OpenCode server did not listen within ${READY_TIMEOUT_MS / 1000}s")
-            }
-            // Current builds do not print a password when the environment was
-            // honored. Give an older/generated-password build a brief chance to
-            // emit it before choosing the env-file secret.
-            val printedPassword = withTimeoutOrNull(PASSWORD_GRACE_MS) { generatedPassword.await() }
             localPort = sshSession.setPortForwardingL(0, "127.0.0.1", port)
-            processReady = true
-            return Handle(
+            val handle = Handle(
                 baseUrl = "http://127.0.0.1:$localPort",
-                password = printedPassword ?: secret,
+                password = password,
                 remotePort = port,
                 localPort = localPort,
-                ssh = ssh,
                 sshSession = sshSession,
-                server = lineChannel,
-                envFile = envFile,
-                pidFile = pidFile,
+                screen = screen,
                 closing = closing,
+                resumed = resuming,
             )
+            handle.onServerClosedCallback = { onServerClosed?.invoke() }
+            handle.watchAlive()
+            return handle
         } catch (e: Exception) {
             closing.set(true)
-            runCatching { server?.close() }
             localPort?.let { runCatching { sshSession.delPortForwardingL(it) } }
-            runCatching {
-                ssh.exec(sshSession, AgentCommandBuilder.killPidFile(pidFile), 10_000)
-            }
-            runCatching {
-                ssh.exec(sshSession, AgentCommandBuilder.deleteFile(envFile), 10_000)
-            }
+            // A server this attempt started and could not make usable must not
+            // stay listening with no owner. A server we merely re-attached to is
+            // left alone: one failed SSH exec during a reconnect says nothing
+            // about the server, and killing it would throw away the session.
+            if (!resuming) runCatching { screen.kill() }
             throw e
         }
     }
+
+    private data class Listening(val password: String, val port: Int)
+
+    /**
+     * Wait for the detached server's "server listening on" line.
+     *
+     * Some builds do not honor the environment secret and print a generated
+     * password instead; that value is what the client must use, so it is returned
+     * here. The line also names the port the server actually bound, which is
+     * preferred over the one we asked for: forwarding the requested port when the
+     * server chose another one would point at nothing.
+     */
+    private suspend fun awaitListening(
+        screen: AgentScreenChannel,
+        secret: String,
+        requestedPort: Int,
+    ): Listening {
+        val deadline = System.currentTimeMillis() + READY_TIMEOUT_MS
+        while (System.currentTimeMillis() < deadline) {
+            val tail = runCatching { screen.outputTail() }.getOrNull().orEmpty()
+            if (tail.contains("server listening on", ignoreCase = true)) {
+                val listeningPort = LISTENING_PORT.find(tail)?.groupValues?.get(1)?.toIntOrNull()
+                return Listening(
+                    password = passwordFromLog(tail) ?: secret,
+                    port = listeningPort?.takeIf { it in 1..65535 } ?: requestedPort,
+                )
+            }
+            if (!screen.isAlive()) {
+                // The tail is the only explanation for a server that died at
+                // once, but it can carry the server's own password line, so it is
+                // redacted before it reaches an exception (and from there the log
+                // and the persisted lastError).
+                val detail = redact(tail, secret).trim().takeIf { it.isNotBlank() }
+                throw AgentException(
+                    "OpenCode server closed before listening" +
+                        detail?.let { ": ${it.take(1_000)}" }.orEmpty()
+                )
+            }
+            delay(READY_POLL_MS)
+        }
+        throw AgentException("OpenCode server did not listen within ${READY_TIMEOUT_MS / 1000}s")
+    }
+
+    private fun storedPassword(screen: AgentScreenChannel): String? =
+        screen.readFile("env")?.lineSequence()
+            ?.firstOrNull { it.startsWith("OPENCODE_PASSWORD=") }
+            ?.removePrefix("OPENCODE_PASSWORD=")
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+
+    /**
+     * The password a build prints when it ignores the environment secret. Both
+     * `server password: X` and `server password X` spellings are accepted, since
+     * the separator is not part of any contract.
+     */
+    private fun passwordFromLog(tail: String): String? =
+        AgentSanitizer.clean(
+            tail.lineSequence()
+                .firstOrNull { it.contains("server password", ignoreCase = true) }
+                ?.substringAfter("server password", "")
+                ?.trim()
+                ?.trimStart(':', '=')
+                ?.trim()
+                .orEmpty()
+        ).takeIf { it.isNotBlank() }
+
+    /** Remove a known secret from remote output before it can be logged or persisted. */
+    private fun redact(text: String, vararg secrets: String): String =
+        secrets.filter { it.isNotBlank() }
+            .fold(text) { acc, secret -> acc.replace(secret, "***") }
+
+    private fun envContents(secret: String): String =
+        "OPENCODE_PASSWORD=$secret\nOPENCODE_SERVER_PASSWORD=$secret\n"
 
     private fun randomSecret(): String {
         val bytes = ByteArray(24)

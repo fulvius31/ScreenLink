@@ -3,6 +3,7 @@ package com.sangiorgisrl.screenlink.ui.screens
 import android.content.ClipData
 import android.content.ClipboardManager
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -21,6 +23,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -40,6 +43,7 @@ import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.SmartToy
 import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -62,6 +66,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -70,6 +75,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -111,19 +117,28 @@ import com.sangiorgisrl.screenlink.agent.AgentFormField
 import com.sangiorgisrl.screenlink.agent.AgentFormFieldType
 import com.sangiorgisrl.screenlink.agent.AgentFormValue
 import com.sangiorgisrl.screenlink.agent.AgentFormValidation
+import com.sangiorgisrl.screenlink.agent.AgentHarness
+import com.sangiorgisrl.screenlink.agent.AgentModelChoice
+import com.sangiorgisrl.screenlink.agent.AgentSanitizer
 import com.sangiorgisrl.screenlink.agent.AgentSession
 import com.sangiorgisrl.screenlink.agent.AgentSessionStatus
+import com.sangiorgisrl.screenlink.agent.AgentSessionTitles
 import com.sangiorgisrl.screenlink.agent.AgentTimeline
 import com.sangiorgisrl.screenlink.agent.AgentTimelineEntry
+import com.sangiorgisrl.screenlink.agent.AgentThroughput
 import com.sangiorgisrl.screenlink.agent.ApprovalDecision
+import com.sangiorgisrl.screenlink.agent.SlashCommand
+import com.sangiorgisrl.screenlink.agent.SlashCommands
 import com.sangiorgisrl.screenlink.i18n.resolve
 import com.sangiorgisrl.screenlink.ui.adaptive.AdaptiveContent
+import com.sangiorgisrl.screenlink.ui.markdown.MarkdownContent
 import com.sangiorgisrl.screenlink.ui.theme.Emphasis
 import com.sangiorgisrl.screenlink.ui.theme.statusColors
 import com.sangiorgisrl.screenlink.ui.viewmodel.AgentChatViewModel
 import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private val StringMapSaver = listSaver<Map<String, String>, String>(
@@ -415,7 +430,10 @@ fun AgentChatScreen(
 
     val status = statusColors()
     val statusColor = session?.let { statusColor(it.status) } ?: MaterialTheme.colorScheme.error
-    val title = session?.title ?: stringResource(R.string.agent_title)
+    // The last model used, shown with the name in the header (display only: the
+    // stored title is what the rename dialog edits).
+    val title = session?.let { AgentSessionTitles.withModel(it.title, it.model) }
+        ?: stringResource(R.string.agent_title)
 
     Scaffold(
         topBar = {
@@ -593,6 +611,10 @@ fun AgentChatScreen(
                                     )
                                 }
                             },
+                            // A tapped model goes through the same slash dispatch as
+                            // a typed command, so validation and the harness-specific
+                            // action stay in one place.
+                            onCommand = { text -> viewModel.send(text) },
                         )
                     }
                 }
@@ -603,6 +625,7 @@ fun AgentChatScreen(
                     live = session!!.isLive &&
                         session!!.status != AgentSessionStatus.CONNECTING,
                     connecting = session!!.status == AgentSessionStatus.CONNECTING,
+                    harness = session!!.harness,
                     onSend = {
                         val text = prompt
                         prompt = ""
@@ -728,12 +751,25 @@ private fun SessionHeader(
             }
             if (timeline.isStreaming && session.isLive) {
                 Spacer(Modifier.height(8.dp))
-                Text(
-                    text = stringResource(R.string.agent_streaming),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = status.connecting,
-                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = stringResource(R.string.agent_streaming),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = status.connecting,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                    // How fast the answer is arriving. Estimated while the turn
+                    // streams (only characters cross the wire), exact once the
+                    // harness reports its token counts on the turn's own row.
+                    streamingRate(timeline)?.let { rate ->
+                        Text(
+                            text = stringResource(R.string.agent_streaming_rate, rate),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = status.connecting,
+                            modifier = Modifier.padding(start = 8.dp),
+                        )
+                    }
+                }
             } else if (session.status == AgentSessionStatus.WAITING_APPROVAL) {
                 Spacer(Modifier.height(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -806,6 +842,7 @@ private fun timelineKey(entry: AgentTimelineEntry): String = when (entry) {
     is AgentTimelineEntry.Diff -> "diff:${entry.id}"
     is AgentTimelineEntry.Approval -> "approval:${entry.id}"
     is AgentTimelineEntry.Notice -> "notice:${entry.id}"
+    is AgentTimelineEntry.ModelChoices -> "models:${entry.id}"
     is AgentTimelineEntry.Error -> "error:${entry.id}"
     is AgentTimelineEntry.TurnBoundary -> "turn:${entry.id}"
 }
@@ -820,6 +857,7 @@ private fun TimelineEntry(
     onForm: (String, Map<String, AgentFormValue>) -> Unit,
     onCancelForm: (String) -> Unit,
     onCopy: (String) -> Unit,
+    onCommand: (String) -> Unit,
 ) {
     when (entry) {
         is AgentTimelineEntry.UserMessage -> UserMessageCard(entry)
@@ -838,6 +876,13 @@ private fun TimelineEntry(
             onCancelForm = onCancelForm,
         )
         is AgentTimelineEntry.Notice -> NoticeRow(entry)
+        is AgentTimelineEntry.ModelChoices -> ModelChoicesCard(
+            entry = entry,
+            live = session.isLive &&
+                session.status != AgentSessionStatus.CONNECTING,
+            liveModel = session.model,
+            onPick = onCommand,
+        )
         is AgentTimelineEntry.Error -> ErrorRow(entry)
         is AgentTimelineEntry.TurnBoundary -> TurnBoundaryRow(entry)
     }
@@ -870,13 +915,11 @@ private fun AssistantMessageCard(
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
-            SelectionContainer {
-                Text(
-                    text = entry.text,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-            }
+            MarkdownContent(
+                text = entry.text,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
             if (entry.streaming) {
                 Spacer(Modifier.height(8.dp))
                 Text(
@@ -888,6 +931,162 @@ private fun AssistantMessageCard(
                 Spacer(Modifier.height(6.dp))
                 CopyButton(text = entry.text, onCopy = onCopy)
             }
+        }
+    }
+}
+
+/**
+ * A `/models` catalogue the user answers by tapping. A row sends the same
+ * `/model <id>` line the composer would, so there is exactly one path that
+ * changes the model and it is the path the slash registry already validates.
+ */
+@Composable
+private fun ModelChoicesCard(
+    entry: AgentTimelineEntry.ModelChoices,
+    live: Boolean,
+    liveModel: String?,
+    onPick: (String) -> Unit,
+) {
+    // The catalogue is a snapshot, but the selection is not: `/model` persists the
+    // choice on the session, so the check mark follows the live model and moves
+    // when the user taps another row.
+    val currentId = liveModel.takeIf { model -> entry.models.any { it.id == model } }
+        ?: entry.current
+    var query by rememberSaveable(entry.id) { mutableStateOf("") }
+    val visible = remember(entry.models, query) {
+        val needle = query.trim()
+        if (needle.isEmpty()) {
+            entry.models
+        } else {
+            entry.models.filter { model ->
+                model.id.contains(needle, ignoreCase = true) ||
+                    model.label?.contains(needle, ignoreCase = true) == true
+            }
+        }
+    }
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    Icons.Outlined.Tune,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = stringResource(R.string.agent_models_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = stringResource(R.string.agent_models_count, entry.models.size),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = stringResource(
+                    if (live) R.string.agent_models_hint else R.string.agent_models_offline,
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (entry.models.size > 6) {
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text(stringResource(R.string.agent_models_filter)) },
+                    singleLine = true,
+                    shape = MaterialTheme.shapes.medium,
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            // The transcript is already a LazyColumn, and a second lazy list inside
+            // one of its items steals scroll gestures, so this is a plain bounded
+            // column. The catalogue is capped, so it stays cheap.
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 320.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                visible.forEach { model ->
+                    ModelChoiceRow(
+                        model = model,
+                        isCurrent = model.id == currentId,
+                        enabled = live,
+                        onPick = { onPick("/model ${model.id}") },
+                    )
+                }
+                if (visible.isEmpty()) {
+                    Text(
+                        text = stringResource(R.string.agent_models_none),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** One tappable row of a `/models` picker. */
+@Composable
+private fun ModelChoiceRow(
+    model: AgentModelChoice,
+    isCurrent: Boolean,
+    enabled: Boolean,
+    onPick: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(MaterialTheme.shapes.small)
+            .clickable(enabled = enabled, onClick = onPick)
+            .padding(horizontal = 8.dp, vertical = 10.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = if (model.label.isNullOrBlank()) {
+                    // The id is a machine value kept verbatim for the command; the
+                    // copy shown here crosses the sanitizer like any remote text.
+                    AgentSanitizer.clean(model.id, 200)
+                } else {
+                    "${AgentSanitizer.clean(model.id, 200)} \u2014 ${model.label}"
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                modifier = Modifier.weight(1f),
+            )
+            if (isCurrent) {
+                Icon(
+                    Icons.Outlined.CheckCircle,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = stringResource(R.string.agent_models_current),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+        }
+        model.description?.let {
+            Text(
+                text = it,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
@@ -1937,15 +2136,23 @@ private fun TurnBoundaryRow(entry: AgentTimelineEntry.TurnBoundary) {
             entry.usage?.let { usage ->
                 val input = usage.inputTokens
                 val output = usage.outputTokens
-                if (input != null && output != null) {
-                    Text(
-                        text = stringResource(R.string.agent_usage, input, output),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                // The exact speed of the turn, once the harness has reported its
+                // own output-token count over the window the model was writing.
+                val rate = AgentThroughput.exact(output, entry.generationMs)
+                val head = if (input != null && output != null) {
+                    stringResource(R.string.agent_usage, input, output)
                 } else if (usage.costUsd != null) {
+                    "\$${String.format(Locale.US, "%.4f", usage.costUsd)}"
+                } else {
+                    null
+                }
+                val text = listOfNotNull(
+                    head,
+                    rate?.let { stringResource(R.string.agent_turn_rate, it) },
+                ).joinToString(" \u00b7 ")
+                if (text.isNotBlank()) {
                     Text(
-                        text = "\$${String.format(Locale.US, "%.4f", usage.costUsd)}",
+                        text = text,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1953,6 +2160,25 @@ private fun TurnBoundaryRow(entry: AgentTimelineEntry.TurnBoundary) {
             }
         }
     }
+}
+
+/**
+ * The live tokens-per-second of the turn that is streaming, refreshed about once
+ * a second. It is an estimate (see [AgentThroughput]): a streaming turn only ever
+ * sends characters, so the number is a reading of how fast the answer is coming,
+ * not a token count. Returns null until there is a window worth averaging.
+ */
+@Composable
+private fun streamingRate(timeline: AgentTimeline): Long? {
+    val startedAt = timeline.turnContentStartedAt ?: return null
+    var now by remember(startedAt) { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(startedAt) {
+        while (true) {
+            delay(1_000L)
+            now = System.currentTimeMillis()
+        }
+    }
+    return AgentThroughput.estimate(timeline.streamingChars, now - startedAt)
 }
 
 @Composable
@@ -1975,6 +2201,7 @@ private fun Composer(
     sending: Boolean,
     live: Boolean,
     connecting: Boolean,
+    harness: AgentHarness,
     onSend: () -> Unit,
     onReconnect: () -> Unit,
 ) {
@@ -2022,6 +2249,38 @@ private fun Composer(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         } else {
+            // Slash-command autocomplete: while the user is typing a command
+            // token, offer the commands this harness actually supports.
+            val suggestions = remember(prompt, harness) {
+                SlashCommands.autocomplete(harness, prompt)
+            }
+            if (suggestions.isNotEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    // The composer is a strip at the bottom of the chat: a long
+                    // list would push the field off screen, so it stays short
+                    // and narrows as the user keeps typing.
+                    suggestions.take(6).forEach { command ->
+                        SlashCommandSuggestion(
+                            command = command,
+                            onPick = {
+                                onPrompt("/${command.name}" + if (command.takesArgs) " " else "")
+                            },
+                        )
+                    }
+                    if (suggestions.size > 6) {
+                        Text(
+                            text = stringResource(R.string.agent_slash_more),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.Bottom,
@@ -2067,6 +2326,34 @@ private fun Composer(
 }
 
 @Composable
+private fun SlashCommandSuggestion(command: SlashCommand, onPick: () -> Unit) {
+    TextButton(
+        onClick = onPick,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "/${command.name}",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            Text(
+                text = stringResource(command.descriptionRes),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+        }
+    }
+}
+
+@Composable
 private fun SessionDetailsDialog(
     session: AgentSession,
     locale: Locale,
@@ -2093,6 +2380,7 @@ private fun SessionDetailsDialog(
                     stringResource(R.string.agent_model_label),
                     session.model ?: stringResource(R.string.agent_error_no_model),
                 )
+                session.profile?.let { DetailRow(stringResource(R.string.agent_profile), it) }
                 DetailRow(
                     stringResource(R.string.agent_permission_mode),
                     stringResource(session.permissionMode.labelRes),

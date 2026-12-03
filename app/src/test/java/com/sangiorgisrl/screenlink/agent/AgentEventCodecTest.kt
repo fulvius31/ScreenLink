@@ -444,9 +444,44 @@ class AgentEventCodecTest {
             updatedAt = 200,
             lastError = "needs approval",
             version = "2.1.0",
+            profile = "fast",
         )
         val json = AgentSessionCodec.toJson(session)
         assertEquals(session, AgentSessionCodec.fromJson(json))
+    }
+
+    @Test
+    fun `a model picker round-trips so a tapped id survives a restart`() {
+        val event = AgentEvent.ModelChoices(
+            eventId = "m1",
+            at = 30,
+            models = listOf(
+                AgentModelChoice(id = "homelab/qwen3.8-flash", label = "Qwen3.8 Flash"),
+                AgentModelChoice(id = "sonnet", label = "Sonnet", description = "Balanced"),
+            ),
+            current = "sonnet",
+        )
+        val decoded = roundTrip(event) as AgentEvent.ModelChoices
+        // The id is what the composer sends back to the harness, so it must be
+        // byte-identical after a persistence round-trip.
+        assertEquals(listOf("homelab/qwen3.8-flash", "sonnet"), decoded.models.map { it.id })
+        assertEquals("Balanced", decoded.models[1].description)
+        assertEquals("sonnet", decoded.current)
+    }
+
+    @Test
+    fun `a model picker without a usable array decodes as an empty catalogue`() {
+        val decoded = AgentEventCodec.fromJson(
+            """{"kind":"model_choices","id":"m1","at":1,"current":"x"}"""
+        ) as AgentEvent.ModelChoices
+        assertTrue(decoded.models.isEmpty())
+        assertEquals("x", decoded.current)
+
+        // Entries without an id cannot be tapped into a command, so they are dropped.
+        val partial = AgentEventCodec.fromJson(
+            """{"kind":"model_choices","id":"m2","at":1,"models":[{"label":"no id"},{"id":"ok"}]}"""
+        ) as AgentEvent.ModelChoices
+        assertEquals(listOf("ok"), partial.models.map { it.id })
     }
 
     @Test

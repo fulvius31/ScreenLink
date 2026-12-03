@@ -12,21 +12,42 @@ import org.json.JSONObject
  * Probes a remote host for the three supported harnesses without opening a
  * terminal. Detection is best-effort: a missing binary, a non-login shell, or an
  * older CLI must produce an actionable status, not a failed screen.
+ *
+ * The login PATH is captured once per session, then every harness is resolved
+ * and probed against that PATH. This is what makes a zsh account work: a bare
+ * `sh -lc` probe would not see a binary installed into a `.zshrc` PATH.
  */
 class AgentDetector(private val ssh: SshClient) {
 
     suspend fun detect(session: Session): Map<AgentHarness, AgentAvailability> =
         withContext(Dispatchers.IO) {
+            val loginPath = AgentRemoteEnvironment.loginPath(ssh, session)
             coroutineScope {
                 AgentHarness.entries.map { harness ->
-                    async { harness to probe(session, harness) }
+                    async { harness to probe(session, harness, loginPath) }
                 }.associate { it.await() }
             }
         }
 
-    private fun probe(session: Session, harness: AgentHarness): AgentAvailability {
+    private fun probe(
+        session: Session,
+        harness: AgentHarness,
+        loginPath: String,
+    ): AgentAvailability {
+        val binaryPath = AgentBinaryResolver.resolve(ssh, session, harness, loginPath)
+        if (binaryPath == null) {
+            return AgentAvailability(
+                harness = harness,
+                installed = false,
+                detail = "not found on the remote login PATH",
+            )
+        }
         val versionResult = runCatching {
-            ssh.exec(session, AgentCommandBuilder.versionCommand(harness), timeoutMs = 10_000)
+            ssh.exec(
+                session,
+                AgentCommandBuilder.versionCommand(harness, binaryPath, loginPath),
+                timeoutMs = 10_000,
+            )
         }.getOrNull()
         if (versionResult == null) {
             return AgentAvailability(harness, installed = false, detail = "probe failed")
@@ -36,7 +57,8 @@ class AgentDetector(private val ssh: SshClient) {
             return AgentAvailability(
                 harness = harness,
                 installed = false,
-                detail = versionResult.stderr.ifBlank { versionResult.stdout }.takeIf { it.isNotBlank() },
+                detail = versionResult.stderr.ifBlank { versionResult.stdout }
+                    .takeIf { it.isNotBlank() },
             )
         }
         val version = AgentVersionParser.parse(
@@ -44,13 +66,17 @@ class AgentDetector(private val ssh: SshClient) {
             versionResult.stdout.ifBlank { versionResult.stderr },
         )
         val auth = when (harness) {
-            AgentHarness.CLAUDE -> claudeAuth(session)
-            AgentHarness.CODEX -> codexAuth(session)
+            AgentHarness.CLAUDE -> claudeAuth(session, binaryPath, loginPath)
+            AgentHarness.CODEX -> codexAuth(session, binaryPath, loginPath)
             AgentHarness.OPENCODE -> null
         }
         val serverSupported = if (harness == AgentHarness.OPENCODE) {
             runCatching {
-                ssh.exec(session, AgentCommandBuilder.openCodeServeHelpCommand(), timeoutMs = 10_000)
+                ssh.exec(
+                    session,
+                    AgentCommandBuilder.openCodeServeHelpCommand(binaryPath, loginPath),
+                    timeoutMs = 10_000,
+                )
             }.getOrNull()?.exitStatus == 0
         } else {
             false
@@ -64,9 +90,13 @@ class AgentDetector(private val ssh: SshClient) {
         )
     }
 
-    private fun claudeAuth(session: Session): Boolean? {
+    private fun claudeAuth(session: Session, binaryPath: String, loginPath: String): Boolean? {
         val result = runCatching {
-            ssh.exec(session, AgentCommandBuilder.claudeAuthCommand(), timeoutMs = 10_000)
+            ssh.exec(
+                session,
+                AgentCommandBuilder.claudeAuthCommand(binaryPath, loginPath),
+                timeoutMs = 10_000,
+            )
         }.getOrNull() ?: return null
         if (result.exitStatus != 0) {
             val detail = (result.stderr + "\n" + result.stdout).lowercase()
@@ -92,13 +122,16 @@ class AgentDetector(private val ssh: SshClient) {
         }
     }
 
-    private fun codexAuth(session: Session): Boolean? {
+    private fun codexAuth(session: Session, binaryPath: String, loginPath: String): Boolean? {
         val result = runCatching {
-            ssh.exec(session, AgentCommandBuilder.codexLoginStatusCommand(), timeoutMs = 10_000)
+            ssh.exec(
+                session,
+                AgentCommandBuilder.codexLoginStatusCommand(binaryPath, loginPath),
+                timeoutMs = 10_000,
+            )
         }.getOrNull() ?: return null
         if (result.exitStatus == 0) return true
         val detail = (result.stderr + "\n" + result.stdout).lowercase()
         return if (detail.contains("unknown command") || detail.contains("not found")) null else false
     }
-
 }

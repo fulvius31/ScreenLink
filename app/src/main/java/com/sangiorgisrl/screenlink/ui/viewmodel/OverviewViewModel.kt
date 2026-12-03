@@ -9,6 +9,8 @@ import com.sangiorgisrl.screenlink.R
 import com.sangiorgisrl.screenlink.i18n.UiText
 import com.sangiorgisrl.screenlink.i18n.uiArg
 import com.sangiorgisrl.screenlink.data.ConnectionEntity
+import com.sangiorgisrl.screenlink.data.SshEndpoint
+import com.sangiorgisrl.screenlink.data.endpoint
 import com.sangiorgisrl.screenlink.ssh.ScreenSession
 import com.sangiorgisrl.screenlink.ssh.friendlySshError
 import kotlinx.coroutines.CancellationException
@@ -60,6 +62,13 @@ class OverviewViewModel(
     val snackbar: Channel<UiText> = _snackbar
 
     private var jschSession: Session? = null
+
+    /**
+     * The endpoint [jschSession] was dialled for. Compared against the saved profile
+     * on refresh, so an edit to the host or port cannot leave this screen listing the
+     * machine the profile used to point at.
+     */
+    private var openedEndpoint: SshEndpoint? = null
 
     /**
      * Retry/refresh can be tapped while the previous handshake is still running.
@@ -119,6 +128,7 @@ class OverviewViewModel(
             coroutineContext.ensureActive()
             runCatching { jschSession?.disconnect() }
             jschSession = session
+            openedEndpoint = sshConnection.endpoint()
             opened = null
             // What is left is the display copy of the fingerprint, which the
             // connector has already verified against the pin.
@@ -158,10 +168,19 @@ class OverviewViewModel(
     fun refresh() = viewModelScope.launch {
         _state.value = (_state.value as? OverviewState.Connected)?.copy(isBusy = true) ?: _state.value
         val session = jschSession
-        if (session == null || !session.isConnected) {
-            // The old tunnel died (NAT timeout, server restart, keepalive drop) -
-            // reconnect and re-list instead of silently showing a stale list. If a
-            // connect is already in flight this is a no-op; it will publish its result.
+        // The saved profile may have moved while this screen was open: a VPN switch,
+        // a DHCP lease, an edit in the connection form. The tunnel in hand still
+        // answers, so a liveness check alone would keep listing the machine the
+        // profile USED to point at - and the user would be looking at the wrong
+        // server's Screen sessions while wondering why the new address "does not
+        // work".
+        val moved = openedEndpoint != null &&
+            repository.getSshConnection(connectionId)?.endpoint()?.let { it != openedEndpoint } == true
+        if (session == null || !session.isConnected || moved) {
+            // The old tunnel died (NAT timeout, server restart, keepalive drop) or the
+            // endpoint changed - reconnect and re-list instead of silently showing a
+            // stale list. If a connect is already in flight this is a no-op; it will
+            // publish its result.
             startConnect()
         } else {
             refreshSessions(session)

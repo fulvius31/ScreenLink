@@ -31,8 +31,8 @@ android {
         // one published after it. Bump versionCode on every release; versionName is
         // what the v* tag has to match (release.yml checks it twice, source and built
         // APK). v1.0.0 was the first public release, at versionCode 1.
-        versionCode = 3
-        versionName = "1.1.1"
+        versionCode = 12
+        versionName = "1.3.7"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -14,14 +15,19 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Dns
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.SmartToy
@@ -72,12 +78,16 @@ import com.sangiorgisrl.screenlink.agent.AgentHarness
 import com.sangiorgisrl.screenlink.agent.AgentPermissionMode
 import com.sangiorgisrl.screenlink.agent.AgentSession
 import com.sangiorgisrl.screenlink.agent.AgentSessionStatus
+import com.sangiorgisrl.screenlink.agent.AgentSessionTitles
+import com.sangiorgisrl.screenlink.agent.CodexProfiles
 import com.sangiorgisrl.screenlink.data.ConnectionEntity
 import com.sangiorgisrl.screenlink.i18n.rememberResolved
 import com.sangiorgisrl.screenlink.i18n.resolve
 import com.sangiorgisrl.screenlink.ui.adaptive.AdaptiveContent
 import com.sangiorgisrl.screenlink.ui.theme.statusColors
 import com.sangiorgisrl.screenlink.ui.viewmodel.AgentsViewModel
+import com.sangiorgisrl.screenlink.transfer.RemoteEntry
+import com.sangiorgisrl.screenlink.transfer.RemotePaths
 import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
@@ -105,6 +115,7 @@ fun AgentsScreen(
     val resources = LocalResources.current
     val locale: Locale = LocalConfiguration.current.locales[0] ?: Locale.getDefault()
     var sessionToDelete by remember { mutableStateOf<AgentSession?>(null) }
+    var sessionToRename by remember { mutableStateOf<AgentSession?>(null) }
 
     LaunchedEffect(Unit) {
         for (message in viewModel.messages) {
@@ -226,11 +237,16 @@ fun AgentsScreen(
                         item(key = "setup") {
                             AgentSetupCard(
                                 workspace = state.workspace,
+                                name = state.name,
                                 model = state.model,
+                                profile = state.profile,
                                 permissionMode = state.permissionMode,
                                 enabled = !state.detecting,
                                 onWorkspace = viewModel::setWorkspace,
+                                onName = viewModel::setName,
+                                onBrowse = viewModel::openFolderPicker,
                                 onModel = viewModel::setModel,
+                                onProfile = viewModel::setProfile,
                                 onPermissionMode = viewModel::setPermissionMode,
                             )
                         }
@@ -301,6 +317,7 @@ fun AgentsScreen(
                                 locale = locale,
                                 onOpen = { onOpenSession(session.id) },
                                 onReconnect = { viewModel.reconnect(session.id) },
+                                onRename = { sessionToRename = session },
                                 onDelete = { sessionToDelete = session },
                             )
                         }
@@ -336,6 +353,190 @@ fun AgentsScreen(
             },
         )
     }
+
+    sessionToRename?.let { session ->
+        RenameSessionDialog(
+            session = session,
+            onDismiss = { sessionToRename = null },
+            onRename = { title ->
+                viewModel.renameSession(session.id, title)
+                sessionToRename = null
+            },
+        )
+    }
+
+    if (state.folders !is AgentsViewModel.FolderPicker.Hidden) {
+        FolderPickerDialog(
+            picker = state.folders,
+            onDismiss = viewModel::closeFolderPicker,
+            onEnter = viewModel::enterFolder,
+            onUp = viewModel::goUpFolders,
+            onCrumb = viewModel::goToFolder,
+            onRetry = viewModel::retryFolders,
+            onChoose = viewModel::chooseFolder,
+        )
+    }
+}
+
+/**
+ * Rename dialog. The field starts with the current name, and the path it came
+ * from is shown underneath so a short name like `api` can still be told apart.
+ */
+@Composable
+private fun RenameSessionDialog(
+    session: AgentSession,
+    onDismiss: () -> Unit,
+    onRename: (String) -> Unit,
+) {
+    var value by remember(session.id) { mutableStateOf(session.title) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
+        title = { Text(stringResource(R.string.agent_rename_title)) },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = value,
+                    onValueChange = { value = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text(stringResource(R.string.agent_session_name)) },
+                    singleLine = true,
+                    shape = MaterialTheme.shapes.large,
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = session.workspace,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onRename(value) },
+                enabled = value.isNotBlank(),
+            ) {
+                Text(stringResource(R.string.agent_rename_confirm))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.agent_cancel))
+            }
+        },
+    )
+}
+
+/**
+ * Workspace folder picker over SFTP. Breadcrumbs jump, rows descend, and the
+ * confirm button picks the folder that is currently open - the same gestures the
+ * Files screen already teaches.
+ */
+@Composable
+private fun FolderPickerDialog(
+    picker: AgentsViewModel.FolderPicker,
+    onDismiss: () -> Unit,
+    onEnter: (RemoteEntry) -> Unit,
+    onUp: () -> Unit,
+    onCrumb: (String) -> Unit,
+    onRetry: () -> Unit,
+    onChoose: (String) -> Unit,
+) {
+    val ready = picker as? AgentsViewModel.FolderPicker.Ready
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Outlined.FolderOpen, contentDescription = null) },
+        title = { Text(stringResource(R.string.agent_folder_picker_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                ready?.let { folder ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = onUp, enabled = RemotePaths.parent(folder.path) != null) {
+                            Icon(
+                                Icons.Outlined.ArrowUpward,
+                                contentDescription = stringResource(R.string.agent_folder_up),
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            RemotePaths.breadcrumbs(folder.path).forEach { (label, path) ->
+                                TextButton(onClick = { onCrumb(path) }) {
+                                    Text(text = label, maxLines = 1)
+                                }
+                            }
+                        }
+                    }
+                }
+                when (picker) {
+                    AgentsViewModel.FolderPicker.Loading -> Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                    }
+
+                    is AgentsViewModel.FolderPicker.Failed -> Column {
+                        Text(
+                            text = picker.text.rememberResolved(),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                        TextButton(onClick = onRetry) {
+                            Text(stringResource(R.string.agent_folder_retry))
+                        }
+                    }
+
+                    is AgentsViewModel.FolderPicker.Ready -> {
+                        if (picker.folders.isEmpty()) {
+                            Text(
+                                text = stringResource(R.string.agent_folder_empty),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        } else {
+                            LazyColumn(modifier = Modifier.heightIn(max = 300.dp)) {
+                                items(picker.folders, key = { it.path }) { entry ->
+                                    TextButton(
+                                        onClick = { onEnter(entry) },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Icon(
+                                            Icons.Outlined.FolderOpen,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Spacer(Modifier.width(10.dp))
+                                        Text(
+                                            text = entry.name,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    AgentsViewModel.FolderPicker.Hidden -> Unit
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { ready?.let { onChoose(it.path) } },
+                enabled = ready != null,
+            ) {
+                Text(stringResource(R.string.agent_folder_choose))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.agent_cancel))
+            }
+        },
+    )
 }
 
 @Composable
@@ -516,11 +717,16 @@ private fun ErrorCard(text: String) {
 @Composable
 private fun AgentSetupCard(
     workspace: String,
+    name: String,
     model: String,
+    profile: String,
     permissionMode: AgentPermissionMode,
     enabled: Boolean,
     onWorkspace: (String) -> Unit,
+    onName: (String) -> Unit,
+    onBrowse: () -> Unit,
     onModel: (String) -> Unit,
+    onProfile: (String) -> Unit,
     onPermissionMode: (AgentPermissionMode) -> Unit,
 ) {
     val workspaceOk = AgentCommandBuilder.isSupportedWorkspace(workspace)
@@ -555,7 +761,26 @@ private fun AgentSetupCard(
                         },
                     )
                 },
+                trailingIcon = {
+                    IconButton(onClick = onBrowse, enabled = enabled) {
+                        Icon(
+                            Icons.Outlined.FolderOpen,
+                            contentDescription = stringResource(R.string.agent_browse_folders),
+                        )
+                    }
+                },
                 isError = !workspaceOk,
+                singleLine = true,
+                enabled = enabled,
+                shape = MaterialTheme.shapes.large,
+            )
+            Spacer(Modifier.height(10.dp))
+            OutlinedTextField(
+                value = name,
+                onValueChange = onName,
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text(stringResource(R.string.agent_session_name)) },
+                supportingText = { Text(stringResource(R.string.agent_session_name_help)) },
                 singleLine = true,
                 enabled = enabled,
                 shape = MaterialTheme.shapes.large,
@@ -567,6 +792,33 @@ private fun AgentSetupCard(
                 modifier = Modifier.fillMaxWidth(),
                 label = { Text(stringResource(R.string.agent_model)) },
                 supportingText = { Text(stringResource(R.string.agent_model_help)) },
+                singleLine = true,
+                enabled = enabled,
+                shape = MaterialTheme.shapes.large,
+            )
+            Spacer(Modifier.height(10.dp))
+            // Codex only. `codex app-server` has no `--profile`, so the profile
+            // file's settings are applied as `-c` overrides at launch.
+            val profileOk = profile.isBlank() || CodexProfiles.isValidName(profile.trim())
+            OutlinedTextField(
+                value = profile,
+                onValueChange = onProfile,
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text(stringResource(R.string.agent_profile)) },
+                supportingText = {
+                    Text(
+                        text = if (profileOk) {
+                            stringResource(R.string.agent_profile_help)
+                        } else {
+                            stringResource(R.string.agent_profile_invalid)
+                        },
+                        color = if (profileOk) {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        } else {
+                            MaterialTheme.colorScheme.error
+                        },
+                    )
+                },
                 singleLine = true,
                 enabled = enabled,
                 shape = MaterialTheme.shapes.large,
@@ -796,6 +1048,7 @@ private fun SessionRow(
     locale: Locale,
     onOpen: () -> Unit,
     onReconnect: () -> Unit,
+    onRename: () -> Unit,
     onDelete: () -> Unit,
 ) {
     val status = statusColors()
@@ -832,7 +1085,11 @@ private fun SessionRow(
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = session.title,
+                        // The model that ran last, next to the folder name: with several
+                        // sessions on one host, "screen-on-android · gpt-5" answers what
+                        // the name alone cannot. Display only - the stored name is what
+                        // a rename edits and what a reconnect restores.
+                        text = AgentSessionTitles.withModel(session.title, session.model),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
@@ -877,6 +1134,13 @@ private fun SessionRow(
                     }
                 }
                 Spacer(Modifier.weight(1f))
+                IconButton(onClick = onRename) {
+                    Icon(
+                        Icons.Outlined.Edit,
+                        contentDescription = stringResource(R.string.agent_rename),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 IconButton(onClick = onDelete) {
                     Icon(
                         Icons.Outlined.Delete,

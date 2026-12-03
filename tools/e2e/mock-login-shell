@@ -1,0 +1,24 @@
+#!/bin/sh
+# Test-only stand-in for the account's login shell.
+#
+# The app asks `$SHELL -l -i -c '<script>'` for the login PATH. A real login
+# shell sources /etc/profile and ~/.profile, which on many machines overwrites
+# PATH and would hide the mock harness binaries. This wrapper accepts the same
+# flags but runs the script with the ForceCommand PATH intact, so the mock suite
+# stays deterministic. The `--real` sshd has no ForceCommand and uses the real
+# account shell, which is where zsh PATH resolution is actually exercised.
+set -eu
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -c)
+            shift
+            [ "$#" -ge 1 ] || exit 2
+            exec /bin/sh -c "$1"
+            ;;
+        *)
+            shift
+            ;;
+    esac
+done
+exit 2
