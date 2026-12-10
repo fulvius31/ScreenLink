@@ -8,7 +8,7 @@ keep running when the app, the network or the phone does not.
 
 | Home | Connection / sessions | Terminal + keyboard |
 |---|---|---|
-| <img src="screenshots/01-home-connections.png" width="232" alt="Home: saved connections with the Open terminal card"><br>Saved connections, recent sessions pinned on top, and **Open terminal** for every live tab. | <img src="screenshots/02-connection-overview-screen-sessions.png" width="232" alt="Connection overview: host, pinned fingerprint, GNU Screen sessions"><br>The pinned fingerprint, shown **before** any credential, and the Screen sessions found on the server. | <img src="screenshots/03-terminal-in-app-keyboard-with-mic.png" width="232" alt="Terminal with the in-app keyboard, whose utility row ends in the microphone key"><br>A coding agent on a **local model**, the **History** / **Live** strip, and the in-app keyboard with its **mic key**. |
+| <img src="screenshots/01-home-connections.png" width="232" alt="Home: saved connections with the Open terminal card"><br>Saved connections with their mock user@host, and **Open terminal** for the live tab. | <img src="screenshots/02-connection-overview-screen-sessions.png" width="232" alt="Connection overview: host, pinned fingerprint, GNU Screen sessions"><br>The pinned fingerprint, shown **before** any credential, and the Screen sessions found on the server. | <img src="screenshots/03-terminal-in-app-keyboard-with-mic.png" width="232" alt="Terminal with the in-app keyboard, whose utility row ends in the microphone key"><br>A live GNU Screen tab with its server-side history, the **History** / **Live** strip, and the in-app keyboard with its **mic key**. |
 
 | File copies (SFTP) | Add SSH key |
 |---|---|
