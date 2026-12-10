@@ -1053,4 +1053,35 @@
     <string name="export_share_failed">No se pudo compartir la exportación.</string>
     <string name="export_share_chooser">Compartir exportación</string>
 
+    <string name="settings_import_title">Importar conexiones</string>
+    <string name="settings_import_summary">Recupera conexiones guardadas y sus claves SSH desde un archivo de exportación de ScreenLink.</string>
+    <string name="settings_import_button">Importar conexiones</string>
+    <string name="action_import">Importar</string>
+    <string name="import_passphrase_title">Desbloquear el archivo de exportación</string>
+    <string name="import_passphrase_body">Este archivo está cifrado. Escribe la frase de paso que se eligió al exportarlo.</string>
+    <string name="import_passphrase_field">Frase de paso</string>
+    <string name="import_passphrase_wrong">Esa frase de paso no abrió el archivo.</string>
+    <string name="import_failed_not_screenlink">Ese archivo no es una exportación de ScreenLink.</string>
+    <string name="import_failed_version">Esta exportación fue escrita por otra versión de la app y no se puede importar.</string>
+    <string name="import_failed_malformed">El archivo de exportación está dañado o incompleto.</string>
+    <string name="import_failed_read">No se pudo leer el archivo.</string>
+    <string name="import_preparing">Importando…</string>
+    <string name="import_result_summary">Importadas %1$s y %2$s.</string>
+    <string name="import_result_nothing_new">Nada nuevo: todo lo que hay en el archivo ya estaba guardado.</string>
+    <plurals name="import_connections">
+        <item quantity="one">%d conexión</item>
+        <item quantity="many">%d conexiones</item>
+        <item quantity="other">%d conexiones</item>
+    </plurals>
+    <plurals name="import_keys">
+        <item quantity="one">%d clave</item>
+        <item quantity="many">%d claves</item>
+        <item quantity="other">%d claves</item>
+    </plurals>
+    <plurals name="import_result_skipped">
+        <item quantity="one"> %d ya guardada y omitida.</item>
+        <item quantity="many"> %d ya guardadas y omitidas.</item>
+        <item quantity="other"> %d ya guardadas y omitidas.</item>
+    </plurals>
+
 </resources>

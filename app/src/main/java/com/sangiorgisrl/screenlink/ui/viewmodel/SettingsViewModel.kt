@@ -7,6 +7,11 @@ import com.sangiorgisrl.screenlink.ScreenLinkApp
 import com.sangiorgisrl.screenlink.diagnostics.CrashLogger
 import com.sangiorgisrl.screenlink.diagnostics.Diagnostics
 import com.sangiorgisrl.screenlink.export.ConnectionExporter
+import com.sangiorgisrl.screenlink.export.ConnectionImportFormat
+import com.sangiorgisrl.screenlink.export.ConnectionImporter
+import com.sangiorgisrl.screenlink.export.ExportCrypto
+import com.sangiorgisrl.screenlink.export.ImportFileKind
+import com.sangiorgisrl.screenlink.export.ImportSummary
 import com.sangiorgisrl.screenlink.settings.ThemeMode
 import com.sangiorgisrl.screenlink.settings.VpnSafeMode
 import com.sangiorgisrl.screenlink.ui.terminal.DefaultTerminalViewClient
@@ -139,4 +144,53 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         file.writeBytes(export.bytes)
         return file
     }
+
+    // --- connection import ---------------------------------------------------
+
+    /** What one import attempt produced, before any failure. */
+    sealed interface ImportOutcome {
+        /** The file was imported (or found to be a no-op); see [ImportSummary]. */
+        data class Success(val summary: ImportSummary) : ImportOutcome
+
+        /** The file is an encrypted envelope; repeat with the user's passphrase. */
+        data object NeedsPassphrase : ImportOutcome
+    }
+
+    /**
+     * Read a picked export file and import it. A plain document is imported
+     * straight away; an encrypted envelope comes back as
+     * [ImportOutcome.NeedsPassphrase] until the user supplies the passphrase
+     * and the call is repeated with it (the file is re-read; it is small and
+     * keeping it in UI state would hold secrets longer than needed).
+     *
+     * Failures arrive as [Result.failure] with the original exception: a
+     * [ConnectionImportException] says what is wrong with the file, an
+     * [ExportDecryptException] means the passphrase did not open an envelope.
+     */
+    suspend fun importFromUri(uri: Uri, passphrase: CharArray?): Result<ImportOutcome> =
+        withContext(Dispatchers.Default) {
+            runCatching {
+                val text = app.contentResolver.openInputStream(uri)
+                    ?.bufferedReader()?.use { it.readText() }
+                    ?: error("the chosen file could not be opened for reading")
+                val importer = ConnectionImporter(app.repository)
+                when (ConnectionImportFormat.inspect(text)) {
+                    ImportFileKind.Plain ->
+                        ImportOutcome.Success(importer.importFile(text, null))
+                    ImportFileKind.Sealed -> {
+                        if (passphrase == null) {
+                            ImportOutcome.NeedsPassphrase
+                        } else {
+                            try {
+                                ImportOutcome.Success(importer.importFile(text, passphrase))
+                            } finally {
+                                // Same rule as the export side: the passphrase
+                                // is wiped as soon as its only use is done.
+                                passphrase.fill('\u0000')
+                            }
+                        }
+                    }
+                }
+            }
+        }
 }

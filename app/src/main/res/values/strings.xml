@@ -1055,4 +1055,32 @@
     <string name="export_share_failed">The export could not be shared.</string>
     <string name="export_share_chooser">Share export</string>
 
+    <string name="settings_import_title">Import connections</string>
+    <string name="settings_import_summary">Bring saved connections and their SSH keys back from a ScreenLink export file.</string>
+    <string name="settings_import_button">Import connections</string>
+    <string name="action_import">Import</string>
+    <string name="import_passphrase_title">Unlock the export file</string>
+    <string name="import_passphrase_body">This file is encrypted. Enter the passphrase that was chosen when it was exported.</string>
+    <string name="import_passphrase_field">Passphrase</string>
+    <string name="import_passphrase_wrong">That passphrase did not open the file.</string>
+    <string name="import_failed_not_screenlink">That file is not a ScreenLink export.</string>
+    <string name="import_failed_version">This export was written by a different version of the app and cannot be imported.</string>
+    <string name="import_failed_malformed">The export file is damaged or incomplete.</string>
+    <string name="import_failed_read">The file could not be read.</string>
+    <string name="import_preparing">Importing…</string>
+    <string name="import_result_summary">Imported %1$s and %2$s.</string>
+    <string name="import_result_nothing_new">Nothing new - everything in the file was already saved.</string>
+    <plurals name="import_connections">
+        <item quantity="one">%d connection</item>
+        <item quantity="other">%d connections</item>
+    </plurals>
+    <plurals name="import_keys">
+        <item quantity="one">%d key</item>
+        <item quantity="other">%d keys</item>
+    </plurals>
+    <plurals name="import_result_skipped">
+        <item quantity="one"> %d was already saved and skipped.</item>
+        <item quantity="other"> %d were already saved and skipped.</item>
+    </plurals>
+
 </resources>

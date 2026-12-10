@@ -4,7 +4,7 @@
 and the native home for **Codex, Claude Code and OpenCode** on your own servers: agents that
 keep running when the app, the network or the phone does not.
 
-![CI](https://github.com/fulvius31/ScreenLink/actions/workflows/ci.yml/badge.svg) ![Android](https://img.shields.io/badge/Android-8.0%2B-3DDC84) ![Kotlin](https://img.shields.io/badge/Kotlin-2.1.20-7F52FF) ![Compose](https://img.shields.io/badge/Compose-Material%203-4285F4) ![minSdk](https://img.shields.io/badge/minSdk-26-blue) ![Lint](https://img.shields.io/badge/Lint-0%20errors-brightgreen) ![Tests](https://img.shields.io/badge/Tests-1396%20JVM-25C2A0)
+![CI](https://github.com/fulvius31/ScreenLink/actions/workflows/ci.yml/badge.svg) ![Android](https://img.shields.io/badge/Android-8.0%2B-3DDC84) ![Kotlin](https://img.shields.io/badge/Kotlin-2.1.20-7F52FF) ![Compose](https://img.shields.io/badge/Compose-Material%203-4285F4) ![minSdk](https://img.shields.io/badge/minSdk-26-blue) ![Lint](https://img.shields.io/badge/Lint-0%20errors-brightgreen) ![Tests](https://img.shields.io/badge/Tests-1412%20JVM-25C2A0)
 
 | Home | Connection / sessions | Terminal + keyboard |
 |---|---|---|

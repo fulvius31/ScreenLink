@@ -204,6 +204,13 @@ class ConnectionRepository(
         privateKeyPlain: String,
         publicKeyPlain: String?,
         passphrasePlain: String,
+        /**
+         * Use this type tag instead of deriving one from [privateKeyPlain].
+         * Only the import path needs it: a plain export carries keys without
+         * their private half, so there is nothing to derive a tag from and the
+         * exporting device's captured tag is all we have.
+         */
+        keyAlgoOverride: String? = null,
     ): Long {
         val key = SshKeyEntity(
             id = 0L,
@@ -211,7 +218,7 @@ class ConnectionRepository(
             privateKeyEnc = crypto.encrypt(privateKeyPlain),
             publicKey = publicKeyPlain?.trim()?.takeIf { it.isNotEmpty() },
             passphraseEnc = if (passphrasePlain.isNotEmpty()) crypto.encrypt(passphrasePlain) else "",
-            keyAlgo = KeyValidation.keyAlgoTag(privateKeyPlain),
+            keyAlgo = keyAlgoOverride ?: KeyValidation.keyAlgoTag(privateKeyPlain),
             createdAt = System.currentTimeMillis(),
         )
         return keyDao.insert(key)

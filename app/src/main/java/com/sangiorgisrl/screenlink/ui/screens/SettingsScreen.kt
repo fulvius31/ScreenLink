@@ -1,6 +1,7 @@
 package com.sangiorgisrl.screenlink.ui.screens
 
 import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
@@ -21,6 +22,7 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.FileOpen
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.Upload
@@ -61,6 +63,10 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.sangiorgisrl.screenlink.R
+import com.sangiorgisrl.screenlink.export.ConnectionImportException
+import com.sangiorgisrl.screenlink.export.ExportDecryptException
+import com.sangiorgisrl.screenlink.export.ImportFileProblem
+import com.sangiorgisrl.screenlink.export.ImportSummary
 import com.sangiorgisrl.screenlink.security.SecretDecryptionException
 import com.sangiorgisrl.screenlink.settings.ThemeMode
 import com.sangiorgisrl.screenlink.settings.VpnSafeMode
@@ -171,6 +177,73 @@ fun SettingsScreen(
                     }
                     .onFailure {
                         snackbarHostState.showSnackbar(context.getString(R.string.export_write_failed))
+                    }
+            }
+        }
+    }
+
+    // --- import flow state ---------------------------------------------------
+    // Non-null while the passphrase dialog is open for an encrypted file.
+    var pendingImportUri by remember { mutableStateOf<Uri?>(null) }
+    var importing by remember { mutableStateOf(false) }
+
+    fun importFailureMessage(failure: Throwable): Int = when {
+        failure is ConnectionImportException -> when (failure.problem) {
+            ImportFileProblem.NOT_A_SCREENLINK_FILE -> R.string.import_failed_not_screenlink
+            ImportFileProblem.UNSUPPORTED_VERSION -> R.string.import_failed_version
+            ImportFileProblem.MALFORMED -> R.string.import_failed_malformed
+        }
+        failure is ExportDecryptException -> R.string.import_passphrase_wrong
+        else -> R.string.import_failed_read
+    }
+
+    fun showImportSummary(summary: ImportSummary) {
+        val totalImported = summary.connectionsImported + summary.keysImported
+        val message = if (totalImported == 0) {
+            context.getString(R.string.import_result_nothing_new)
+        } else {
+            val resources = context.resources
+            val connections = resources.getQuantityString(
+                R.plurals.import_connections, summary.connectionsImported, summary.connectionsImported,
+            )
+            val keys = resources.getQuantityString(
+                R.plurals.import_keys, summary.keysImported, summary.keysImported,
+            )
+            val base = context.getString(R.string.import_result_summary, connections, keys)
+            if (summary.connectionsSkipped > 0) {
+                base + resources.getQuantityString(
+                    R.plurals.import_result_skipped, summary.connectionsSkipped, summary.connectionsSkipped,
+                )
+            } else {
+                base
+            }
+        }
+        scope.launch { snackbarHostState.showSnackbar(message) }
+    }
+
+    val openDocumentLauncher = rememberLauncherForActivityResult(
+        // Any file type: the export is JSON, but the picker should not hide a
+        // file the user renamed or that arrived with a different mime type.
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                importing = true
+                val result = viewModel.importFromUri(uri, null)
+                importing = false
+                result
+                    .onSuccess { outcome ->
+                        when (outcome) {
+                            is SettingsViewModel.ImportOutcome.Success ->
+                                showImportSummary(outcome.summary)
+                            SettingsViewModel.ImportOutcome.NeedsPassphrase ->
+                                pendingImportUri = uri
+                        }
+                    }
+                    .onFailure { failure ->
+                        snackbarHostState.showSnackbar(
+                            context.getString(importFailureMessage(failure)),
+                        )
                     }
             }
         }
@@ -333,6 +406,24 @@ fun SettingsScreen(
                     Icon(Icons.Outlined.Download, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
                     Text(stringResource(R.string.settings_export_button))
+                }
+
+                SectionDivider()
+
+                SectionTitle(stringResource(R.string.settings_import_title))
+                Text(
+                    text = stringResource(R.string.settings_import_summary),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(12.dp))
+                OutlinedButton(
+                    onClick = { openDocumentLauncher.launch(arrayOf("*/*")) },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Outlined.FileOpen, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text(stringResource(R.string.settings_import_button))
                 }
 
                 SectionDivider()
@@ -579,6 +670,110 @@ fun SettingsScreen(
                     TextButton(onClick = { exportStage = ExportStage.Idle }) {
                         Text(stringResource(R.string.action_cancel))
                     }
+                }
+            },
+        )
+    }
+
+    // --- import dialogs ------------------------------------------------------
+
+    if (importing) {
+        // An encrypted file adds one PBKDF2 derivation before the database
+        // writes; a modal progress beats a frozen-looking screen.
+        AlertDialog(
+            onDismissRequest = { /* the import is in flight; wait for it */ },
+            text = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(vertical = 8.dp),
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(24.dp),
+                        strokeWidth = 2.dp,
+                    )
+                    Spacer(Modifier.width(16.dp))
+                    Text(stringResource(R.string.import_preparing))
+                }
+            },
+            confirmButton = {},
+        )
+    }
+
+    pendingImportUri?.let { uri ->
+        // remember() lives inside the branch: closing the dialog discards the
+        // passphrase instead of keeping it alive for the next file.
+        var passphrase by remember { mutableStateOf("") }
+        var errorRes by remember { mutableStateOf<Int?>(null) }
+        AlertDialog(
+            onDismissRequest = { pendingImportUri = null },
+            title = { Text(stringResource(R.string.import_passphrase_title)) },
+            text = {
+                Column {
+                    Text(
+                        text = stringResource(R.string.import_passphrase_body),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = passphrase,
+                        onValueChange = {
+                            passphrase = it
+                            errorRes = null
+                        },
+                        label = { Text(stringResource(R.string.import_passphrase_field)) },
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        singleLine = true,
+                        isError = errorRes != null,
+                        supportingText = errorRes?.let { res ->
+                            { Text(stringResource(res)) }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val chars = passphrase.toCharArray()
+                        scope.launch {
+                            importing = true
+                            val result = viewModel.importFromUri(uri, chars)
+                            importing = false
+                            result
+                                .onSuccess { outcome ->
+                                    when (outcome) {
+                                        is SettingsViewModel.ImportOutcome.Success -> {
+                                            pendingImportUri = null
+                                            showImportSummary(outcome.summary)
+                                        }
+                                        SettingsViewModel.ImportOutcome.NeedsPassphrase ->
+                                            // Unreachable: a passphrase was supplied.
+                                            errorRes = R.string.import_failed_malformed
+                                    }
+                                }
+                                .onFailure { failure ->
+                                    if (failure is ExportDecryptException) {
+                                        // Keep the dialog open: the fix is a
+                                        // better passphrase, not restarting.
+                                        errorRes = R.string.import_passphrase_wrong
+                                    } else {
+                                        pendingImportUri = null
+                                        snackbarHostState.showSnackbar(
+                                            context.getString(importFailureMessage(failure)),
+                                        )
+                                    }
+                                }
+                        }
+                    },
+                ) {
+                    Text(stringResource(R.string.action_import))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingImportUri = null }) {
+                    Text(stringResource(R.string.action_cancel))
                 }
             },
         )

@@ -48,7 +48,7 @@ JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 ./gradlew \
   :app:testDebugUnitTest :app:lint :app:assembleRelease :app:assembleDebug
 ```
 
-The normal gate runs 1396 JVM tests and skips 10 opt-in E2E tests unless the E2E environment is
+The normal gate runs 1412 JVM tests and skips 10 opt-in E2E tests unless the E2E environment is
 configured. Keep the README badge and the test-count line in `docs/building.md` in sync if the
 count changes.
 
@@ -904,7 +904,7 @@ a terminal result; the E2E suite does not require successful model authenticatio
 
 On 2026-12-10:
 
-- 1396 JVM tests, 0 failures, 10 skipped opt-in E2E tests.
+- 1412 JVM tests, 0 failures, 10 skipped opt-in E2E tests.
 - Lint: 0 errors, 3 pre-existing `PluralsCandidate` advisories in `strings.xml` (no new advisories).
 - Debug and release APKs built.
 - The network-follow fix (Wi-Fi/5G and VPN handovers) is covered by `NetworkPathTest`,
@@ -926,7 +926,7 @@ On 2026-12-10:
   `OpenCodeVersionDetectionTest` (six readings, plus a loopback server that answers like the
   real one) and the mock now answers `400 Expected object` to a body-less `compact`/`generate`
   and serves markup on `/session`. Re-introducing either bug turns the suite red.
-- EN/ES/IT string parity: 650 strings and 24 plurals each.
+- EN/ES/IT string parity: 812 strings and 28 plurals each.
 - Added in this pass, second half: **background work made visible and controllable** for OpenCode
   (see *Background work (OpenCode)*) - child-session event attribution, background shells as live
   rows, `session.tool.progress`, inbox status rows, the `/jobs` and `/background` commands, a
@@ -985,3 +985,18 @@ On 2026-12-10:
     Device checks still owed: pill geometry and label fit at 360 dp in ES/IT, FAB/pill stacking, chip
     truncation, composer with the suggestion list open, the bounded jobs card, and a real SSH drop with
     a deliberately skewed host clock.
+- Added in this pass, fifth part: **importing saved connections** in Settings, the counterpart to
+  export. `ConnectionImportFormat` inspects and parses an export document (plain or sealed) and
+  reports one rejection per user-facing meaning (not a ScreenLink file / unsupported version /
+  malformed); `ConnectionImporter` inserts keys first and remaps the document's local key ids to
+  fresh row ids, skips connections whose endpoint (host, port, username) is already saved, and
+  reuses keys by public half, so importing the same file twice is a no-op and a half-failed import
+  recovers by re-importing. A plain export carries no secrets, so a plain import restores metadata
+  only; the sealed path decrypts through `ExportCrypto` and restores passwords and key material.
+  `ConnectionRepository.saveKey` gained an optional algorithm override so a plain import keeps the
+  exporting device's captured tag. Settings opens the document picker, asks for the passphrase when
+  the file is sealed (a wrong passphrase keeps the dialog open with an inline error), and reports
+  the imported/skipped summary from plurals. JVM coverage: `ConnectionImporterTest` (16 tests:
+  plain and encrypted round trips, id remapping onto a populated database, duplicate endpoints and
+  duplicate public keys, the no-public-key trade-off, idempotent re-import, and every rejection
+  rule).

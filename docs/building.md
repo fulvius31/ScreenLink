@@ -18,7 +18,7 @@ Temurin 17.
   -Pscreenlink.releaseStorePassword=... \
   -Pscreenlink.releaseKeyAlias=... \
   -Pscreenlink.releaseKeyPassword=...
-./gradlew :app:testDebugUnitTest            # 1396 JVM tests (10 E2E tests skip unless configured)
+./gradlew :app:testDebugUnitTest            # 1412 JVM tests (10 E2E tests skip unless configured)
 ./gradlew :app:lint                         # 0 errors / 4 pre-existing warnings, all variants
 ./gradlew :app:connectedDebugAndroidTest    # on-device SSH + SFTP + screen lifecycle
 ```
