@@ -5,11 +5,14 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.sangiorgisrl.screenlink.ScreenLinkApp
 import com.sangiorgisrl.screenlink.R
+import com.sangiorgisrl.screenlink.data.ConnectionRepository
 import com.sangiorgisrl.screenlink.i18n.UiText
+import com.sangiorgisrl.screenlink.ssh.GeneratedSshKey
 import com.sangiorgisrl.screenlink.ssh.KeyValidation
 import com.sangiorgisrl.screenlink.ssh.KeyValidationResult
 import com.sangiorgisrl.screenlink.ssh.SshKeyGenerator
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -24,9 +27,18 @@ import kotlinx.coroutines.withContext
  * which is the only thing that writes a key, and which encrypts it with the Keystore
  * before it reaches Room.
  */
-class KeyFormViewModel(application: Application) : AndroidViewModel(application) {
+class KeyFormViewModel internal constructor(
+    application: Application,
+    private val repository: ConnectionRepository,
+    private val io: CoroutineDispatcher,
+    private val generateKey: (String) -> GeneratedSshKey = { SshKeyGenerator.generateEd25519(it) },
+) : AndroidViewModel(application) {
 
-    private val repository = (application as ScreenLinkApp).repository
+    constructor(application: Application) : this(
+        application,
+        (application as ScreenLinkApp).repository,
+        Dispatchers.IO,
+    )
 
     data class KeyFormState(
         val name: String = "",
@@ -163,8 +175,8 @@ class KeyFormViewModel(application: Application) : AndroidViewModel(application)
             // runCatching INSIDE withContext, around the blocking call only: wrapping the
             // suspension point would also catch CancellationException and report a cancelled
             // ViewModel as if key generation had failed.
-            val generated = withContext(Dispatchers.IO) {
-                runCatching { SshKeyGenerator.generateEd25519(label) }
+            val generated = withContext(io) {
+                runCatching { generateKey(label) }
             }
             generated.fold(
                 onSuccess = { key ->
@@ -220,7 +232,7 @@ class KeyFormViewModel(application: Application) : AndroidViewModel(application)
             _state.update { it.copy(error = null, isLoading = true) }
             val s = _state.value
             val outcome = try {
-                withContext(Dispatchers.IO) {
+                withContext(io) {
                     when (val validation = KeyValidation.validate(s.name, s.privateKey, s.passphrase)) {
                         is KeyValidationResult.Invalid -> SaveOutcome.Invalid(validation.text)
                         is KeyValidationResult.Valid -> {

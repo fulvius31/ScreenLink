@@ -35,12 +35,12 @@ class DefaultTerminalViewClient(
         private const val KEY_FONT_SIZE_SP = "terminal_font_size_sp"
 
         /** Base / limits stored in sp (device-independent; converted to px at apply time). */
-        private const val DEFAULT_FONT_SIZE_SP = 14f
-        private const val MIN_FONT_SIZE_SP = 10f
-        private const val MAX_FONT_SIZE_SP = 28f
+        const val DEFAULT_FONT_SIZE_SP = 14f
+        const val MIN_FONT_SIZE_SP = 10f
+        const val MAX_FONT_SIZE_SP = 28f
 
         /** One A+ / A- / pinch zoom step, in sp. */
-        private const val FONT_STEP_SP = 2f
+        const val FONT_STEP_SP = 2f
 
         /** Read the persisted terminal font size (sp), clamped to sane bounds. */
         fun loadFontSizeSp(context: Context): Float =
@@ -48,7 +48,12 @@ class DefaultTerminalViewClient(
                 .getFloat(KEY_FONT_SIZE_SP, DEFAULT_FONT_SIZE_SP)
                 .coerceIn(MIN_FONT_SIZE_SP, MAX_FONT_SIZE_SP)
 
-        private fun saveFontSizeSp(context: Context, fontSizeSp: Float) {
+        /**
+         * Persist the default terminal size. Settings uses this to set the size a
+         * NEW tab starts at; the per-tab A-/A+ and pinch zoom write the same key,
+         * so there is exactly one source of truth for the size.
+         */
+        fun saveFontSizeSp(context: Context, fontSizeSp: Float) {
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .edit { putFloat(KEY_FONT_SIZE_SP, fontSizeSp.coerceIn(MIN_FONT_SIZE_SP, MAX_FONT_SIZE_SP)) }
         }

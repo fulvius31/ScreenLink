@@ -30,6 +30,35 @@ interface AgentLiveHandle {
     suspend fun interrupt()
 
     /**
+     * Re-read this session's background jobs. The answer comes back as a
+     * BackgroundJobs event, not as a return value, so the transcript and the
+     * notification state stay fed by one path. Harnesses without such a view
+     * fail closed.
+     */
+    suspend fun refreshBackgroundJobs() {
+        throw AgentException("This harness does not report background jobs")
+    }
+
+    /** Cancel one background job. */
+    suspend fun cancelBackgroundJob(id: String) {
+        throw AgentException("This harness cannot cancel a background job")
+    }
+
+    /**
+     * Re-read the session's newest answer. The answer arrives as an
+     * [AgentEvent.AssistantMessage] on the same stream, so the transcript merge
+     * rules see it like any other event. Harnesses without a history view no-op.
+     */
+    suspend fun refreshHistory() = Unit
+
+    /**
+     * Slash commands this harness has already refused for want of a route, measured
+     * on this server rather than guessed from its version. The composer stops
+     * offering them.
+     */
+    fun unavailableSlashCommands(): Set<String> = emptySet()
+
+    /**
      * End the remote harness process. A plain close() only detaches: the
      * harness keeps running on the server so a dropped connection cannot lose a
      * turn. Deleting the session is the point where that process must go away.
@@ -73,6 +102,13 @@ class AgentSessionStore(
         private const val KEY_SESSIONS_BACKUP = "sessions_backup"
         private const val MAX_LOG_BYTES = 8L * 1024L * 1024L
         private const val STREAM_FLUSH_INTERVAL_MS = 250L
+        /** Only the tail of an answer is ever quoted, so only the tail is kept. */
+        private const val LAST_ANSWER_TAIL_CHARS = 600
+
+
+        /** The viewed-marker rule on its own, so the handover order is pinned in a test. */
+        internal fun nextViewedAfterClear(current: String?, leaving: String?): String? =
+            current.takeIf { it != leaving }
     }
 
     private val appContext = context.applicationContext
@@ -123,6 +159,70 @@ class AgentSessionStore(
     fun detachLive(sessionId: String, handle: AgentLiveHandle) {
         live.remove(sessionId, handle)
     }
+
+    /**
+     * True while a runner holds an open transport for this session. A request the
+     * server refused is not the same event as a transport that stopped existing:
+     * the first belongs in the transcript, the second ends the session, and the
+     * status policy decides what the row looks like afterwards from that flag.
+     */
+    fun transportIsLive(sessionId: String): Boolean = live.containsKey(sessionId)
+
+    /**
+     * The session whose chat screen the user is looking at, or null when the app is
+     * backgrounded or showing another screen. A turn that finishes in front of the
+     * user is not something to buzz them about; the screen sets this on resume and
+     * clears it on pause, so leaving the app starts notifying again.
+     */
+    @Volatile private var viewedSessionId: String? = null
+
+    fun markViewed(sessionId: String) {
+        viewedSessionId = sessionId
+    }
+
+    /**
+     * Clear the marker only if it is still this session's. During a navigation
+     * handover the outgoing chat screen is paused **after** the incoming one has
+     * claimed the marker, so an unguarded clear would silence notifications for the
+     * session the user just opened.
+     */
+    fun clearViewed(sessionId: String) {
+        viewedSessionId = nextViewedAfterClear(viewedSessionId, sessionId)
+    }
+
+    /**
+     * The last answer each runner saw, for the finished-turn notification. Kept here
+     * rather than in the runner because this is also the class that starts a turn:
+     * clearing on send is what stops a notification from quoting the answer of an
+     * older turn when the new one produced no text.
+     *
+     * Capped well below an answer's size: only the tail is ever read, and a session's
+     * worth of full text would be memory this app deliberately does not hold.
+     */
+    private val lastAnswers = ConcurrentHashMap<String, String>()
+
+    fun noteAnswer(sessionId: String, text: String) {
+        if (text.isBlank()) return
+        lastAnswers[sessionId] = text.takeLast(LAST_ANSWER_TAIL_CHARS)
+    }
+
+    fun lastAnswer(sessionId: String): String? = lastAnswers[sessionId]
+
+    /**
+     * The viewed marker, and the answer a notification may quote: both belong to the
+     * session the user is working with, so both go when it does.
+     */
+    fun forgetAlertState(sessionId: String) {
+        lastAnswers.remove(sessionId)
+        clearViewed(sessionId)
+    }
+
+    /** A new turn has started: whatever the harness answered before is no longer quotable. */
+    fun startTurnForAlert(sessionId: String) {
+        lastAnswers.remove(sessionId)
+    }
+
+    val viewedSession: String? get() = viewedSessionId
 
     fun session(sessionId: String): AgentSession? = _sessions.value.firstOrNull { it.id == sessionId }
 
@@ -181,6 +281,7 @@ class AgentSessionStore(
                 closeWriter(sessionId)
                 loadedTimelines.remove(sessionId)
                 _timelines.update { it - sessionId }
+                forgetAlertState(sessionId)
             }
         }
     }
@@ -207,14 +308,24 @@ class AgentSessionStore(
                 // A session deleted while its service was shutting down must not
                 // recreate its log or row from a late event.
                 if (session(sessionId) == null) return@withLock
+                // A reconnect history read can return the same answer every time
+                // a transcript opens. When the loaded timeline says it changed
+                // nothing, it is not a new event: do not grow the log and do not
+                // let it rewrite the status of a turn that is currently running.
+                val loaded = loadedTimelines.contains(sessionId)
+                val current = if (loaded) _timelines.value[sessionId] ?: AgentTimeline() else null
+                val next = current?.apply(event)
+                if (loaded && event is AgentEvent.AssistantMessage && event.history &&
+                    next == current
+                ) {
+                    return@withLock
+                }
                 appendLog(sessionId, event)
                 // If the chat screen has not loaded the persisted history yet, only
                 // the log is updated; ensureTimeline() will reduce the complete log
                 // when the screen opens. Reducing a partial stream here would lose
                 // earlier events.
-                val timeline = if (loadedTimelines.contains(sessionId)) {
-                    val current = _timelines.value[sessionId] ?: AgentTimeline()
-                    val next = current.apply(event)
+                val timeline = if (next != null) {
                     _timelines.update { it + (sessionId to next) }
                     next
                 } else {
@@ -311,6 +422,7 @@ class AgentSessionStore(
 
     suspend fun sendPrompt(sessionId: String, text: String) {
         val handle = live[sessionId] ?: throw AgentException(noLiveMessage())
+        startTurnForAlert(sessionId)
         appendEvent(
             sessionId,
             AgentEvent.UserMessage(text = text),
@@ -366,6 +478,7 @@ class AgentSessionStore(
             }
             SlashAction.FORWARD -> {
                 val handle = live[sessionId] ?: throw AgentException(noLiveMessage())
+                startTurnForAlert(sessionId)
                 // Forward the canonical name: an alias such as /summarize is this
                 // app's spelling, and the harness only knows /compact.
                 handle.sendPrompt(
@@ -383,17 +496,82 @@ class AgentSessionStore(
                 // a protocol payload verbatim, so they must be bounded and free of
                 // control characters. Free-text arguments (a /review target) are
                 // passed as typed.
-                if (command.name == "model" || command.name == "permissions") {
+                if (command.name == "model" || command.name == "permissions" || command.name == "effort") {
                     val value = invocation.args.trim()
                     if (value.isNotEmpty() && !SlashCommands.isSafeMachineValue(value)) {
                         throw AgentException("That value contains unsupported characters")
                     }
+                }
+                if (command.name == "effort") {
+                    // The ladder is this app's, not the harness's: Codex types
+                    // the turn effort as a free string, so a level no CLI here
+                    // knows must not reach a payload. Both the "what is it
+                    // now" and the unknown-level answers are this app's own,
+                    // in the user's language, and never spend a model turn.
+                    val value = invocation.args.trim()
+                    if (value.isEmpty()) {
+                        val current = session.thinkingEffort
+                        appendEvent(
+                            sessionId,
+                            AgentEvent.Status(
+                                text = if (current == AgentThinkingEffort.DEFAULT) {
+                                    appContext.getString(R.string.agent_slash_effort_default)
+                                } else {
+                                    appContext.getString(
+                                        R.string.agent_slash_effort_current,
+                                        appContext.getString(current.labelRes),
+                                    )
+                                },
+                            ),
+                        )
+                        return SlashOutcome.HANDLED
+                    }
+                    val effort = AgentThinkingEffort.wireOrNull(value)
+                    if (effort == null) {
+                        appendEvent(
+                            sessionId,
+                            AgentEvent.Status(
+                                text = appContext.getString(
+                                    R.string.agent_slash_effort_invalid,
+                                    value,
+                                    AgentThinkingEffort.offered.joinToString(", ") {
+                                        appContext.getString(it.labelRes)
+                                    },
+                                ),
+                            ),
+                        )
+                        return SlashOutcome.HANDLED
+                    }
+                    handle.runCommand("effort", effort.id)
+                    // The adapter applied the level (Codex keeps it for the next
+                    // turn/start), so the metadata follows, like /model.
+                    setThinkingEffort(sessionId, effort)
+                    val label = appContext.getString(effort.labelRes)
+                    appendEvent(
+                        sessionId,
+                        AgentEvent.Status(
+                            text = appContext.getString(R.string.agent_slash_effort_switched, label),
+                            kind = AgentStatusKind.SLASH_EFFORT_SWITCHED,
+                            arg1 = label,
+                        ),
+                    )
+                    return SlashOutcome.HANDLED
                 }
                 handle.runCommand(command.name, invocation.args)
                 // The adapter proved the harness accepted the change, so the
                 // metadata (used for reconnect and the details row) follows.
                 if (command.name == "model" && invocation.args.isNotBlank()) {
                     setModel(sessionId, invocation.args.trim())
+                    // Measured on `opencode v2.4.2`: the switch body replaces the
+                    // session's whole model ref, so a plain switch drops the
+                    // effort variant with it. The transcript already says so (the
+                    // adapter's /model answer); the stored level must not keep
+                    // claiming a setting the session no longer runs with.
+                    if (session.harness == AgentHarness.OPENCODE &&
+                        session.thinkingEffort != AgentThinkingEffort.DEFAULT
+                    ) {
+                        setThinkingEffort(sessionId, AgentThinkingEffort.DEFAULT)
+                    }
                 }
                 if (command.name == "permissions" && invocation.args.isNotBlank()) {
                     setPermissionMode(sessionId, claudePermissionMode(invocation.args.trim()))
@@ -419,6 +597,27 @@ class AgentSessionStore(
                 val updated = current.map { s ->
                     if (s.id != sessionId || s.permissionMode == mode) s
                     else s.copy(permissionMode = mode, updatedAt = System.currentTimeMillis())
+                }
+                if (updated != current) {
+                    _sessions.value = updated
+                    persist()
+                }
+            }
+        }
+    }
+
+    /**
+     * Persist the thinking effort a live harness just switched to. Only called
+     * after the adapter applied the level, so the stored choice is one the
+     * session actually runs with (and reconnects with).
+     */
+    suspend fun setThinkingEffort(sessionId: String, effort: AgentThinkingEffort) {
+        withContext(Dispatchers.IO) {
+            metadataLock.withLock {
+                val current = _sessions.value
+                val updated = current.map { s ->
+                    if (s.id != sessionId || s.thinkingEffort == effort) s
+                    else s.copy(thinkingEffort = effort, updatedAt = System.currentTimeMillis())
                 }
                 if (updated != current) {
                     _sessions.value = updated
@@ -472,26 +671,72 @@ class AgentSessionStore(
             session.model ?: appContext.getString(R.string.agent_error_no_model),
         )
         line(R.string.agent_permission_mode, appContext.getString(session.permissionMode.labelRes))
+        // DEFAULT means "no choice was made", so the line only appears once a
+        // level is actually in effect; OpenCode sessions never leave DEFAULT.
+        if (session.thinkingEffort != AgentThinkingEffort.DEFAULT) {
+            line(R.string.agent_effort_label, appContext.getString(session.thinkingEffort.labelRes))
+        }
+        // The context line follows the same honesty rule as the rest of the
+        // feature: it appears only once a turn reported both the tokens and
+        // the model's window.
+        latestContext(session.id)?.let { (tokens, window) ->
+            line(
+                R.string.agent_context_label,
+                "${AgentTokenFormat.count(tokens)}/${AgentTokenFormat.count(window)} " +
+                    "(${AgentTokenFormat.percent(tokens, window)})",
+            )
+        }
         line(R.string.agent_status, appContext.getString(session.status.labelRes))
         session.remoteSessionId?.let { line(R.string.agent_remote_session, it) }
         return builder.toString().trimEnd()
     }
 
+    /**
+     * The newest turn boundary that reported both a context usage and the
+     * model's window, or null when no turn reported them. Shared by `/status`
+     * and the session details dialog.
+     */
+    internal fun latestContext(sessionId: String): Pair<Long, Long>? {
+        val usage = timeline(sessionId).latestContextUsage ?: return null
+        return usage.contextTokens!! to usage.contextWindow!!
+    }
+
     private fun usageText(sessionId: String): String {
-        val usage = timeline(sessionId).entries
+        val timeline = timeline(sessionId)
+        val usage = timeline.entries
             .filterIsInstance<AgentTimelineEntry.TurnBoundary>()
             .mapNotNull { it.usage }
         val input = usage.mapNotNull { it.inputTokens }.sum().takeIf { usage.isNotEmpty() }
         val output = usage.mapNotNull { it.outputTokens }.sum().takeIf { usage.isNotEmpty() }
-        return if (usage.isEmpty() || (input == 0L && output == 0L)) {
-            appContext.getString(R.string.agent_slash_usage_none)
-        } else {
+        if (usage.isEmpty() || (input == 0L && output == 0L)) {
+            return appContext.getString(R.string.agent_slash_usage_none)
+        }
+        val builder = StringBuilder(
             appContext.getString(
                 R.string.agent_slash_usage_total,
                 input?.toString() ?: "?",
                 output?.toString() ?: "?",
             )
+        )
+        // The context line follows the header indicator exactly
+        // ([AgentTimeline.latestContextUsage]): the newest turn that reported
+        // both a usage and the model's window, retired by a completed
+        // compaction until a newer turn reports. A session where the harness
+        // never reported a window simply has no line, and none is invented
+        // for it.
+        val context = timeline.latestContextUsage
+        if (context != null) {
+            builder.appendLine()
+            builder.append(
+                appContext.getString(
+                    R.string.agent_slash_usage_context,
+                    AgentTokenFormat.count(context.contextTokens ?: 0L),
+                    AgentTokenFormat.count(context.contextWindow ?: 0L),
+                    AgentTokenFormat.percent(context.contextTokens ?: 0L, context.contextWindow ?: 0L),
+                )
+            )
         }
+        return builder.toString()
     }
 
     private fun modelInfoText(session: AgentSession): String {
@@ -503,6 +748,41 @@ class AgentSessionStore(
         }
         return "$head\n${appContext.getString(R.string.agent_slash_model_hint)}"
     }
+
+    /**
+     * Ask the live harness what background work this session still owns. The
+     * adapter publishes the answer as a BackgroundJobs row on the session's
+     * event stream, so an unviewed session keeps the same transcript as a
+     * session that is on screen.
+     */
+    suspend fun refreshBackgroundJobs(sessionId: String) {
+        val handle = live[sessionId] ?: throw AgentException(noLiveMessage())
+        handle.refreshBackgroundJobs()
+    }
+
+    /** Cancel one background job. The job's own end state arrives over the event stream. */
+    suspend fun cancelBackgroundJob(sessionId: String, jobId: String) {
+        val handle = live[sessionId] ?: throw AgentException(noLiveMessage())
+        handle.cancelBackgroundJob(jobId)
+    }
+
+    /**
+     * Repair the transcript from the harness's own history. Called when a chat
+     * screen opens on an already-live session, where a reconnect never happened
+     * but the turn may have completed while the screen was away.
+     */
+    suspend fun refreshHistory(sessionId: String) {
+        val handle = live[sessionId] ?: return
+        handle.refreshHistory()
+    }
+
+    /**
+     * The slash commands this session's server has already refused for want of a
+     * route. Empty for a session that is not live: without a transport there is
+     * nothing measured, and the composer should not hide commands on a guess.
+     */
+    fun unavailableSlashCommands(sessionId: String): Set<String> =
+        live[sessionId]?.unavailableSlashCommands().orEmpty()
 
     suspend fun respondApproval(sessionId: String, approvalId: String, decision: ApprovalDecision) {
         val handle = live[sessionId] ?: throw AgentException(noLiveMessage())

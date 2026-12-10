@@ -36,6 +36,8 @@ object AgentEventCodec {
             is AgentEvent.AssistantMessage -> {
                 put("kind", "assistant")
                 put("text", event.text)
+                if (event.streaming) put("streaming", true)
+                if (event.history) put("history", true)
             }
             is AgentEvent.ReasoningDelta -> {
                 put("kind", "reasoning_delta")
@@ -97,6 +99,28 @@ object AgentEventCodec {
                 })
                 event.current?.let { put("current", it) }
             }
+            is AgentEvent.BackgroundJobs -> {
+                put("kind", "background_jobs")
+                put("jobs", JSONArray().apply {
+                    event.jobs.forEach { job ->
+                        put(JSONObject().apply {
+                            put("id", job.id)
+                            put("kind", job.kind)
+                            put("status", job.status)
+                            job.title?.let { put("title", it) }
+                            job.detail?.let { put("detail", it) }
+                            job.childSessionId?.let { put("child", it) }
+                            job.startedAt?.let { put("started", it) }
+                            job.completedAt?.let { put("completed", it) }
+                        })
+                    }
+                })
+            }
+            is AgentEvent.Aside -> {
+                put("kind", "aside")
+                put("question", event.question)
+                put("text", event.text)
+            }
             is AgentEvent.Status -> {
                 put("kind", "status")
                 put("text", event.text)
@@ -129,7 +153,13 @@ object AgentEventCodec {
         return when (o.optString("kind")) {
             "user" -> AgentEvent.UserMessage(id, at, o.optString("text"))
             "assistant_delta" -> AgentEvent.AssistantDelta(id, at, o.optString("text"))
-            "assistant" -> AgentEvent.AssistantMessage(id, at, o.optString("text"))
+            "assistant" -> AgentEvent.AssistantMessage(
+                id,
+                at,
+                o.optString("text"),
+                o.optBoolean("streaming", false),
+                o.optBoolean("history", false),
+            )
             "reasoning_delta" -> AgentEvent.ReasoningDelta(id, at, o.optString("text"))
             "reasoning" -> AgentEvent.ReasoningMessage(id, at, o.optString("text"))
             "tool_started" -> AgentEvent.ToolStarted(
@@ -197,6 +227,37 @@ object AgentEventCodec {
                     ?.let { name -> AgentStatusKind.entries.firstOrNull { it.name == name } },
                 o.optString("arg1").takeIf { it.isNotBlank() },
                 o.optString("arg2").takeIf { it.isNotBlank() },
+            )
+            "background_jobs" -> {
+                val jobs = o.optJSONArray("jobs")
+                AgentEvent.BackgroundJobs(
+                    id, at,
+                    if (jobs == null) {
+                        emptyList()
+                    } else {
+                        (0 until jobs.length()).mapNotNull { i ->
+                            val entry = jobs.optJSONObject(i) ?: return@mapNotNull null
+                            val jobId = entry.optString("id").takeIf { it.isNotBlank() }
+                                ?: return@mapNotNull null
+                            AgentBackgroundJob(
+                                id = jobId,
+                                kind = entry.optString("kind").ifBlank { "unknown" },
+                                status = entry.optString("status").ifBlank { "running" },
+                                title = entry.optString("title").takeIf { it.isNotBlank() },
+                                detail = entry.optString("detail").takeIf { it.isNotBlank() },
+                                childSessionId = entry.optString("child").takeIf { it.isNotBlank() },
+                                startedAt = entry.optLong("started").takeIf { it > 0L },
+                                completedAt = entry.optLong("completed").takeIf { it > 0L },
+                            )
+                        }
+                    }
+                )
+            }
+            "aside" -> AgentEvent.Aside(
+                id,
+                at,
+                o.optString("question"),
+                o.optString("text"),
             )
             "error" -> AgentEvent.Error(
                 id,
@@ -520,19 +581,25 @@ object AgentEventCodec {
     private fun usageToJson(u: AgentUsage): JSONObject = JSONObject().apply {
         u.inputTokens?.let { put("inputTokens", it) }
         u.outputTokens?.let { put("outputTokens", it) }
+        u.reasoningTokens?.let { put("reasoningTokens", it) }
         // JSONObject rejects NaN/Infinity; a hostile harness must not be able
         // to make transcript persistence throw.
         u.costUsd?.takeIf { it.isFinite() }?.let { put("costUsd", it) }
+        u.contextTokens?.let { put("contextTokens", it) }
+        u.contextWindow?.let { put("contextWindow", it) }
     }
 
     private fun usageFromJson(o: JSONObject): AgentUsage = AgentUsage(
         inputTokens = if (o.has("inputTokens")) o.optLong("inputTokens") else null,
         outputTokens = if (o.has("outputTokens")) o.optLong("outputTokens") else null,
+        reasoningTokens = if (o.has("reasoningTokens")) o.optLong("reasoningTokens") else null,
         costUsd = if (o.has("costUsd")) {
             o.optDouble("costUsd").takeIf { it.isFinite() }
         } else {
             null
         },
+        contextTokens = if (o.has("contextTokens")) o.optLong("contextTokens") else null,
+        contextWindow = if (o.has("contextWindow")) o.optLong("contextWindow") else null,
     )
 }
 
@@ -555,6 +622,10 @@ object AgentSessionCodec {
         session.lastError?.let { put("lastError", it) }
         session.version?.let { put("version", it) }
         session.profile?.let { put("profile", it) }
+        // DEFAULT means "send nothing", so it stays out of the stored form.
+        if (session.thinkingEffort != AgentThinkingEffort.DEFAULT) {
+            put("thinkingEffort", session.thinkingEffort.id)
+        }
     }
 
     fun fromJson(o: JSONObject): AgentSession? {
@@ -576,6 +647,8 @@ object AgentSessionCodec {
             lastError = o.optString("lastError").takeIf { it.isNotBlank() },
             version = o.optString("version").takeIf { it.isNotBlank() },
             profile = o.optString("profile").takeIf { it.isNotBlank() },
+            // Unknown or missing ids fall back to DEFAULT; fromId never throws.
+            thinkingEffort = AgentThinkingEffort.fromId(o.optString("thinkingEffort")),
         )
     }
 }

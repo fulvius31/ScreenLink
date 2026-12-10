@@ -2,6 +2,7 @@ package com.sangiorgisrl.screenlink.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -14,7 +15,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.progressSemantics
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Cancel
 import androidx.compose.material.icons.outlined.CheckCircle
@@ -24,9 +24,13 @@ import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.FileUpload
 import androidx.compose.material.icons.outlined.Replay
 import androidx.compose.material.icons.outlined.StopCircle
+import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -40,7 +44,10 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -89,13 +96,19 @@ import kotlinx.coroutines.channels.Channel
 fun TransfersScreen(
     jobs: List<TransferStore.Job>,
     messages: Channel<UiText>,
-    onBack: () -> Unit,
     onCancel: (String) -> Unit,
     onRetry: (String) -> Unit,
     /** Hand the user the file a finished download row copied. */
     onOpen: (String) -> Unit,
     onCancelAll: () -> Unit,
     onClearFinished: () -> Unit,
+    /**
+     * Start a new copy in the given direction. The queue screen is where the user
+     * looks when copies exist, so it is also where they think to start one - and the
+     * bar makes it a top-level destination, so it can no longer be a page with no
+     * way forward.
+     */
+    onStartCopy: (TransferDirection, Long) -> Unit,
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
     val resources = LocalResources.current
@@ -136,14 +149,8 @@ fun TransfersScreen(
                         }
                     }
                 },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(
-                            Icons.AutoMirrored.Outlined.ArrowBack,
-                            contentDescription = stringResource(R.string.action_back),
-                        )
-                    }
-                },
+                // No Up arrow: the copy queue is one of the four destinations the bottom
+                // bar keeps on screen, so it has no parent to go up to.
                 actions = {
                     // Both actions only exist when they can actually do something:
                     // "Stop all" over an idle queue and "Clear" over an empty one are
@@ -171,12 +178,24 @@ fun TransfersScreen(
             )
         },
         snackbarHost = { SnackbarHost(snackbarHostState) },
+        floatingActionButton = {
+            StartCopyFab(
+                // The queue names the machine on every row, so the browser it hands over
+                // to starts on that server instead of asking for it a second time. -1
+                // (an empty queue) keeps the old behaviour: the browser picks.
+                onStartCopy = { direction ->
+                    onStartCopy(direction, TransferQueueView.preferredConnection(jobs, direction))
+                },
+            )
+        },
         containerColor = MaterialTheme.colorScheme.background,
     ) { padding ->
         AdaptiveContent(modifier = Modifier.padding(padding)) { _, contentModifier ->
             LazyColumn(
                 modifier = contentModifier.semantics { paneTitle = resources.getString(R.string.files_transfers) },
-                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 28.dp),
+                // Bottom room for the floating start-copy button, which would
+                // otherwise cover the newest row.
+                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 92.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 if (summary.isEmpty) {
@@ -286,6 +305,72 @@ private fun SectionHeader(text: String, note: String? = null) {
  * the screen the user opened by mistake or after clearing, and it has to say where
  * the copies come from.
  */
+/**
+ * Starting a copy from the queue. Two directions are offered because they are two
+ * different jobs with two different pickers: pushing files the phone holds up to the
+ * server, and pulling files off the server into a device folder.
+ *
+ * Both hand over to the Files screen rather than running a copy from here: the
+ * persistable read/write grant, the destination folder and the queue-start rules all
+ * live there, and a second path that skipped them would produce copies that die on
+ * restart.
+ *
+ * The menu is a plain [DropdownMenu] and NOT an anchored `ExposedDropdownMenuBox`, and
+ * that is a measured fact about the library rather than a preference. In material3
+ * 1.3.2 `menuAnchor` puts its OWN tap handler on whatever widget carries it:
+ * `expandable()` adds a `pointerInput` that waits for the down and the up on
+ * `PointerEventPass.Initial` and then calls the box's `onExpandedChange` - the anchor
+ * type only decides whether the down is consumed, never whether that handler exists
+ * (verified in the bytecode of the resolved artifact). A floating action button already
+ * has a click handler of its own, which fires on the same tap a moment later, on the
+ * Main pass. So the tap opens the menu and closes it again in the same gesture: the
+ * button looks normal, does nothing, and says nothing. Only a widget with no click
+ * handler of its own survives that pattern - which is why every OTHER dropdown in this
+ * app is anchored on a read-only text field and works, while this one, anchored on a
+ * button, was dead. [MenuAnchorGuardTest] keeps the two apart.
+ */
+@Composable
+private fun StartCopyFab(onStartCopy: (TransferDirection) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    // The box is the menu's anchor: it holds nothing but the button, so its bounds are
+    // the button's bounds. A menu that cannot fit under the button is flipped above it
+    // by the library's own position provider.
+    Box {
+        ExtendedFloatingActionButton(
+            onClick = { expanded = !expanded },
+            icon = { Icon(Icons.Outlined.SwapVert, contentDescription = null) },
+            text = {
+                Text(
+                    text = stringResource(R.string.transfers_start_copy),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            },
+        )
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+        ) {
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.files_mode_send)) },
+                leadingIcon = { Icon(Icons.Outlined.FileUpload, contentDescription = null) },
+                onClick = {
+                    expanded = false
+                    onStartCopy(TransferDirection.Upload)
+                },
+            )
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.files_mode_receive)) },
+                leadingIcon = { Icon(Icons.Outlined.FileDownload, contentDescription = null) },
+                onClick = {
+                    expanded = false
+                    onStartCopy(TransferDirection.Download)
+                },
+            )
+        }
+    }
+}
+
 @Composable
 private fun EmptyQueueCard() {
     Card(

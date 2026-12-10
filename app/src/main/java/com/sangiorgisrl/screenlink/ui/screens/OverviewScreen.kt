@@ -189,17 +189,7 @@ private fun OverviewContent(
     when (state) {
         OverviewViewModel.OverviewState.Loading -> {
             Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    CircularProgressIndicator()
-                    Spacer(Modifier.height(16.dp))
-                    Text(
-                        text = connection?.host?.let {
-                            stringResource(R.string.overview_connecting, it)
-                        } ?: stringResource(R.string.overview_connecting_unknown),
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+                ScreenProbeLoading(host = connection?.host)
             }
         }
 
@@ -209,30 +199,7 @@ private fun OverviewContent(
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Icon(
-                    Icons.Outlined.CloudOff,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.size(56.dp),
-                )
-                Spacer(Modifier.height(16.dp))
-                Text(
-                    text = stringResource(R.string.overview_could_not_connect),
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = state.message.rememberResolved(),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(20.dp))
-                Button(onClick = onRetry) {
-                    Icon(Icons.Outlined.Refresh, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text(stringResource(R.string.action_retry))
-                }
+                ScreenProbeError(message = state.message.rememberResolved(), onRetry = onRetry)
             }
         }
 
@@ -266,16 +233,10 @@ private fun ConnectedContent(
     onOpenFiles: () -> Unit,
     onOpenAgents: () -> Unit,
 ) {
+    // The session-name field is this screen's own state: what the user typed is not a
+    // fact about the server, and the shared row is stateless so the same field can sit
+    // on the Terminal tab without carrying text over from here.
     var newSessionName by remember { mutableStateOf("") }
-    var sessionToDelete by remember { mutableStateOf<ScreenSession?>(null) }
-    // Detach asks here too, for the same reason the keyboard key does: the pause button
-    // is one of three identical icon buttons packed at the right edge of the row, and an
-    // accidental tap is nearly silent - the row only swaps its badge - while it kicks the
-    // terminal off whatever display is showing that session, this device or another.
-    // The session is held in state, not just its socket: the body names it, so the
-    // question still says which row it came from after a refresh has re-ordered the list
-    // underneath the dialog (several sessions can be attached at once).
-    var sessionToDetach by remember { mutableStateOf<ScreenSession?>(null) }
 
     LazyColumn(
         modifier = modifier,
@@ -330,129 +291,42 @@ private fun ConnectedContent(
 
         // --- screen availability ----------------------------------------------
         item(key = "screen-status") {
-            if (!state.hasScreen) {
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh), modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(20.dp)) {
-                        Text(
-                            text = stringResource(R.string.overview_screen_missing),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = stringResource(R.string.overview_screen_missing_help),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            } else {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = stringResource(R.string.overview_sessions_title, state.sessions.size),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    TextButton(onClick = onRefresh, enabled = !state.isBusy) {
-                        if (state.isBusy) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp,
-                            )
-                            Spacer(Modifier.width(8.dp))
-                        }
-                        Icon(Icons.Outlined.Refresh, contentDescription = null)
-                        Spacer(Modifier.width(4.dp))
-                        Text(stringResource(R.string.action_refresh))
-                    }
-                }
-            }
+            ScreenAvailability(
+                hasScreen = state.hasScreen,
+                sessionCount = state.sessions.size,
+                isBusy = state.isBusy,
+                onRefresh = onRefresh,
+            )
         }
 
         // --- New session ------------------------------------------------------
         if (state.hasScreen) {
             item(key = "new") {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    OutlinedTextField(
-                        value = newSessionName,
-                        onValueChange = { input ->
-                            newSessionName = input.filter { it.isLetterOrDigit() || it == '-' || it == '_' || it == '.' }
-                                .take(64)
-                        },
-                        modifier = Modifier.weight(1f),
-                        label = { Text(stringResource(R.string.overview_new_session_name)) },
-                        singleLine = true,
-                        shape = MaterialTheme.shapes.large,
-                        enabled = !state.isBusy,
-                    )
-                    FilledTonalButton(
-                        onClick = {
-                            if (newSessionName.isNotBlank() && ScreenCommands.NAME_REGEX.matches(newSessionName)) {
-                                onCreateSession(newSessionName)
-                                newSessionName = ""
-                            }
-                        },
-                        enabled = newSessionName.isNotBlank() && !state.isBusy,
-                        shape = MaterialTheme.shapes.medium,
-                    ) {
-                        Icon(Icons.Outlined.Add, contentDescription = null)
-                        Spacer(Modifier.width(6.dp))
-                        Text(stringResource(R.string.overview_create))
-                    }
-                }
+                NewScreenSessionRow(
+                    name = newSessionName,
+                    onNameChange = { newSessionName = it },
+                    onCreate = onCreateSession,
+                    enabled = !state.isBusy,
+                )
             }
         }
 
         // --- Session rows -----------------------------------------------------
         if (state.hasScreen && state.sessions.isEmpty()) {
-            item(key = "no-sessions") {
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh), modifier = Modifier.fillMaxWidth()) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Icon(
-                            Icons.Outlined.Terminal,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(40.dp),
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        Text(
-                            text = stringResource(R.string.overview_no_sessions),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = stringResource(R.string.overview_no_sessions_help),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
+            item(key = "no-sessions") { NoScreenSessionsCard() }
         }
 
         if (state.hasScreen) {
-            items(state.sessions, key = { it.socket }) { session ->
-                SessionRow(
-                    session = session,
+            item(key = "sessions") {
+                // Attach is this screen's own hand-off: it releases the overview's
+                // tunnel before the terminal opens its own. Detach and Delete stay
+                // behind the shared block's confirmations.
+                ScreenSessionRows(
+                    sessions = state.sessions,
                     enabled = !state.isBusy,
-                    onAttach = { onOpenTerminal("attach", session.socket) },
-                    onDetach = { sessionToDetach = session },
-                    onKill = { sessionToDelete = session },
+                    onAttach = { session -> onOpenTerminal("attach", session.socket) },
+                    onDetach = onDetachSession,
+                    onKill = onKillSession,
                 )
             }
         }
@@ -503,53 +377,6 @@ private fun ConnectedContent(
                 Text(stringResource(R.string.overview_agents))
             }
         }
-    }
-
-    sessionToDelete?.let { session ->
-        AlertDialog(
-            onDismissRequest = { sessionToDelete = null },
-            icon = { Icon(Icons.Outlined.Delete, contentDescription = null) },
-            title = { Text(stringResource(R.string.overview_delete_session_title)) },
-            text = {
-                Text(stringResource(R.string.overview_delete_session_body, session.name, session.socket))
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        onKillSession(session)
-                        sessionToDelete = null
-                    },
-                ) {
-                    Text(stringResource(R.string.action_delete), color = MaterialTheme.colorScheme.error)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { sessionToDelete = null }) {
-                    Text(stringResource(R.string.action_cancel))
-                }
-            },
-        )
-    }
-
-    // The same dialog the keyboard key shows (see [DetachConfirmation]). Only the body
-    // differs: the user is on the row list rather than reading a terminal, the action
-    // lets go of a display of that session (measured: one display, and with several
-    // attached not a caller-chosen one - see ScreenCommands.detachSessionCommand), and
-    // the way back is the play button of its own row. A terminal TAB of that session can
-    // still be open behind this screen, and it drops to "finished" like any other display.
-    sessionToDetach?.let { session ->
-        DetachConfirmation(
-            bodyRes = R.string.detach_confirm_body_overview,
-            // arrayOf(...) rather than a bare value: Kotlin forbids assigning a single
-            // element to a vararg in named form, and the label is worth keeping because
-            // the call also names the two callbacks.
-            bodyArgs = arrayOf(session.name),
-            onConfirm = {
-                onDetachSession(session)
-                sessionToDetach = null
-            },
-            onDismiss = { sessionToDetach = null },
-        )
     }
 }
 
@@ -610,90 +437,5 @@ private fun ServerCard(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun SessionRow(
-    session: ScreenSession,
-    enabled: Boolean,
-    onAttach: () -> Unit,
-    onDetach: () -> Unit,
-    onKill: () -> Unit,
-) {
-    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh), modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = session.name,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    StateBadge(state = session.state)
-                }
-                Text(
-                    text = stringResource(R.string.overview_socket, session.socket),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Spacer(Modifier.width(8.dp))
-            if (session.state == "Attached") {
-                FilledTonalIconButton(onClick = onDetach, enabled = enabled) {
-                    Icon(
-                        Icons.Outlined.Pause,
-                        contentDescription = stringResource(R.string.overview_detach),
-                    )
-                }
-            }
-            FilledTonalIconButton(onClick = onAttach, enabled = enabled) {
-                Icon(
-                    Icons.Outlined.PlayArrow,
-                    contentDescription = stringResource(R.string.overview_attach),
-                )
-            }
-            FilledTonalIconButton(onClick = onKill, enabled = enabled) {
-                Icon(
-                    Icons.Outlined.Delete,
-                    contentDescription = stringResource(R.string.action_delete),
-                    tint = MaterialTheme.colorScheme.error,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun StateBadge(state: String) {
-    val (container, content) = when (state) {
-        "Attached" -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
-        "Detached" -> MaterialTheme.colorScheme.tertiaryContainer to MaterialTheme.colorScheme.onTertiaryContainer
-        else -> MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
-    }
-    // The raw value comes from the server's `screen -ls` output, so it is compared
-    // untranslated and only the label is localized (anything unexpected is shown as-is).
-    val label = when (state) {
-        "Attached" -> stringResource(R.string.state_attached)
-        "Detached" -> stringResource(R.string.state_detached)
-        else -> state
-    }
-    Box(
-        modifier = Modifier
-            .clip(CircleShape)
-            .background(container)
-            .padding(horizontal = 10.dp, vertical = 3.dp),
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            color = content,
-        )
     }
 }

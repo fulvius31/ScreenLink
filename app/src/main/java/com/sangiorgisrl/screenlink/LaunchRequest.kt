@@ -20,7 +20,7 @@ import android.content.Intent
 object LaunchRequest {
 
     /** The screen the app has to put in front of the user for one Intent. */
-    enum class Kind { Home, Share, Terminal, Transfers, Agents }
+    enum class Kind { Home, Share, Terminal, Transfers, Agents, NewConnection }
 
     /** A share-sheet hand-off: another app handing files or text to this one. */
     fun isShare(action: String?): Boolean =
@@ -36,6 +36,7 @@ object LaunchRequest {
         openTerminal: Boolean,
         openTransfers: Boolean,
         openAgents: Boolean = false,
+        newConnection: Boolean = false,
     ): Kind = when {
         // Each notification is a deliberate "come and look at this". The agent
         // notification wins if more than one extra is present, because an agent
@@ -43,6 +44,9 @@ object LaunchRequest {
         openAgents -> Kind.Agents
         openTransfers -> Kind.Transfers
         openTerminal -> Kind.Terminal
+        // The launcher shortcut is as deliberate as a notification tap: it names
+        // the screen it wants instead of "open the app".
+        newConnection -> Kind.NewConnection
         isShare(action) -> Kind.Share
         else -> Kind.Home
     }

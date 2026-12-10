@@ -53,6 +53,8 @@ class SshConnector(
         connection: SshConnection,
         keys: List<SshKeyCredential> = emptyList(),
         timeoutMs: Int = 15_000,
+        smallMss: Boolean = false,
+        postQuantum: Boolean = false,
     ): Session {
         var target = connection
         var confirmed: HostKeyChallenge? = null
@@ -85,7 +87,7 @@ class SshConnector(
         val opened = AtomicReference<Session?>(null)
         try {
             val session = withContext(Dispatchers.IO) {
-                ssh.connect(target, keys, timeoutMs).also { opened.set(it) }
+                ssh.connect(target, keys, timeoutMs, smallMss, postQuantum).also { opened.set(it) }
             }
             val verdict = withContext(Dispatchers.IO) {
                 val fresh = ssh.serverFingerprint(session)

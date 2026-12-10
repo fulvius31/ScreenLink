@@ -138,6 +138,32 @@ class AgentCommandBuilderTest {
     }
 
     @Test
+    fun `Claude carries the thinking effort as an environment level`() {
+        val script = AgentCommandBuilder.claudeStreamJsonScript(
+            workspace = "/srv/app",
+            permissionMode = AgentPermissionMode.ASK,
+            model = null,
+            remoteSessionId = null,
+            newSessionId = "550e8400-e29b-41d4-a716-446655440000",
+            effortLevel = "high",
+        )
+        // The env is resolved before any in-session pick, so a launch level
+        // lands before the first turn.
+        assertTrue(script.contains("'CLAUDE_CODE_EFFORT_LEVEL=high'"))
+
+        // The default level sends nothing: the harness keeps its own setting.
+        val bare = AgentCommandBuilder.claudeStreamJsonScript(
+            workspace = "/srv/app",
+            permissionMode = AgentPermissionMode.ASK,
+            model = null,
+            remoteSessionId = null,
+            newSessionId = "550e8400-e29b-41d4-a716-446655440000",
+            effortLevel = null,
+        )
+        assertFalse(bare.contains("CLAUDE_CODE_EFFORT_LEVEL"))
+    }
+
+    @Test
     fun `OpenCode sources the secret file and never puts it on the command line`() {
         val command = AgentCommandBuilder.openCodeServeScript(
             workspace = "/srv/app",

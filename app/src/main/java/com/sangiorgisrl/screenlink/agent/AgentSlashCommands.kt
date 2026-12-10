@@ -48,6 +48,13 @@ object SlashCommands {
 
     private const val MAX_COMMAND_CHARS = 64
 
+    /**
+     * Measured sizes: the OpenCode set ScreenLink can run is 14 commands, Codex's
+     * is 9, so 16 keeps a bare `/` complete for every harness here while still
+     * bounding what one keystroke can render.
+     */
+    private const val MAX_AUTOCOMPLETE = 16
+
     private data class Spec(
         val name: String,
         val aliases: Set<String>,
@@ -106,6 +113,29 @@ object SlashCommands {
             actions = all(SlashAction.REMOTE),
         ),
         Spec(
+            name = "effort",
+            aliases = emptySet(),
+            descriptionRes = R.string.agent_cmd_effort,
+            takesArgs = true,
+            actions = mapOf(
+                // The v2 turn/start schema carries an `effort` override, and the
+                // launch takes `-c model_reasoning_effort`, so this is a real
+                // protocol value rather than a local guess.
+                AgentHarness.CODEX to SlashAction.REMOTE,
+                // Claude Code implements /effort in its own input processor, the
+                // way it does /compact; its control protocol has no measured
+                // effort subtype, so the CLI answers in its own words.
+                AgentHarness.CLAUDE to SlashAction.FORWARD,
+                // Measured on `opencode v2.4.2`: the catalogue carries
+                // `variants: [{id, settings:{reasoningEffort}}]` per model and
+                // the session's model ref carries the chosen variant, so the
+                // level is a real protocol value. The server validates nothing,
+                // so the app checks the level against the model's own variants
+                // and refuses (never routeMisses) what the catalogue lacks.
+                AgentHarness.OPENCODE to SlashAction.REMOTE,
+            ),
+        ),
+        Spec(
             name = "compact",
             aliases = setOf("summarize"),
             descriptionRes = R.string.agent_cmd_compact,
@@ -115,6 +145,23 @@ object SlashCommands {
                 // the compact_boundary event the protocol parser already shows.
                 AgentHarness.CLAUDE to SlashAction.FORWARD,
                 AgentHarness.OPENCODE to SlashAction.REMOTE,
+            ),
+        ),
+        Spec(
+            name = "btw",
+            aliases = emptySet(),
+            descriptionRes = R.string.agent_cmd_btw,
+            takesArgs = true,
+            actions = mapOf(
+                // Measured, per harness. Claude Code 2.1.289 knows `/btw` itself
+                // ("Ask a quick side question without interrupting the main
+                // conversation"), so its own input processor answers it. OpenCode
+                // implements the command in its client over the v2 `session.generate`
+                // route, which ScreenLink calls the same way. codex-cli 0.173.0 has
+                // no `/btw`: sending the word to the model would only make it guess.
+                AgentHarness.CLAUDE to SlashAction.FORWARD,
+                AgentHarness.OPENCODE to SlashAction.REMOTE,
+                AgentHarness.CODEX to SlashAction.UNSUPPORTED,
             ),
         ),
         Spec(
@@ -169,6 +216,30 @@ object SlashCommands {
             aliases = emptySet(),
             descriptionRes = R.string.agent_cmd_unshare,
             actions = mapOf(AgentHarness.OPENCODE to SlashAction.REMOTE),
+        ),
+        Spec(
+            // ScreenLink's own verb over the harness's job list, like /share is
+            // its own verb over the share route: the OpenCode TUI has no /jobs.
+            // Measured on opencode v2.4.2: GET /api/experimental/job answers
+            // {data:[...]} with 200; a v1 server has no such route.
+            name = "jobs",
+            aliases = setOf("backgrounds"),
+            descriptionRes = R.string.agent_cmd_jobs,
+            actions = mapOf(AgentHarness.OPENCODE to SlashAction.REMOTE),
+        ),
+        Spec(
+            // Measured: POST /api/session/:id/background answers 204 with no body
+            // and is a no-op while the session is idle. Claude Code does know
+            // /background, but its own command "sends this session to the
+            // background and frees the terminal" - a headless ScreenLink session
+            // has no terminal to free, so the harness command cannot do anything.
+            name = "background",
+            aliases = setOf("bg"),
+            descriptionRes = R.string.agent_cmd_background,
+            actions = mapOf(
+                AgentHarness.OPENCODE to SlashAction.REMOTE,
+                AgentHarness.CLAUDE to SlashAction.UNSUPPORTED,
+            ),
         ),
         Spec(
             name = "init",
@@ -249,8 +320,22 @@ object SlashCommands {
      * unsupported commands are excluded: the autocomplete should not advertise
      * a command that can only fail, but typing it still resolves to an
      * explicit "not available" notice instead of "unknown command".
+     *
+     * [unavailable] carries what this **server** has already refused (a route it
+     * does not have). Measured rather than version-guessed, and treated the same way
+     * as a harness-level gap: the suggestion is hidden, the typed command still
+     * answers with the sentence that explains it.
+     *
+     * The list is bounded, but the bound has to stay above the size of a
+     * harness's own supported set: the entries are alphabetical, so a cap below
+     * that set silently hides the tail of it (a bare `/` is a "show me what this
+     * session can do" gesture, and half an answer is a wrong answer).
      */
-    fun autocomplete(harness: AgentHarness, prompt: String): List<SlashCommand> {
+    fun autocomplete(
+        harness: AgentHarness,
+        prompt: String,
+        unavailable: Set<String> = emptySet(),
+    ): List<SlashCommand> {
         val trimmed = prompt.trimStart()
         if (!trimmed.startsWith("/")) return emptyList()
         val body = trimmed.substring(1)
@@ -260,8 +345,12 @@ object SlashCommands {
         val prefix = body.lowercase()
         return forHarness(harness)
             .filter { it.action != SlashAction.UNSUPPORTED }
+            .filter { command ->
+                command.name !in unavailable &&
+                    command.aliases.none { it in unavailable }
+            }
             .filter { it.name.startsWith(prefix) || it.aliases.any { alias -> alias.startsWith(prefix) } }
-            .take(8)
+            .take(MAX_AUTOCOMPLETE)
     }
 
     /**

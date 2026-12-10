@@ -6,9 +6,13 @@ import androidx.lifecycle.viewModelScope
 import com.sangiorgisrl.screenlink.R
 import com.sangiorgisrl.screenlink.ScreenLinkApp
 import com.sangiorgisrl.screenlink.i18n.UiText
+import com.sangiorgisrl.screenlink.data.ConnectionRepository
 import com.sangiorgisrl.screenlink.data.ConnectionValidation
+import com.sangiorgisrl.screenlink.net.ConnectionProbe
+import com.sangiorgisrl.screenlink.net.ProbeResult
 import com.sangiorgisrl.screenlink.data.SshKeyEntity
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -18,12 +22,19 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** Holds the add/edit connection form state and performs validation + persistence. */
-class ConnectionFormViewModel(
+class ConnectionFormViewModel internal constructor(
     application: Application,
     private val connectionId: Long,
+    private val repository: ConnectionRepository,
+    private val io: CoroutineDispatcher,
 ) : AndroidViewModel(application) {
 
-    private val repository = (application as ScreenLinkApp).repository
+    constructor(application: Application, connectionId: Long) : this(
+        application,
+        connectionId,
+        (application as ScreenLinkApp).repository,
+        Dispatchers.IO,
+    )
 
     data class FormState(
         val displayName: String = "",
@@ -58,6 +69,12 @@ class ConnectionFormViewModel(
         val showFieldErrors: Boolean = false,
         val sshKeys: List<SshKeyEntity> = emptyList(),
         val selectedKeyIds: Set<Long> = emptySet(),
+        /** A reachability test is running (TCP + SSH banner, no login). */
+        val isTesting: Boolean = false,
+        /** The last test's message, or null when no test has run. */
+        val testResult: UiText? = null,
+        /** True for a reachable SSH server, false for a failure, null before a test. */
+        val testOk: Boolean? = null,
     ) {
         /** Keep the typed password out of debugger dumps and crash reports. */
         override fun toString(): String =
@@ -67,7 +84,8 @@ class ConnectionFormViewModel(
                 "clearPassword=$clearPassword, hasPinnedKey=$hasPinnedKey, " +
                 "hostKeyForgotten=$hostKeyForgotten, isLoading=$isLoading, error=$error, " +
                 "showFieldErrors=$showFieldErrors, sshKeyCount=${sshKeys.size}, " +
-                "selectedKeyIds=$selectedKeyIds)"
+                "selectedKeyIds=$selectedKeyIds, isTesting=$isTesting, " +
+                "testResult=$testResult, testOk=$testOk)"
     }
 
     private val _state = MutableStateFlow(FormState())
@@ -123,6 +141,63 @@ class ConnectionFormViewModel(
     fun togglePasswordVisibility() = _state.update { it.copy(showPassword = !it.showPassword) }
 
     /**
+     * Check that the typed address is an SSH server before saving.
+     *
+     * Only TCP + the identification line: no credential is read, no host key is
+     * trusted, and the result is phrased in the same terms as the app's other
+     * network failures. The form stays editable either way.
+     */
+    fun testConnection() {
+        val current = _state.value
+        if (current.isTesting) return
+        val port = current.port.toIntOrNull()
+        if (current.host.isBlank() || port == null || port !in 1..65535) {
+            _state.update {
+                it.copy(
+                    testResult = UiText.Resource(R.string.form_test_invalid),
+                    testOk = false,
+                )
+            }
+            return
+        }
+        _state.update { it.copy(isTesting = true, testResult = null, testOk = null) }
+        viewModelScope.launch {
+            val result = withContext(io) {
+                ConnectionProbe.probe(current.host.trim(), port)
+            }
+            val (message, ok) = when (result) {
+                is ProbeResult.Reachable -> UiText.Resource(
+                    R.string.form_test_reachable,
+                    UiText.Literal(result.banner),
+                ) to true
+
+                is ProbeResult.NotSsh -> UiText.Resource(
+                    R.string.form_test_not_ssh,
+                    UiText.Literal(result.banner),
+                ) to false
+
+                ProbeResult.NoBanner -> UiText.Resource(R.string.form_test_no_banner) to false
+                ProbeResult.Refused -> UiText.Resource(R.string.form_test_refused) to false
+                ProbeResult.TimedOut -> UiText.Resource(
+                    R.string.form_test_timeout,
+                    UiText.Literal((ConnectionProbe.DEFAULT_TIMEOUT_MS / 1000).toString()),
+                ) to false
+
+                is ProbeResult.UnknownHost -> UiText.Resource(
+                    R.string.form_test_unknown_host,
+                    UiText.Literal(result.host),
+                ) to false
+
+                is ProbeResult.Failed -> UiText.Resource(
+                    R.string.form_test_failed,
+                    UiText.Literal(result.message),
+                ) to false
+            }
+            _state.update { it.copy(isTesting = false, testResult = message, testOk = ok) }
+        }
+    }
+
+    /**
      * Forget the pinned host key for this connection. The next connection probes the
      * key and asks the user to confirm it again before any credential is sent, which
      * is what a host that really changed needs (a new machine at the same address, a
@@ -132,7 +207,7 @@ class ConnectionFormViewModel(
         if (connectionId == 0L) return
         viewModelScope.launch {
             try {
-                withContext(Dispatchers.IO) { repository.forgetFingerprint(connectionId) }
+                withContext(io) { repository.forgetFingerprint(connectionId) }
                 _state.update {
                     it.copy(
                         hasPinnedKey = false,
@@ -186,7 +261,7 @@ class ConnectionFormViewModel(
             _state.update { it.copy(error = null, showFieldErrors = false, isLoading = true) }
             val s = _state.value
             val id = try {
-                withContext(Dispatchers.IO) {
+                withContext(io) {
                     repository.save(
                         id = connectionId,
                         displayName = s.displayName,

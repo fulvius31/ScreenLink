@@ -2,6 +2,7 @@ package com.sangiorgisrl.screenlink.agent
 
 import org.json.JSONObject
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -190,11 +191,32 @@ class AgentCommandProtocolTest {
 
         assertEquals(
             "/session/ses%201/summarize",
-            OpenCodeProtocol.summarizePath(OpenCodeApiVersion.V1, "ses 1"),
+            OpenCodeProtocol.compactPath(OpenCodeApiVersion.V1, "ses 1"),
+        )
+        // Measured on opencode v2.4.2: compaction is `compact`, and the v2 API has
+        // no `summarize` route at all - calling the v1 name is the 405 this replaces.
+        assertEquals(
+            "/api/session/ses_1/compact",
+            OpenCodeProtocol.compactPath(OpenCodeApiVersion.V2, "ses_1"),
         )
         assertEquals(
             "/session/ses_1/summarize",
-            OpenCodeProtocol.summarizeFallbackPath(OpenCodeApiVersion.V2, "ses_1"),
+            OpenCodeProtocol.compactFallbackPath(OpenCodeApiVersion.V2, "ses_1"),
+        )
+        assertNull(OpenCodeProtocol.compactFallbackPath(OpenCodeApiVersion.V1, "ses_1"))
+        // v2 asks nothing of the caller; v1 needs to know which model summarizes.
+        assertEquals(false, OpenCodeProtocol.compactNeedsModel(OpenCodeApiVersion.V2))
+        assertEquals(true, OpenCodeProtocol.compactNeedsModel(OpenCodeApiVersion.V1))
+        // Measured against the live v2.4.2 server: the route **requires a JSON object**
+        // and answers `400 {"_tag":"InvalidRequestError","message":"Expected object"}`
+        // to a body-less POST, so "no arguments" still has to send `{}`.
+        assertEquals("{}", OpenCodeProtocol.compactBody(OpenCodeApiVersion.V2))
+        assertNull(OpenCodeProtocol.compactBody(OpenCodeApiVersion.V1))
+        assertEquals(
+            listOf("modelID", "providerID"),
+            JSONObject(
+                OpenCodeProtocol.compactBody(OpenCodeApiVersion.V1, "anthropic/claude-sonnet-4.5")!!
+            ).keys().asSequence().sorted().toList(),
         )
         assertEquals(
             "/session/ses_1/share",
@@ -204,6 +226,37 @@ class AgentCommandProtocolTest {
             "/session/ses_1/diff",
             OpenCodeProtocol.diffFallbackPath(OpenCodeApiVersion.V2, "ses_1"),
         )
+    }
+
+    @Test
+    fun `opencode side questions use the transient generate route`() {
+        // session.generate is documented by the server as "generate transient text
+        // from the current session context without modifying the session", which is
+        // exactly the `/btw` contract; v1 has no such route, so it is refused
+        // rather than guessed at.
+        assertEquals(
+            "/api/session/ses_1/generate",
+            OpenCodeProtocol.asidePath(OpenCodeApiVersion.V2, "ses_1"),
+        )
+        assertNull(OpenCodeProtocol.asidePath(OpenCodeApiVersion.V1, "ses_1"))
+
+        val body = JSONObject(OpenCodeProtocol.asideBody("what did we change?"))
+        val prompt = body.getString("prompt")
+        // The instruction the harness's own client sends: answer from context, take
+        // no action. Without it a side question becomes a real turn.
+        assertTrue(prompt.contains("Do not call any tools and do not take any actions."))
+        assertTrue(prompt.contains("quick side question"))
+        assertTrue(prompt.endsWith("what did we change?"))
+
+        assertEquals(
+            "an aside answer",
+            OpenCodeProtocol.asideText(JSONObject("""{"data":{"text":"an aside answer"}}""")),
+        )
+        assertEquals(
+            "bare shape",
+            OpenCodeProtocol.asideText(JSONObject("""{"text":"bare shape"}""")),
+        )
+        assertNull(OpenCodeProtocol.asideText(JSONObject("""{"data":{"text":" "}}""")))
     }
 
     @Test
@@ -314,6 +367,69 @@ class AgentCommandProtocolTest {
         assertEquals(listOf("acme/dup", "acme/gpt", "acme/mini"), models.map { it.ref })
         assertEquals("Acme GPT", models[1].label)
         assertNull(models[2].label)
+        // Nothing here carries variants, so every entry offers none.
+        assertTrue(models.all { it.variants.isEmpty() })
+    }
+
+    @Test
+    fun `effort variants ride the v2 flat catalogue entry`() {
+        // Measured shape on `opencode v2.4.2`: each variant is
+        // `{id, settings: {reasoningEffort}}`; the id is what the session's
+        // model ref carries.
+        val models = OpenCodeProtocol.modelsFromResponse(
+            JSONObject("""{"data":[
+                {"id":"deep","providerID":"homelab","variants":[
+                    {"id":"low","settings":{"reasoningEffort":"low"}},
+                    {"id":"medium","settings":{"reasoningEffort":"medium"}},
+                    {"id":"high","settings":{"reasoningEffort":"high"}}
+                ]},
+                {"id":"flat","providerID":"homelab"},
+                {"id":"broken","providerID":"homelab","variants":[
+                    {"settings":{"reasoningEffort":"high"}},
+                    {"id":"high"},
+                    "not-an-object"
+                ]}
+            ]}""")
+        )
+        val deep = models.first { it.ref == "homelab/deep" }
+        assertEquals(listOf("low", "medium", "high"), deep.variants)
+        // A malformed variant is dropped, not guessed at.
+        assertEquals(listOf("high"), models.first { it.ref == "homelab/broken" }.variants)
+        assertTrue(models.first { it.ref == "homelab/flat" }.variants.isEmpty())
+    }
+
+    @Test
+    fun `the effort variant check only answers what the catalogue offers`() {
+        val model = OpenCodeProtocol.OpenCodeModel(
+            ref = "homelab/qwen",
+            label = null,
+            variants = listOf("low", "medium", "high"),
+        )
+        assertEquals("high", OpenCodeProtocol.effortVariant(model, AgentThinkingEffort.HIGH))
+        assertNull(OpenCodeProtocol.effortVariant(model, AgentThinkingEffort.XHIGH))
+        assertNull(OpenCodeProtocol.effortVariant(model, AgentThinkingEffort.MAX))
+        // A model without variants offers nothing, at any level.
+        val bare = OpenCodeProtocol.OpenCodeModel(ref = "acme/gpt", label = null)
+        for (level in AgentThinkingEffort.offered) {
+            assertNull(OpenCodeProtocol.effortVariant(bare, level))
+        }
+    }
+
+    @Test
+    fun `variant refs and switch bodies carry the variant only when given`() {
+        val ref = OpenCodeProtocol.modelRef("homelab/qwen", "high")
+        assertEquals("homelab", ref?.getString("providerID"))
+        assertEquals("qwen", ref?.getString("id"))
+        assertEquals("high", ref?.getString("variant"))
+        // No variant means the key is absent, so a plain switch drops whatever
+        // variant the session carried - measured, not assumed.
+        assertFalse(OpenCodeProtocol.modelRef("homelab/qwen")?.has("variant") ?: true)
+        assertFalse(OpenCodeProtocol.modelRef("homelab/qwen", "  ")?.has("variant") ?: true)
+
+        val body = JSONObject(OpenCodeProtocol.modelSwitchBody("homelab/qwen", "medium")!!)
+        assertEquals("medium", body.getJSONObject("model").getString("variant"))
+        val bare = JSONObject(OpenCodeProtocol.modelSwitchBody("homelab/qwen")!!)
+        assertFalse(bare.getJSONObject("model").has("variant"))
     }
 
     @Test

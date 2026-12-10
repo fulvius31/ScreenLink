@@ -20,6 +20,14 @@ sealed interface AgentTimelineEntry {
         override val at: Long,
         val text: String,
         val streaming: Boolean,
+        /**
+         * When the most recent delta extended this row, or null when the row
+         * arrived complete and no streaming window was ever observed. The span
+         * from [at] to here is the time this row spent being written; a turn's
+         * generation window is the sum of those spans, so tool runs and approval
+         * waits between rows stay out of the rate.
+         */
+        val lastDeltaAt: Long? = null,
     ) : AgentTimelineEntry
 
     data class ReasoningMessage(
@@ -27,6 +35,8 @@ sealed interface AgentTimelineEntry {
         override val at: Long,
         val text: String,
         val streaming: Boolean,
+        /** As [AssistantMessage.lastDeltaAt]: the row's last observed delta. */
+        val lastDeltaAt: Long? = null,
     ) : AgentTimelineEntry
 
     data class ToolCall(
@@ -77,6 +87,25 @@ sealed interface AgentTimelineEntry {
         val current: String? = null,
     ) : AgentTimelineEntry
 
+    /** A `/btw` side answer: asked from context, never part of the conversation. */
+    data class Aside(
+        override val id: String,
+        override val at: Long,
+        val question: String,
+        val text: String,
+    ) : AgentTimelineEntry
+
+    /**
+     * The background jobs of this session, as last read from the harness. One row at
+     * a time: `/jobs` and every background event refresh it in place instead of
+     * appending another copy of a list that only ever changes.
+     */
+    data class BackgroundJobs(
+        override val id: String,
+        override val at: Long,
+        val jobs: List<AgentBackgroundJob>,
+    ) : AgentTimelineEntry
+
     data class Error(
         override val id: String,
         override val at: Long,
@@ -89,9 +118,12 @@ sealed interface AgentTimelineEntry {
         val status: String,
         val usage: AgentUsage? = null,
         /**
-         * Milliseconds between this turn's first generated text and its end, or
-         * null when the turn produced nothing to time. Derived from the event
-         * timestamps, so replaying the persisted log rebuilds the same number.
+         * Milliseconds this turn spent actually generating: the sum of the spans
+         * its generated rows streamed over, each row contributing its first delta
+         * to its last. Gaps between rows - tool runs, approval waits, harness
+         * overhead - are not the model writing and stay out. Null when the turn
+         * produced nothing observable to time. Derived from the event timestamps,
+         * so replaying the persisted log rebuilds the same number.
          */
         val generationMs: Long? = null,
     ) : AgentTimelineEntry
@@ -113,6 +145,42 @@ data class AgentTimeline(
         get() = entries.any {
             (it is AgentTimelineEntry.AssistantMessage && it.streaming) ||
                 (it is AgentTimelineEntry.ReasoningMessage && it.streaming)
+        }
+
+    /**
+     * The newest turn boundary that reported both the tokens held in context
+     * and the model's window - the pair the context indicator shows. Null when
+     * no turn reported both: a window the harness never named is never guessed,
+     * and no percentage is shown against it.
+     *
+     * A completed compaction retires the reading: once the conversation has
+     * been summarised, the pre-compaction token count no longer describes what
+     * the context holds, so the indicator goes quiet from that moment until a
+     * newer turn reports fresh numbers. Showing a count that stopped being
+     * true is worse than showing none. A compaction still in progress leaves
+     * the last reading up - the context has not shrunk yet.
+     */
+    val latestContextUsage: AgentUsage?
+        get() {
+            for (i in entries.indices.reversed()) {
+                when (val entry = entries[i]) {
+                    is AgentTimelineEntry.Notice ->
+                        if (entry.kind == AgentStatusKind.CLAUDE_COMPACTED ||
+                            entry.kind == AgentStatusKind.OPENCODE_COMPACTED ||
+                            entry.kind == AgentStatusKind.CODEX_COMPACTED
+                        ) {
+                            return null
+                        }
+                    is AgentTimelineEntry.TurnBoundary -> {
+                        val usage = entry.usage
+                        if (usage?.contextTokens != null && (usage.contextWindow ?: 0) > 0) {
+                            return usage
+                        }
+                    }
+                    else -> Unit
+                }
+            }
+            return null
         }
 
     /**
@@ -188,6 +256,34 @@ data class AgentTimeline(
                 arg1 = event.arg1?.let(AgentSanitizer::clean),
                 arg2 = event.arg2?.let(AgentSanitizer::clean),
             )
+            is AgentEvent.Aside -> entries + AgentTimelineEntry.Aside(
+                id = event.eventId,
+                at = event.at,
+                question = AgentSanitizer.clean(event.question),
+                text = AgentSanitizer.clean(event.text),
+            )
+            is AgentEvent.BackgroundJobs -> {
+                // A snapshot, not a stream: refresh the existing row where it stands
+                // so the transcript does not fill up with copies of one list.
+                val index = entries.indexOfLast { it is AgentTimelineEntry.BackgroundJobs }
+                val row = AgentTimelineEntry.BackgroundJobs(
+                    id = event.eventId,
+                    at = event.at,
+                    // The list is remote-authored: bound it like every other remote list.
+                    jobs = event.jobs.take(MAX_BACKGROUND_JOBS).map { job ->
+                        // The command line and the description are text the user
+                        // reads, so they go through the same filter as every other
+                        // piece of harness text. kind/status stay raw: they are
+                        // machine values the row's own logic compares.
+                        job.copy(
+                            title = job.title?.let(AgentSanitizer::clean),
+                            detail = job.detail?.let(AgentSanitizer::clean),
+                        )
+                    },
+                )
+                if (index < 0) entries + row
+                else entries.toMutableList().also { it[index] = row }
+            }
             is AgentEvent.ModelChoices -> entries + AgentTimelineEntry.ModelChoices(
                 id = event.eventId,
                 at = event.at,
@@ -201,11 +297,18 @@ data class AgentTimeline(
                 },
                 current = event.current?.let(AgentSanitizer::clean),
             )
-            is AgentEvent.Error -> entries + AgentTimelineEntry.Error(
-                id = event.eventId,
-                at = event.at,
-                message = AgentSanitizer.clean(event.message),
-            )
+            is AgentEvent.Error -> {
+                // A terminal error means the turn will not continue on this
+                // transport. Settle any partial answer so the screen stops saying
+                // "Streaming…" over text that will never grow; a reconnect can
+                // still extend it from the server's message history.
+                val settled = if (event.terminal) settleStreaming(entries) else entries
+                settled + AgentTimelineEntry.Error(
+                    id = event.eventId,
+                    at = event.at,
+                    message = AgentSanitizer.clean(event.message),
+                )
+            }
             is AgentEvent.TurnFinished -> finishTurn(event)
             // Session identity is metadata, not a visible chat row.
             is AgentEvent.SessionStarted -> entries
@@ -225,7 +328,10 @@ data class AgentTimeline(
         val last = entries.getOrNull(lastIndex)
         if (last is AgentTimelineEntry.AssistantMessage && last.streaming) {
             return entries.toMutableList().also {
-                it[lastIndex] = last.copy(text = appendCapped(last.text, delta))
+                it[lastIndex] = last.copy(
+                    text = appendCapped(last.text, delta),
+                    lastDeltaAt = event.at,
+                )
             }
         }
         return entries + AgentTimelineEntry.AssistantMessage(
@@ -233,12 +339,59 @@ data class AgentTimeline(
             at = event.at,
             text = delta,
             streaming = true,
+            lastDeltaAt = event.at,
         )
     }
+
+    /** Close any still-streaming text rows without adding a turn boundary. */
+    private fun settleStreaming(list: List<AgentTimelineEntry>): List<AgentTimelineEntry> =
+        list.map {
+            when (it) {
+                is AgentTimelineEntry.AssistantMessage ->
+                    if (it.streaming) it.copy(streaming = false) else it
+                is AgentTimelineEntry.ReasoningMessage ->
+                    if (it.streaming) it.copy(streaming = false) else it
+                else -> it
+            }
+        }
 
     private fun appendAssistantMessage(event: AgentEvent.AssistantMessage): List<AgentTimelineEntry> {
         val text = AgentSanitizer.clean(event.text)
         if (text.isEmpty()) return entries
+        // A reconnect snapshot is only the current turn's answer when it is newer
+        // than the newest prompt this device has. A send that failed while the
+        // connection was down leaves its prompt in the transcript but not on the
+        // server; the server's latest answer is then from an earlier turn and must
+        // not be appended after the failed prompt.
+        if (event.history) {
+            // A snapshot's `at` is the SERVER's clock and a local row's `at` is this
+            // device's, so the two cannot be compared: a host a few seconds behind
+            // the phone makes a genuine current answer look like it belongs to an
+            // earlier turn, and a host ahead of it appends an old answer after a
+            // prompt the server never saw. Order by identity instead.
+            val known = entries.indexOfFirst {
+                it is AgentTimelineEntry.AssistantMessage && it.id == event.eventId
+            }
+            if (known >= 0) {
+                // The server still has a message this device already has a row for:
+                // repair that row where it stands, wherever in the transcript it is.
+                val old = entries[known] as AgentTimelineEntry.AssistantMessage
+                val merged = if (text.length >= old.text.length) text else old.text
+                if (merged == old.text && old.streaming == event.streaming) return entries
+                return entries.toMutableList().also {
+                    it[known] = old.copy(text = merged, streaming = event.streaming)
+                }
+            }
+            // A settled answer that is already the newest one in the transcript is a
+            // turn this device saw to its end. The server's "latest" is then from an
+            // earlier turn, which is what a prompt that failed to send leaves behind.
+            val lastAssistant = entries.lastOrNull {
+                it is AgentTimelineEntry.AssistantMessage
+            } as? AgentTimelineEntry.AssistantMessage
+            if (lastAssistant != null && !lastAssistant.streaming && lastAssistant.text == text) {
+                return entries
+            }
+        }
         // Claude sends a streaming delta per content block, then a final assistant
         // envelope that repeats every block. A tool_use block can sit between the
         // text block and the final envelope, so matching only the last entry would
@@ -250,21 +403,42 @@ data class AgentTimeline(
             val old = entries[mergeIndex] as AgentTimelineEntry.AssistantMessage
             val merged = if (text.length >= old.text.length) text else old.text
             return entries.toMutableList().also {
-                it[mergeIndex] = old.copy(text = merged, streaming = false)
+                // A reconnect history snapshot can still be streaming: keep the
+                // flag the server gave it instead of settling a live message.
+                it[mergeIndex] = old.copy(text = merged, streaming = event.streaming)
             }
         }
         // Some harnesses also repeat the final text in their result envelope.
         // Skip it when the most recent assistant message in this turn is the
         // same text, even if a tool result arrived after it.
-        val lastAssistant = lastInTurn<AgentTimelineEntry.AssistantMessage>()
-        if (lastAssistant != null && !lastAssistant.streaming && lastAssistant.text == text) {
-            return entries
+        val lastIndex = lastIndexInTurn<AgentTimelineEntry.AssistantMessage>()
+        val lastAssistant = entries.getOrNull(lastIndex) as? AgentTimelineEntry.AssistantMessage
+        if (lastAssistant != null && !lastAssistant.streaming) {
+            if (lastAssistant.text == text) {
+                // A duplicate final envelope is skipped, but a snapshot that says
+                // the same message is still being written re-opens the row.
+                return if (event.streaming) {
+                    entries.toMutableList().also {
+                        it[lastIndex] = lastAssistant.copy(streaming = true)
+                    }
+                } else {
+                    entries
+                }
+            }
+            // A reconnect snapshot can be longer than a settled local row if the
+            // row was closed before the final text arrived. Extend it in place
+            // rather than appending a second card that repeats the same prefix.
+            if (text.length > lastAssistant.text.length && text.startsWith(lastAssistant.text)) {
+                return entries.toMutableList().also {
+                    it[lastIndex] = lastAssistant.copy(text = text, streaming = event.streaming)
+                }
+            }
         }
         return entries + AgentTimelineEntry.AssistantMessage(
             id = event.eventId,
             at = event.at,
             text = text,
-            streaming = false,
+            streaming = event.streaming,
         )
     }
 
@@ -275,7 +449,10 @@ data class AgentTimeline(
         val last = entries.getOrNull(lastIndex)
         if (last is AgentTimelineEntry.ReasoningMessage && last.streaming) {
             return entries.toMutableList().also {
-                it[lastIndex] = last.copy(text = appendCapped(last.text, delta))
+                it[lastIndex] = last.copy(
+                    text = appendCapped(last.text, delta),
+                    lastDeltaAt = event.at,
+                )
             }
         }
         return entries + AgentTimelineEntry.ReasoningMessage(
@@ -283,6 +460,7 @@ data class AgentTimeline(
             at = event.at,
             text = delta,
             streaming = true,
+            lastDeltaAt = event.at,
         )
     }
 
@@ -469,7 +647,7 @@ data class AgentTimeline(
                 status = status,
                 usage = usage,
                 at = maxOf(last.at, event.at),
-                generationMs = last.generationMs ?: turnGenerationMs(maxOf(last.at, event.at)),
+                generationMs = last.generationMs ?: turnGenerationMs(),
             )
         }
         return settled + AgentTimelineEntry.TurnBoundary(
@@ -479,29 +657,33 @@ data class AgentTimeline(
             // the same sanitizer as other remote text.
             status = AgentSanitizer.clean(event.status, 120),
             usage = event.usage,
-            generationMs = turnGenerationMs(event.at),
+            generationMs = turnGenerationMs(),
         )
     }
 
     /**
-     * How long the turn being closed spent generating: from its first assistant or
-     * reasoning row to [endedAt]. Null when the turn generated no text at all (an
-     * immediate failure, or a turn that only ran tools), because a rate for it
-     * would be a number with nothing behind it.
+     * How long the turn being closed spent generating: the sum of the spans its
+     * generated rows streamed over, each row contributing its first delta to its
+     * last ([AgentTimelineEntry.AssistantMessage.lastDeltaAt] and the reasoning
+     * equivalent). Gaps between rows - a tool run, an approval wait, the harness
+     * settling - are not the model writing and stay out of the window. Null when
+     * no row was observed streaming (an immediate failure, a turn that only ran
+     * tools, or a transcript rebuilt from complete history messages), because a
+     * rate for it would be a number with nothing behind it.
      */
-    private fun turnGenerationMs(endedAt: Long): Long? {
-        var started: Long? = null
+    private fun turnGenerationMs(): Long? {
+        var total = 0L
         for (i in entries.indices.reversed()) {
             val entry = entries[i]
             if (breaksTurn(entry)) break
-            if (entry is AgentTimelineEntry.AssistantMessage ||
-                entry is AgentTimelineEntry.ReasoningMessage
-            ) {
-                started = entry.at
-            }
+            val lastDeltaAt = when (entry) {
+                is AgentTimelineEntry.AssistantMessage -> entry.lastDeltaAt
+                is AgentTimelineEntry.ReasoningMessage -> entry.lastDeltaAt
+                else -> null
+            } ?: continue
+            total += (lastDeltaAt - entry.at).coerceAtLeast(0L)
         }
-        val start = started ?: return null
-        return (endedAt - start).takeIf { it > 0 }
+        return total.takeIf { it > 0L }
     }
 
     /**
@@ -549,6 +731,16 @@ data class AgentTimeline(
             if (entry is T) return entry
         }
         return null
+    }
+
+    /** The same scan, keeping the index so the row can be replaced in place. */
+    private inline fun <reified T : AgentTimelineEntry> lastIndexInTurn(): Int {
+        for (i in entries.indices.reversed()) {
+            val entry = entries[i]
+            if (breaksTurn(entry)) return -1
+            if (entry is T) return i
+        }
+        return -1
     }
 
     /**
@@ -684,12 +876,16 @@ data class AgentTimeline(
      * streaming text block in two when a harness interleaves them with deltas.
      */
     private fun isInformational(entry: AgentTimelineEntry): Boolean =
-        entry is AgentTimelineEntry.Notice || entry is AgentTimelineEntry.ModelChoices
+        entry is AgentTimelineEntry.Notice ||
+            entry is AgentTimelineEntry.ModelChoices ||
+            entry is AgentTimelineEntry.BackgroundJobs ||
+            entry is AgentTimelineEntry.Aside
 
     private fun textSize(entry: AgentTimelineEntry): Int = when (entry) {
         is AgentTimelineEntry.UserMessage -> entry.text.length
         is AgentTimelineEntry.AssistantMessage -> entry.text.length
         is AgentTimelineEntry.ReasoningMessage -> entry.text.length
+        is AgentTimelineEntry.Aside -> entry.question.length + entry.text.length
         is AgentTimelineEntry.ToolCall ->
             (entry.name.length + (entry.input?.length ?: 0) + (entry.output?.length ?: 0))
         is AgentTimelineEntry.Diff -> (entry.path?.length ?: 0) + entry.patch.length
@@ -723,6 +919,11 @@ data class AgentTimeline(
         is AgentTimelineEntry.ModelChoices -> entry.models.sumOf { model ->
             model.id.length + (model.label?.length ?: 0) + (model.description?.length ?: 0)
         } + (entry.current?.length ?: 0)
+        is AgentTimelineEntry.BackgroundJobs -> entry.jobs.sumOf { job ->
+            job.id.length + job.kind.length + job.status.length +
+                (job.title?.length ?: 0) + (job.detail?.length ?: 0) +
+                (job.childSessionId?.length ?: 0)
+        }
         is AgentTimelineEntry.Error -> entry.message.length
         is AgentTimelineEntry.TurnBoundary -> entry.status.length
     }
@@ -741,6 +942,8 @@ data class AgentTimeline(
         const val MAX_FORM_CONDITIONS: Int = 16
         /** Bound one `/models` picker: the harnesses already cap their catalogues. */
         const val MAX_MODEL_CHOICES: Int = 200
+        /** Bound one background-job list: it is remote-authored like every other. */
+        const val MAX_BACKGROUND_JOBS: Int = 100
         /** Display caps for remote-authored approval and form text. */
         const val MAX_APPROVAL_TITLE: Int = 300
         const val MAX_APPROVAL_DESCRIPTION: Int = 4_000

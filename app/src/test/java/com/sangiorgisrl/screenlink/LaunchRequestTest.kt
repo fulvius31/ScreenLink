@@ -134,4 +134,25 @@ class LaunchRequestTest {
             LaunchRequest.classify(action = null, openTerminal = true, openTransfers = true),
         )
     }
+
+    // --- launcher shortcuts --------------------------------------------------
+
+    @Test
+    fun `the new server shortcut opens the connection form`() {
+        assertEquals(
+            LaunchRequest.Kind.NewConnection,
+            LaunchRequest.classify(
+                action = main,
+                openTerminal = false,
+                openTransfers = false,
+                newConnection = true,
+            ),
+        )
+        // Without the extra, the same action stays Home: the shortcut must not
+        // turn every launcher tap into a form.
+        assertEquals(
+            LaunchRequest.Kind.Home,
+            LaunchRequest.classify(action = main, openTerminal = false, openTransfers = false),
+        )
+    }
 }

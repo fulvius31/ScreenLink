@@ -43,8 +43,8 @@ class AgentThroughputTest {
         assertNull(AgentThroughput.estimate(chars = 400, windowMs = 300L), "a 300 ms window is noise")
         assertEquals(25L, AgentThroughput.estimate(chars = 500, windowMs = 5_000L))
 
-        assertNull(AgentThroughput.exact(outputTokens = null, generationMs = 5_000L))
-        assertNull(AgentThroughput.exact(outputTokens = 100L, generationMs = null))
-        assertEquals(20L, AgentThroughput.exact(outputTokens = 100L, generationMs = 5_000L))
+        assertNull(AgentThroughput.exact(generatedTokens = null, generationMs = 5_000L))
+        assertNull(AgentThroughput.exact(generatedTokens = 100L, generationMs = null))
+        assertEquals(20L, AgentThroughput.exact(generatedTokens = 100L, generationMs = 5_000L))
     }
 }

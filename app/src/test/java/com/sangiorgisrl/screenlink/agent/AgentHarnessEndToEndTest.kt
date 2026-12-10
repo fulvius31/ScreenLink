@@ -346,6 +346,41 @@ class AgentHarnessEndToEndTest {
                 }
                 assertNotNull(badCancel)
 
+                // Background work. A shell the harness runs outside any tool call,
+                // a tool that only reports through progress, and the inbox event
+                // that tells the model a background result has arrived. None of
+                // these reached the transcript before, and a child session's text
+                // must never be drawn as this session's answer.
+                awaitEvent(firstEvents, "OpenCode background shell start") {
+                    it is AgentEvent.ToolStarted && it.toolId == "shell:sh1" &&
+                        it.input?.contains("./gradlew build") == true
+                }
+                awaitEvent(firstEvents, "OpenCode tool progress") {
+                    it is AgentEvent.ToolOutput && it.toolId == "tool_bg" &&
+                        it.text.contains("still running in the background")
+                }
+                awaitEvent(firstEvents, "OpenCode background shell end") {
+                    it is AgentEvent.ToolFinished && it.toolId == "shell:sh1" &&
+                        it.exitCode == 0
+                }
+                awaitEvent(firstEvents, "OpenCode inbox notice") {
+                    it is AgentEvent.Status && it.kind == AgentStatusKind.OPENCODE_INBOX_QUEUED
+                }
+                // The inbox event is also the trigger: the job list is re-read on
+                // its own, so the panel shows what is running without a request.
+                awaitEvent(firstEvents, "OpenCode background job snapshot") {
+                    it is AgentEvent.BackgroundJobs &&
+                        it.jobs.any { job -> job.id == "job_shell" && job.isRunning } &&
+                        it.jobs.any { job -> job.childSessionId == "ses_child" }
+                }
+                val firstAssistantText = firstEvents
+                    .filterIsInstance<AgentEvent.AssistantDelta>().map { it.text } +
+                    firstEvents.filterIsInstance<AgentEvent.AssistantMessage>().map { it.text }
+                assertFalse(
+                    firstAssistantText.any { it.contains("CHILD SESSION TEXT") },
+                    "a child session's text leaked into this session: ${firstEvents.describe()}",
+                )
+
                 firstAdapter.respondForm(
                     "frm_hydrated",
                     mapOf(
@@ -460,6 +495,65 @@ class AgentHarnessEndToEndTest {
                     listOf("Mock Model", "Mock Mini"),
                     catalogue.models.map { it.label },
                 )
+
+                // `/compact` must use the route this server actually has. v2.4.2
+                // spells compaction `compact` and has no `summarize` route, so a
+                // call to the v1 name answers HTTP 405 and the command dies.
+                reconnectAdapter.runCommand("compact", "")
+                awaitEvent(reconnectEvents, "OpenCode compaction queued") {
+                    it is AgentEvent.Status && it.kind == AgentStatusKind.OPENCODE_COMPACTING
+                }
+                awaitState(openCodeState) { state ->
+                    state.optJSONArray("compacts")?.length()?.let { it > 0 } == true
+                }.let(::assertNotNull)
+
+                // `/btw` answers from the session's context without starting a turn,
+                // so it arrives as an aside and the server sees the no-action
+                // instruction that keeps it a side question rather than a turn.
+                reconnectAdapter.runCommand("btw", "what did we just change?")
+                val aside = awaitEvent(reconnectEvents, "OpenCode side answer") {
+                    it is AgentEvent.Aside
+                } as AgentEvent.Aside
+                assertEquals("what did we just change?", aside.question)
+                assertEquals("aside answer from the mock", aside.text)
+                awaitState(openCodeState) { state ->
+                    val asked = state.optJSONArray("asides")?.optJSONObject(0)?.optString("prompt")
+                    asked != null && asked.contains("Do not call any tools")
+                }.let(::assertNotNull)
+                // A side question is not a turn: no execution events may follow it.
+                assertFalse(
+                    reconnectEvents.any { it is AgentEvent.TurnFinished && it.at >= aside.at },
+                    "a side question must not produce a turn: ${reconnectEvents.describe()}",
+                )
+
+                // `/jobs` reads the harness's own background list: an experimental
+                // route, so the transcript must show what the server actually
+                // answers, and a cancel has to reach the server rather than just
+                // grey out a row.
+                reconnectAdapter.runCommand("jobs", "")
+                val snapshot = awaitEvent(reconnectEvents, "OpenCode job list") {
+                    it is AgentEvent.BackgroundJobs
+                } as AgentEvent.BackgroundJobs
+                assertEquals(listOf("job_shell", "job_sub"), snapshot.jobs.map { it.id })
+                assertEquals("subagent", snapshot.jobs[1].kind)
+
+                reconnectAdapter.runCommand("background", "")
+                awaitState(openCodeState) { state ->
+                    state.optJSONArray("backgrounds")?.length()?.let { it > 0 } == true
+                }.let(::assertNotNull)
+
+                reconnectAdapter.cancelBackgroundJob("job_shell")
+                awaitState(openCodeState) { state ->
+                    state.optJSONArray("job_cancels")?.let { ids ->
+                        (0 until ids.length()).any { i -> ids.optString(i) == "job_shell" }
+                    } == true
+                }.let(::assertNotNull)
+                // The row changes because the server answered, not because the tap
+                // assumed it: the refreshed snapshot carries the cancelled state.
+                awaitEvent(reconnectEvents, "OpenCode job list after cancel") {
+                    it is AgentEvent.BackgroundJobs &&
+                        it.jobs.any { job -> job.id == "job_shell" && job.status == "cancelled" }
+                }
 
                 reconnectAdapter.cancelForm("frm_reconnect")
                 awaitState(openCodeState) { state ->

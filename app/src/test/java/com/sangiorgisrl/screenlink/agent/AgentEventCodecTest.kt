@@ -16,6 +16,36 @@ class AgentEventCodecTest {
     }
 
     @Test
+    fun `a background-job snapshot round-trips with its unknown kind`() {
+        val event = AgentEvent.BackgroundJobs(
+            eventId = "jobs-1",
+            at = 30,
+            jobs = listOf(
+                AgentBackgroundJob(
+                    id = "job-1",
+                    kind = "shell",
+                    status = "running",
+                    title = "Build",
+                    detail = "./gradlew build",
+                    startedAt = 1700000000000L,
+                ),
+                AgentBackgroundJob(
+                    id = "job-2",
+                    kind = "subagent",
+                    status = "completed",
+                    childSessionId = "ses-child",
+                    completedAt = 2L,
+                ),
+                // A kind from a newer server has to survive persistence too: the
+                // transcript is re-read on restart, and a dropped job would hide
+                // work that is still running.
+                AgentBackgroundJob(id = "job-3", kind = "music", status = "paused"),
+            ),
+        )
+        assertEquals(event, roundTrip(event))
+    }
+
+    @Test
     fun `user and assistant text round-trip`() {
         val user = AgentEvent.UserMessage(eventId = "u1", at = 10, text = "hello")
         assertEquals(user, roundTrip(user))
@@ -23,6 +53,23 @@ class AgentEventCodecTest {
         assertEquals(assistant, roundTrip(assistant))
         val reasoning = AgentEvent.ReasoningMessage(eventId = "r1", at = 12, text = "why")
         assertEquals(reasoning, roundTrip(reasoning))
+    }
+
+    @Test
+    fun `a reconnect history snapshot keeps its streaming flag across a restart`() {
+        val streaming = AgentEvent.AssistantMessage(
+            eventId = "msg_history",
+            at = 13,
+            text = "half an answer",
+            streaming = true,
+            history = true,
+        )
+        val decoded = roundTrip(streaming) as AgentEvent.AssistantMessage
+        assertTrue(decoded.streaming)
+        assertTrue(decoded.history)
+        assertEquals("half an answer", decoded.text)
+        val settled = AgentEvent.AssistantMessage(eventId = "msg_done", at = 14, text = "done")
+        assertFalse((roundTrip(settled) as AgentEvent.AssistantMessage).streaming)
     }
 
     @Test
@@ -102,6 +149,37 @@ class AgentEventCodecTest {
     }
 
     @Test
+    fun `a split reasoning count survives persistence so replays keep the rate`() {
+        // The exact rate is recomputed from the persisted boundary on every
+        // replay, so the reasoning half of the numerator has to round-trip: a
+        // restart that dropped it would silently slow every thinking turn down.
+        val event = AgentEvent.TurnFinished(
+            eventId = "t2",
+            at = 60,
+            status = "completed",
+            usage = AgentUsage(
+                inputTokens = 500,
+                outputTokens = 200,
+                reasoningTokens = 800,
+                contextTokens = 700,
+                contextWindow = 258_000,
+            ),
+        )
+        val decoded = roundTrip(event) as AgentEvent.TurnFinished
+        assertEquals(event.usage, decoded.usage)
+        assertEquals(1_000L, decoded.usage!!.generationTokens)
+        // A boundary without the split keeps reporting null, not zero.
+        val plain = AgentEvent.TurnFinished(
+            eventId = "t3",
+            at = 70,
+            status = "completed",
+            usage = AgentUsage(outputTokens = 42),
+        )
+        val plainDecoded = roundTrip(plain) as AgentEvent.TurnFinished
+        assertNull(plainDecoded.usage!!.reasoningTokens)
+    }
+
+    @Test
     fun `a user-cancelled form resolution keeps its cancelled flag`() {
         val event = AgentEvent.ApprovalResolved(
             eventId = "cancelled",
@@ -124,6 +202,20 @@ class AgentEventCodecTest {
         )
         val decoded = roundTrip(event) as AgentEvent.ApprovalResolved
         assertNull(decoded.decision)
+    }
+
+    @Test
+    fun `a side answer round-trips with its question`() {
+        // A /btw answer is in the transcript but was never part of the conversation,
+        // so both halves have to survive the log: an answer without its question is
+        // unreadable.
+        val event = AgentEvent.Aside(
+            eventId = "aside-1",
+            at = 41,
+            question = "what changed?",
+            text = "only the mock server",
+        )
+        assertEquals(event, roundTrip(event))
     }
 
     @Test
@@ -437,6 +529,7 @@ class AgentEventCodecTest {
             workspace = "/srv/app",
             model = "claude-test",
             permissionMode = AgentPermissionMode.PLAN,
+            thinkingEffort = AgentThinkingEffort.HIGH,
             remoteSessionId = "remote-1",
             title = "Claude Code",
             status = AgentSessionStatus.WAITING_APPROVAL,
@@ -448,6 +541,33 @@ class AgentEventCodecTest {
         )
         val json = AgentSessionCodec.toJson(session)
         assertEquals(session, AgentSessionCodec.fromJson(json))
+    }
+
+    @Test
+    fun `the default effort level is not written to storage`() {
+        // DEFAULT means "no choice was made", so the key stays absent and an
+        // older reader (or a hand-edited file) never sees a level it must guess.
+        val json = AgentSessionCodec.toJson(
+            AgentSession(
+                id = "session-1",
+                connectionId = 7,
+                connectionName = "build box",
+                harness = AgentHarness.OPENCODE,
+                workspace = "/srv/app",
+                model = null,
+                permissionMode = AgentPermissionMode.ASK,
+                remoteSessionId = null,
+                title = "OpenCode",
+                status = AgentSessionStatus.IDLE,
+                createdAt = 100,
+                updatedAt = 200,
+            )
+        )
+        assertFalse(json.has("thinkingEffort"))
+        assertEquals(
+            AgentThinkingEffort.DEFAULT,
+            AgentSessionCodec.fromJson(json)?.thinkingEffort,
+        )
     }
 
     @Test
@@ -488,5 +608,21 @@ class AgentEventCodecTest {
     fun `malformed or unknown lines are ignored`() {
         assertNull(AgentEventCodec.fromJson("not json"))
         assertNull(AgentEventCodec.fromJson("""{"kind":"future_event"}"""))
+    }
+
+    @Test
+    fun `context usage round-trips`() {
+        val turn = AgentEvent.TurnFinished(
+            eventId = "t1",
+            at = 52,
+            status = "completed",
+            usage = AgentUsage(
+                inputTokens = 10,
+                outputTokens = 4,
+                contextTokens = 6_271,
+                contextWindow = 258_400,
+            ),
+        )
+        assertEquals(turn, roundTrip(turn))
     }
 }

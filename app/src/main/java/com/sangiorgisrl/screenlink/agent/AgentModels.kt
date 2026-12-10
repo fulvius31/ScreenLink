@@ -73,6 +73,44 @@ enum class AgentPermissionMode(
     }
 }
 
+/**
+ * How much internal reasoning a harness is asked to do before it answers.
+ *
+ * The ladder is the common one across Codex, Claude Code and OpenCode. The
+ * harness decides which levels its current model actually advertises: an
+ * unsupported level is clamped or rejected by the harness, never guessed here.
+ * [DEFAULT] sends nothing, so the model keeps its own setting.
+ */
+enum class AgentThinkingEffort(
+    val id: String,
+    @StringRes val labelRes: Int,
+) {
+    DEFAULT("default", R.string.agent_effort_default),
+    LOW("low", R.string.agent_effort_low),
+    MEDIUM("medium", R.string.agent_effort_medium),
+    HIGH("high", R.string.agent_effort_high),
+    XHIGH("xhigh", R.string.agent_effort_xhigh),
+    MAX("max", R.string.agent_effort_max);
+
+    /** The value a harness expects; null leaves the choice to the harness. */
+    val wire: String? get() = if (this == DEFAULT) null else id
+
+    companion object {
+        /** Levels a picker offers, in increasing order; [DEFAULT] is the "no choice" row. */
+        val offered: List<AgentThinkingEffort>
+            get() = entries.filter { it != DEFAULT }
+
+        fun fromId(id: String?): AgentThinkingEffort =
+            entries.firstOrNull { it.id == id?.trim()?.lowercase() } ?: DEFAULT
+
+        /** A non-default level, or null for blank/unknown values. */
+        fun wireOrNull(value: String?): AgentThinkingEffort? =
+            entries.firstOrNull {
+                it != DEFAULT && it.id == value?.trim()?.lowercase()
+            }
+    }
+}
+
 /** Lifecycle of one app-side agent session. */
 enum class AgentSessionStatus(
     val id: String,
@@ -90,6 +128,14 @@ enum class AgentSessionStatus(
     val isLive: Boolean
         get() = this == CONNECTING || this == CONNECTED || this == RUNNING ||
             this == WAITING_APPROVAL || this == IDLE
+
+    /**
+     * Work is happening, or is about to: what a badge may honestly call "running".
+     * A harness that is merely attached ([CONNECTED], [IDLE]) is reachable but doing
+     * nothing, and counting it would make the bar report work that is not there.
+     */
+    val isWorking: Boolean
+        get() = this == CONNECTING || this == RUNNING || this == WAITING_APPROVAL
 
     companion object {
         fun fromId(id: String): AgentSessionStatus =
@@ -136,8 +182,15 @@ data class AgentSession(
      * has no `--profile` flag.
      */
     val profile: String? = null,
+    /**
+     * The reasoning depth this session asks for. [AgentThinkingEffort.DEFAULT]
+     * sends nothing, so the harness keeps its own setting; every other level is
+     * forwarded to the harness at launch and on the mid-session switch.
+     */
+    val thinkingEffort: AgentThinkingEffort = AgentThinkingEffort.DEFAULT,
 ) {
     val isLive: Boolean get() = status.isLive
+    val isWorking: Boolean get() = status.isWorking
 }
 
 /** Whether a server request is a permission decision, a structured question, or an OpenCode form. */
@@ -163,6 +216,58 @@ data class AgentModelChoice(
     val label: String? = null,
     val description: String? = null,
 )
+
+/**
+ * One background job of a session, as OpenCode's `job.list` reports it
+ * (`{id, sessionID, status, title?, time:{started, completed?}, kind}` plus the
+ * kind-specific fields).
+ *
+ * [kind] is kept as the server's word (`shell`, `subagent`, `codemode`, `image`,
+ * `video`, or anything a newer server adds) rather than an enum: dropping a kind
+ * the app does not know would hide work that is running on the user's box.
+ */
+data class AgentBackgroundJob(
+    val id: String,
+    val kind: String,
+    val status: String,
+    val title: String? = null,
+    /** The command of a shell job, or the agent of a subagent job. */
+    val detail: String? = null,
+    /** A subagent job runs in a child session; this is that session's id. */
+    val childSessionId: String? = null,
+    val startedAt: Long? = null,
+    val completedAt: Long? = null,
+) {
+    /** Still going, so the row gets a spinner and a Cancel action. */
+    val isRunning: Boolean get() = status == "running"
+
+    /**
+     * The kind as a word the user knows. Unknown kinds keep the generic label
+     * rather than the server's raw token: the job is still listed, but a made-up
+     * word in the middle of a translated UI helps nobody.
+     */
+    @get:StringRes
+    val kindLabelRes: Int
+        get() = when (kind) {
+            "shell" -> R.string.agent_job_kind_shell
+            "subagent" -> R.string.agent_job_kind_subagent
+            "image" -> R.string.agent_job_kind_image
+            "video" -> R.string.agent_job_kind_video
+            "codemode" -> R.string.agent_job_kind_codemode
+            else -> R.string.agent_job_kind_unknown
+        }
+
+    /** Same rule for the state word; the raw value stays available in details. */
+    @get:StringRes
+    val statusLabelRes: Int
+        get() = when (status) {
+            "running" -> R.string.agent_job_status_running
+            "completed" -> R.string.agent_job_status_completed
+            "error" -> R.string.agent_job_status_error
+            "cancelled" -> R.string.agent_job_status_cancelled
+            else -> R.string.agent_job_status_unknown
+        }
+}
 
 /**
  * A Codex request_user_input question. Codex supports one to three questions per
@@ -292,6 +397,7 @@ enum class ApprovalDecision(val wire: String) {
 enum class AgentStatusKind(@StringRes val textRes: Int) {
     CODEX_TURN_STARTED(R.string.agent_status_codex_turn_started),
     CODEX_THREAD_STATUS(R.string.agent_status_codex_thread),
+    CODEX_COMPACTED(R.string.agent_status_codex_compacted),
     CODEX_RETRY(R.string.agent_status_codex_retry),
     CODEX_ELICITATION_DECLINED(R.string.agent_status_codex_elicitation_declined),
     CODEX_USER_INPUT_UNSUPPORTED(R.string.agent_status_codex_user_input_unsupported),
@@ -315,12 +421,23 @@ enum class AgentStatusKind(@StringRes val textRes: Int) {
     OPENCODE_V1_PLAN(R.string.agent_status_opencode_v1_plan),
     OPENCODE_V1_EDIT(R.string.agent_status_opencode_v1_edit),
     OPENCODE_FORM_UNSUPPORTED(R.string.agent_status_opencode_form_unsupported),
+    /** Background work finished and is queued for the agent to read. */
+    OPENCODE_INBOX_QUEUED(R.string.agent_status_opencode_inbox_queued),
+    /** The queued background result was handed to the agent as a new turn input. */
+    OPENCODE_INBOX_DELIVERED(R.string.agent_status_opencode_inbox_delivered),
+    /** A queued background report was dropped before the agent read it. */
+    OPENCODE_INBOX_CANCELLED(R.string.agent_status_opencode_inbox_cancelled),
+    /** This server has no job list, so /jobs and the panel have nothing to show. */
+    OPENCODE_JOBS_UNSUPPORTED(R.string.agent_status_opencode_jobs_unsupported),
+    /** /jobs asked, and the harness answered "nothing is running". */
+    SLASH_JOBS_NONE(R.string.agent_slash_jobs_none),
     APPROVAL_RESOLVED(R.string.agent_approval_resolved),
     APPROVAL_CLEARED(R.string.agent_approval_cleared),
     PROCESS_ENDED(R.string.agent_status_process_ended),
     SLASH_UNKNOWN(R.string.agent_slash_unknown),
     SLASH_UNSUPPORTED(R.string.agent_slash_unsupported),
     SLASH_MODEL_SWITCHED(R.string.agent_slash_model_switched),
+    SLASH_EFFORT_SWITCHED(R.string.agent_slash_effort_switched),
     SLASH_MODE_SWITCHED(R.string.agent_slash_mode_switched),
     SLASH_SHARE_LINK(R.string.agent_slash_share_link),
     SLASH_DIFF_COUNT(R.string.agent_slash_diff_count),
@@ -331,8 +448,44 @@ enum class AgentStatusKind(@StringRes val textRes: Int) {
 data class AgentUsage(
     val inputTokens: Long? = null,
     val outputTokens: Long? = null,
+    /**
+     * Reasoning (thinking) tokens the harness reports as a count separate from
+     * [outputTokens]. OpenCode splits them: its `tokens.output` is the visible
+     * answer while `tokens.reasoning` is the model's hidden thinking, and the
+     * two are summed apart. Null means the harness folds thinking into
+     * [outputTokens] (or reports no split at all), so nothing extra is added.
+     */
+    val reasoningTokens: Long? = null,
     val costUsd: Double? = null,
-)
+    /**
+     * How many tokens the model's context held on its last call, as the harness
+     * reports it. Each harness counts this its own way (Codex: the last call's
+     * total; Anthropic-shaped APIs: input plus both cache buckets) - the field
+     * only ever carries what was measured, never an estimate.
+     */
+    val contextTokens: Long? = null,
+    /**
+     * The model's context window in tokens, when the harness or its model
+     * catalogue reports one. Null means "not reported", which is different
+     * from zero: the percentage must not be invented for it.
+     */
+    val contextWindow: Long? = null,
+) {
+    /**
+     * The tokens this turn generated: the completion count plus the reasoning
+     * count when the harness reports the two apart. This is the numerator the
+     * tok/s rate divides by the writing window, and it has to match what that
+     * window spans - the window covers the answer rows and the reasoning rows
+     * alike, so a harness that splits reasoning out has to have it counted
+     * here or every thinking turn is silently reported as slower than it was.
+     * Null exactly when [outputTokens] is null: a rate with no tokens to divide.
+     */
+    val generationTokens: Long?
+        get() {
+            val out = outputTokens ?: return null
+            return if (reasoningTokens != null) out + reasoningTokens else out
+        }
+}
 
 /** Tool-call presentation metadata. */
 data class AgentToolInfo(
@@ -368,6 +521,20 @@ sealed interface AgentEvent {
         override val eventId: String = newId(),
         override val at: Long = System.currentTimeMillis(),
         val text: String,
+        /**
+         * True when this is a snapshot of a message the server is still writing.
+         * The normal final envelope leaves this false; the reconnect history
+         * reader sets it when the server has not reported the message completed,
+         * so the partial answer does not look settled.
+         */
+        val streaming: Boolean = false,
+        /**
+         * True when this event came from the reconnect history read rather than
+         * the live stream. The timeline uses it to ignore an answer that belongs
+         * to a turn before the user's newest local prompt (for example a send
+         * that failed while the connection was down).
+         */
+        val history: Boolean = false,
     ) : AgentEvent
 
     data class ReasoningDelta(
@@ -455,6 +622,30 @@ sealed interface AgentEvent {
         val models: List<AgentModelChoice>,
         /** The model the harness reports as active, when it reports one. */
         val current: String? = null,
+    ) : AgentEvent
+
+    /**
+     * The session's background jobs, read from the harness when the transcript needs
+     * to say what is still running. It is a snapshot row, not a turn: it replaces the
+     * previous one instead of appending, and it must not move the session status.
+     */
+    data class BackgroundJobs(
+        override val eventId: String = newId(),
+        override val at: Long = System.currentTimeMillis(),
+        val jobs: List<AgentBackgroundJob>,
+    ) : AgentEvent
+
+    /**
+     * A side question answered with `/btw`. The harness answers from the session's
+     * context **without adding the exchange to the conversation**, so the answer is
+     * not an assistant message: showing it as one would claim a turn that never
+     * happened, and the model never saw the question either.
+     */
+    data class Aside(
+        override val eventId: String = newId(),
+        override val at: Long = System.currentTimeMillis(),
+        val question: String,
+        val text: String,
     ) : AgentEvent
 
     data class Status(

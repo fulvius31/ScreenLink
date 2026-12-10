@@ -78,6 +78,23 @@ object TransferQueueView {
         else -> badge.count.toString()
     }
 
+    /**
+     * The server a new copy in [direction] most likely belongs to: the one the queue's
+     * newest row for that direction used, falling back to the newest row of any
+     * direction. -1 when the queue names no server at all, which is the honest answer
+     * for an empty queue: the browser then asks, as it always did.
+     *
+     * This exists because the queue screen names the machine on every row, yet its own
+     * **Copy files** button opened a browser with no server selected - so the person who
+     * just watched ten files go to `lab` had to pick `lab` again.
+     */
+    fun preferredConnection(jobs: List<TransferStore.Job>, direction: TransferDirection): Long =
+        // The store publishes rows in the order they were enqueued, so the last row
+        // matching the direction is the newest one.
+        jobs.lastOrNull { it.direction == direction }?.connectionId
+            ?: jobs.lastOrNull()?.connectionId
+            ?: -1L
+
     /** The two bands the queue screen shows, each in its own order. */
     data class Sections(
         val active: List<TransferStore.Job>,

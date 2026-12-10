@@ -41,20 +41,20 @@ class FriendlySshErrorTest {
         // say which address was tried - otherwise the user cannot tell whether the
         // edit took effect or the new address is simply unreachable.
         assertEquals(
-            UiText.Resource(R.string.err_timeout_endpoint, UiText.Literal("10.8.0.5:22")),
-            friendlySshError(SocketTimeoutException(), "10.8.0.5:22"),
+            UiText.Resource(R.string.err_timeout_endpoint, UiText.Literal("192.0.2.5:22")),
+            friendlySshError(SocketTimeoutException(), "192.0.2.5:22"),
         )
         assertEquals(
-            UiText.Resource(R.string.err_timeout_endpoint, UiText.Literal("10.8.0.5:22")),
+            UiText.Resource(R.string.err_timeout_endpoint, UiText.Literal("192.0.2.5:22")),
             friendlySshError(
                 JSchException("Session.connect: java.net.SocketTimeoutException: Connect timed out"),
-                "10.8.0.5:22",
+                "192.0.2.5:22",
             ),
         )
         // Non-timeout failures keep their own message, endpoint or not.
         assertEquals(
             UiText.Resource(R.string.err_auth_failed),
-            friendlySshError(JSchException("Auth fail"), "10.8.0.5:22"),
+            friendlySshError(JSchException("Auth fail"), "192.0.2.5:22"),
         )
     }
 

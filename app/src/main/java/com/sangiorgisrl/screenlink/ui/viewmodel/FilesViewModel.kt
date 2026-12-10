@@ -55,6 +55,13 @@ import kotlinx.coroutines.withContext
 class FilesViewModel(
     application: Application,
     initialConnectionId: Long,
+    /**
+     * Which half of the copy screen to open on, when the caller knows. The queue
+     * screen starts a copy from its own button and says which way; the share sheet
+     * and the connection overview do not have an opinion, and then the default
+     * stands.
+     */
+    initialMode: TransferDirection? = null,
 ) : AndroidViewModel(application) {
 
     private val app = application as ScreenLinkApp
@@ -113,7 +120,10 @@ class FilesViewModel(
     )
 
     private val _state = MutableStateFlow(
-        UiState(connectionId = if (initialConnectionId > 0L) initialConnectionId else -1L),
+        UiState(
+            connectionId = if (initialConnectionId > 0L) initialConnectionId else -1L,
+            mode = initialMode ?: TransferDirection.Upload,
+        ),
     )
     val state: StateFlow<UiState> = _state.asStateFlow()
 

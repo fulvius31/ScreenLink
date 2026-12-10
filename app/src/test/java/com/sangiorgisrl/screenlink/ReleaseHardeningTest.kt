@@ -202,7 +202,10 @@ class ReleaseHardeningTest {
         ).readText()
         assertTrue(key.contains("SaveOutcome.Failed"))
         assertTrue(key.contains("repository.saveKey("))
-        assertTrue(key.contains("withContext(Dispatchers.IO)"))
+        // Generation and save run on an injected IO dispatcher; the public
+        // (Application) constructor is what binds it to Dispatchers.IO.
+        assertTrue(key.contains("withContext(io)"))
+        assertTrue(key.contains("Dispatchers.IO"))
     }
 
     @Test

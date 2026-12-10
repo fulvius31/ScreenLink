@@ -40,6 +40,13 @@
 
     <!-- ================= home ================= -->
     <string name="home_title">Connessioni</string>
+    <!-- The bottom bar's own labels. Deliberately shorter than the screen
+         titles above: the bar divides its width four ways, and a label that
+         does not fit on one line makes the pill uneven for that item only. -->
+    <string name="nav_home">Connessioni</string>
+    <string name="nav_terminal">Terminale</string>
+    <string name="nav_transfers">Copie</string>
+    <string name="nav_agents">Agenti</string>
     <string name="home_tagline">Sessioni GNU Screen, via SSH</string>
     <plurals name="home_saved_count">
         <item quantity="one">%1$d salvata · tocca per connettere</item>
@@ -47,6 +54,19 @@
         <item quantity="other">%1$d salvate · tocca per connettere</item>
     </plurals>
     <string name="home_manage_keys">Gestisci le chiavi SSH</string>
+    <string name="settings_title">Impostazioni</string>
+    <string name="settings_open">Impostazioni</string>
+    <string name="settings_vpn_safe_title">SSH degli agenti in base alla rete</string>
+    <string name="settings_vpn_safe_summary">Scegli come ScreenLink adatta la connessione SSH dell\'agente AI alla rete corrente. Il Wi-Fi ha spazio per lo scambio di chiavi post-quantistico e per i pacchetti normali; i dati mobili usano MSS e pacchetti di canale più piccoli, che sopravvivono a un tunnel VPN.</string>
+    <string name="settings_vpn_safe_auto">Automatico</string>
+    <string name="settings_vpn_safe_auto_detail">Wi-Fi: scambio di chiavi post-quantistico, nessun limite MSS. Dati mobili: curve25519, limite MSS e pacchetti di canale piccoli.</string>
+    <string name="settings_vpn_safe_always">Sempre sicuro per VPN</string>
+    <string name="settings_vpn_safe_always_detail">Usa il limite MSS e pacchetti di canale piccoli su ogni rete, anche quando il Wi-Fi è attivo ma la VPN passa dai dati mobili. Più lento, ma più sicuro dietro una VPN.</string>
+    <string name="settings_vpn_safe_never">Mai</string>
+    <string name="settings_vpn_safe_never_detail">Nessun limite MSS né pacchetti piccoli. Le connessioni su dati mobili possono bloccarsi di nuovo.</string>
+    <string name="settings_post_quantum_title">SSH post-quantistico su Wi-Fi</string>
+    <string name="settings_post_quantum_summary">Offri lo scambio di chiavi ibrido ML-KEM quando il telefono è su Wi-Fi. Viene saltato sui dati mobili perché il suo handshake più grande non entra in quei percorsi.</string>
+    <string name="settings_note">Le modifiche si applicano alla prossima connessione.</string>
     <string name="home_open_terminal">Apri il terminale</string>
     <plurals name="home_running_sessions">
         <item quantity="one">%1$d sessione in esecuzione · tocca per rientrare</item>
@@ -69,10 +89,8 @@
         <item quantity="many">%1$d copie non sono terminate · tocca per vedere</item>
         <item quantity="other">%1$d copie non sono terminate · tocca per vedere</item>
     </plurals>
-    <string name="home_recent_sessions">Sessioni recenti</string>
     <string name="home_mode_screen">GNU Screen</string>
     <string name="home_mode_shell">Shell SSH</string>
-    <string name="home_remove_from_recents">Togli dalle recenti</string>
     <string name="home_search_hint">Cerca per nome, host o utente</string>
     <string name="home_search">Cerca</string>
     <string name="home_screen_label">screen · %1$s</string>
@@ -207,6 +225,19 @@
     <string name="err_host_not_found_plain">Host non trovato</string>
     <string name="err_timeout">Connessione scaduta</string>
     <string name="err_timeout_endpoint">Timeout durante la connessione a %1$s. Controlla l\'indirizzo e che l\'host sia raggiungibile da questa rete.</string>
+    <string name="err_timeout_no_vpn">Timeout durante la connessione a %1$s. Su questo telefono non è attivo nessun tunnel VPN, quindi la connessione è uscita dalla rete ordinaria, dove quell\'indirizzo non risponde.</string>
+    <string name="err_timeout_vpn_not_for_this_app">Timeout durante la connessione a %1$s. Un tunnel VPN è attivo, ma questa app non lo attraversa: controlla l\'elenco app della VPN o il suo split tunnelling.</string>
+    <string name="err_timeout_through_vpn">Timeout durante la connessione a %1$s attraverso il tunnel VPN. Il tunnel trasporta questa app: verifica che instradi quell\'indirizzo e che l\'host risponda su quella porta.</string>
+    <string name="err_timeout_handshake_stalled">L\'host ha accettato la connessione, ma l\'handshake SSH verso %1$s è andato in timeout. Succede quando l\'MTU del tunnel è più grande del collegamento mobile: i ping piccoli funzionano, questo no.</string>
+    <string name="err_timeout_background_data_restricted">Timeout durante la connessione a %1$s. Questo telefono limita i dati mobili in background di questa app, quindi una riconnessione avviata a schermo spento non riceve alcuna risposta, mentre le altre app e questa app su Wi-Fi si connettono. Consenti l\'uso dei dati mobili in background, o i dati senza restrizioni, per ScreenLink.</string>
+    <string name="err_timeout_banner_late">L\'host ha accettato la connessione ma ha inviato il banner SSH solo dopo %1$s. Il server è lento ad avviare la sessione, non irraggiungibile: ScreenLink ora aspetterà oltre quel tempo al tentativo successivo.</string>
+    <string name="err_timeout_no_banner">L\'host ha accettato la connessione ma non ha risposto nulla, nemmeno un banner SSH. Qualcosa tra questo telefono e l\'host accetta le connessioni e scarta la sessione: un MTU del tunnel troppo grande per il collegamento mobile, o un firewall che lo fa di proposito.</string>
+    <string name="err_timeout_post_banner">L\'host ha risposto in meno di un secondo, ma la negoziazione SSH successiva non è mai terminata. L\'indirizzo e il server sono ok: l\'handshake si blocca dopo essere iniziato perché il tunnel trasporta i pacchetti piccoli e scarta quelli grandi. Riduci l\'MTU del tunnel VPN (1280 sta su quasi tutti i collegamenti) o limita l\'MSS sull\'interfaccia tunnel del server.</string>
+    <string name="err_timeout_post_banner_on">L\'host ha risposto in meno di un secondo, ma la negoziazione SSH successiva non è mai terminata - in questo tentativo, %1$s. L\'indirizzo e il server sono ok: il tunnel trasporta i pacchetti piccoli e scarta quelli grandi che servono all\'handshake. Riduci l\'MTU del tunnel VPN (1280 sta su quasi tutti i collegamenti) o limita l\'MSS sull\'interfaccia tunnel del server.</string>
+    <string name="path_state_through_vpn">attraverso il tunnel VPN</string>
+    <string name="path_state_plain">sulla rete normale, fuori da ogni tunnel VPN</string>
+    <string name="path_state_plain_excluded">sulla rete normale: un tunnel VPN era attivo ma NON trasportava questa app in quel momento</string>
+    <string name="path_state_offline">senza alcun percorso di rete</string>
     <string name="err_auth_failed">Autenticazione fallita — controlla il nome utente e la password</string>
     <string name="err_refused">Connessione rifiutata</string>
     <string name="err_server_closed">Errore SSH: il server ha chiuso la connessione</string>
@@ -333,6 +364,13 @@
         <item quantity="many">%1$d copie fallite</item>
         <item quantity="other">%1$d copie fallite</item>
     </plurals>
+    <!-- Il distintivo della barra letto ad alta voce: un numero secco verrebbe
+         annunciato come «Terminale, 3» senza dire cosa conta quel 3. -->
+    <plurals name="nav_badge_running">
+        <item quantity="one">%1$d in esecuzione</item>
+        <item quantity="many">%1$d in esecuzione</item>
+        <item quantity="other">%1$d in esecuzione</item>
+    </plurals>
     <string name="files_transfers_running_hint">Le copie continuano anche se lasci questa schermata.</string>
     <string name="files_clear_finished">Rimuovi le terminate</string>
     <!-- Le due fasce della schermata della coda. Le righe sono riordinate (prima ciò che
@@ -360,7 +398,8 @@
         <item quantity="other">%1$d terminate</item>
     </plurals>
     <string name="transfers_empty_title">Ancora nessuna copia</string>
-    <string name="transfers_empty_body">I file che condividi con ScreenLink, o che scegli nella schermata File, compaiono qui mentre si copiano. Le copie continuano anche se chiudi questa schermata.</string>
+    <string name="transfers_empty_body">Usa il pulsante Copia file per avviare una copia verso o da un server. I file che condividi con ScreenLink compaiono qui mentre si copiano, e le copie continuano anche se chiudi questa schermata.</string>
+    <string name="transfers_start_copy">Copia file</string>
     <string name="files_cancel_transfer">Annulla la copia</string>
     <string name="files_retry_transfer">Riprova questa copia</string>
     <!-- Sulla riga di una copia terminata: il file è sul telefono, e questo chiede agli
@@ -446,11 +485,13 @@
         <item quantity="many">%1$d sessioni</item>
         <item quantity="other">%1$d sessioni</item>
     </plurals>
-    <string name="terminal_close">Chiudi il terminale (le sessioni continuano)</string>
     <string name="terminal_opening">Apertura della shell SSH…</string>
+    <string name="terminal_reconnecting">Il collegamento è caduto — riconnessione…</string>
+    <string name="terminal_reconnecting_try">Il collegamento è caduto — riconnessione (tentativo %1$d)…</string>
+    <string name="terminal_awaiting_network">In attesa di una rete</string>
+    <string name="terminal_awaiting_network_desc">La sessione è ancora sul server. Si riconnette da sola appena questo telefono ha di nuovo una rete.</string>
     <string name="terminal_could_not_open">Impossibile aprire il terminale</string>
     <string name="terminal_remote_closed">Il lato remoto ha chiuso la connessione.</string>
-    <string name="terminal_back_to_sessions">Torna alle sessioni</string>
     <string name="terminal_live">In diretta</string>
     <string name="terminal_live_desc">Torna all\'output in diretta</string>
     <string name="terminal_show_keyboard">Mostra la tastiera</string>
@@ -460,12 +501,24 @@
     <string name="terminal_history_hint">Cronologia di screen · scrivere ti riporta al prompt</string>
     <string name="terminal_add_session">Apri un\'altra sessione</string>
     <string name="terminal_close_session">Chiudi la sessione</string>
+    <!-- Il lanciatore: il terminale è una destinazione della barra in basso, quindi vuoto
+         deve offrire una sessione invece di tornare alla home. -->
+    <string name="terminal_new_session">Nuova sessione</string>
+    <string name="terminal_launch_done">Fine</string>
+    <string name="terminal_pick_server">Scegli un server</string>
+    <string name="terminal_shell_help">Una shell SSH semplice su questo server. Termina quando la connessione si chiude; una sessione GNU Screen continua a girare quando esci.</string>
+    <string name="terminal_screen_pick_server_first">Scegli un server per vedere le sue sessioni GNU Screen.</string>
+    <string name="terminal_recent_sessions">Sessioni recenti</string>
+    <string name="terminal_remove_recent">Rimuovi dalle sessioni recenti</string>
+    <string name="terminal_needs_server">ScreenLink ha bisogno di un server prima di aprire una shell o collegare una sessione.</string>
+    <string name="terminal_close_tab">Chiudi questa scheda</string>
     <string name="tab_screen">Screen</string>
     <string name="connection_fallback">Connessione %1$d</string>
 
     <!-- ================= notifica del servizio in primo piano ================= -->
     <string name="notif_channel">Terminali di ScreenLink</string>
     <string name="notif_connecting">Connessione in corso…</string>
+    <string name="notif_reconnecting">Riconnessione di una sessione caduta…</string>
     <string name="notif_tap_to_open">Tocca per aprire</string>
     <string name="notif_disconnect">Disconnetti</string>
     <plurals name="notif_running">
@@ -603,7 +656,7 @@
 
     <!-- ================= Agenti IA (Codex / Claude Code / OpenCode) ================= -->
     <string name="agent_title">Agenti IA</string>
-    <string name="agent_subtitle">Codex, Claude Code e OpenCode via SSH</string>
+    <string name="agent_subtitle">Tutte le sessioni su tutti i server, le più recenti prima</string>
     <string name="agent_connection">Connessione</string>
     <string name="agent_choose_connection">Scegli un server</string>
     <string name="agent_no_connections">Nessuna connessione</string>
@@ -626,6 +679,15 @@
     <string name="agent_error_rename">Impossibile rinominare la sessione: %1$s</string>
     <string name="agent_model">Modello (opzionale)</string>
     <string name="agent_model_help">Lascia vuoto per usare il modello predefinito dell\'agente. OpenCode richiede provider/modello.</string>
+    <string name="agent_effort">Livello di ragionamento (opzionale)</string>
+    <string name="agent_effort_label">Livello di ragionamento</string>
+    <string name="agent_effort_help">Quanto il modello ragiona prima di rispondere. Predefinito mantiene l\'impostazione dell\'agente; OpenCode applica un livello solo se il modello della sessione lo offre.</string>
+    <string name="agent_effort_default">Predefinito</string>
+    <string name="agent_effort_low">Basso</string>
+    <string name="agent_effort_medium">Medio</string>
+    <string name="agent_effort_high">Alto</string>
+    <string name="agent_effort_xhigh">Molto alto</string>
+    <string name="agent_effort_max">Massimo</string>
     <string name="agent_profile">Profilo Codex (opzionale)</string>
     <string name="agent_profile_help">Un profilo da ~/.codex/&lt;nome&gt;.config.toml. Si applica solo all\'avvio di Codex.</string>
     <string name="agent_profile_invalid">Usa solo lettere, cifre, \'.\', \'_\' o \'-\'.</string>
@@ -643,6 +705,8 @@
     <string name="agent_opencode">OpenCode</string>
     <string name="agent_opencode_desc">Server headless di OpenCode con API HTTP e flusso di eventi live.</string>
     <string name="agent_start">Avvia sessione</string>
+    <string name="agent_new_title">Nuova sessione</string>
+    <string name="agent_new_subtitle">Scegli il server e poi l\'agente</string>
     <string name="agent_detect">Controlla server</string>
     <string name="agent_detecting">Controllo del server…</string>
     <string name="agent_refresh">Aggiorna</string>
@@ -654,9 +718,8 @@
     <string name="agent_auth_unknown">Stato di accesso sconosciuto</string>
     <string name="agent_server_supported">Server headless disponibile</string>
     <string name="agent_server_unsupported">Server headless non disponibile</string>
-    <string name="agent_sessions">Sessioni agente</string>
     <string name="agent_no_sessions">Nessuna sessione agente</string>
-    <string name="agent_no_sessions_help">Avvia uno degli agenti qui sopra. La trascrizione resta su questo dispositivo.</string>
+    <string name="agent_no_sessions_help">Usa il pulsante Nuova sessione per avviarne una. La trascrizione resta su questo dispositivo.</string>
     <string name="agent_open">Apri</string>
     <string name="agent_delete">Elimina</string>
     <string name="agent_delete_title">Eliminare la sessione agente?</string>
@@ -664,6 +727,8 @@
     <string name="agent_reconnect">Riconnetti</string>
     <string name="agent_stop">Ferma</string>
     <string name="agent_send">Invia</string>
+    <string name="agent_scroll_up">Scorri verso l\'alto</string>
+    <string name="agent_scroll_down">Scorri verso il basso</string>
     <string name="agent_prompt_hint">Chiedi all\'agente di modificare qualcosa…</string>
     <string name="agent_approval_allow_once">Consenti una volta</string>
     <string name="agent_approval_allow_session">Consenti per la sessione</string>
@@ -687,11 +752,26 @@
     <string name="agent_turn_rate">%1$d tok/s</string>
     <string name="agent_streaming_rate">≈ %1$d tok/s</string>
     <string name="agent_remote_session">Sessione remota: %1$s</string>
-    <string name="agent_workspace_label">Directory di lavoro: %1$s</string>
-    <string name="agent_model_label">Modello: %1$s</string>
+    <string name="agent_workspace_label">Directory di lavoro</string>
+    <string name="agent_model_label">Modello</string>
     <string name="agent_connection_label">Server: %1$s</string>
     <string name="agent_notification_channel">Sessioni agente</string>
     <string name="agent_notification_tap">Tocca per aprire la trascrizione dell\'agente</string>
+    <string name="agent_turn_done_title">%1$s ha finito il turno</string>
+    <string name="agent_turn_failed_title">%1$s si è fermato con un errore</string>
+    <string name="agent_notification_channel_turns">Turni agente completati</string>
+    <string name="agent_notification_channel_turns_help">Avvisa quando un agente finisce un turno che non stai guardando</string>
+    <string name="agent_ask_title">%1$s aspetta una risposta</string>
+    <string name="agent_ask_permission">Gli serve una decisione sui permessi per poter continuare</string>
+    <string name="agent_ask_user_input">Ha fatto una domanda</string>
+    <string name="agent_ask_form">Gli serve un modulo compilato</string>
+    <plurals name="agent_ask_body_more">
+        <item quantity="one">%1$s\n%2$d altra in attesa</item>
+        <item quantity="many">%1$s\n%2$d altre in attesa</item>
+        <item quantity="other">%1$s\n%2$d altre in attesa</item>
+    </plurals>
+    <string name="agent_notification_channel_asks">Domande degli agenti</string>
+    <string name="agent_notification_channel_asks_help">Avvisa quando un agente si ferma finché non rispondi a una domanda o approvi qualcosa</string>
     <string name="agent_notification_stop_all">Ferma tutto</string>
     <plurals name="agent_notification_running">
         <item quantity="one">%1$d sessione agente in esecuzione</item>
@@ -714,10 +794,12 @@
     <string name="agent_created">Creata</string>
     <string name="agent_updated">Aggiornata</string>
     <string name="agent_error_connection_missing">La connessione SSH di questo agente è stata eliminata.</string>
+    <string name="agent_stream_dead">Il tunnel dell\'agente verso il suo server sull\'host è morto a sessione aperta. Riconnessione in corso: niente sul server deve cambiare.</string>
     <string name="agent_error_workspace">Inserisci una directory di lavoro remota.</string>
     <string name="agent_error_start">Impossibile avviare l\'agente: %1$s</string>
     <string name="agent_error_send">Impossibile inviare il messaggio: %1$s</string>
     <string name="agent_error_approval">Impossibile rispondere all\'approvazione: %1$s</string>
+    <string name="agent_error_job_cancel">Impossibile annullare il lavoro in secondo piano: %1$s</string>
     <string name="agent_error_stop">Impossibile fermare l\'agente: %1$s</string>
     <string name="agent_error_reconnect">Impossibile riconnettersi: %1$s</string>
     <string name="agent_error_session_missing">Questa sessione agente non esiste più.</string>
@@ -748,9 +830,7 @@
     <string name="agent_show_less">Mostra meno</string>
     <string name="agent_close">Chiudi</string>
     <string name="agent_session_details">Dettagli sessione</string>
-    <string name="home_open_agents">Agenti IA</string>
-    <string name="home_agents_help">Codex, Claude Code e OpenCode senza terminale</string>
-    <string name="overview_agents">Apri agenti IA</string>
+    <string name="overview_agents">Nuova sessione IA</string>
     <string name="agent_not_checked">Non ancora controllato</string>
     <string name="agent_choose_server_help">Scegli un server qui sopra per controllare i suoi agenti di programmazione.</string>
     <string name="agent_setup">Configurazione</string>
@@ -773,6 +853,7 @@
     <string name="agent_error_check_server">Controlla il server prima di avviare questo agente.</string>
     <string name="agent_status_codex_turn_started">Codex ha avviato un turno</string>
     <string name="agent_status_codex_thread">Stato del thread Codex: %1$s</string>
+    <string name="agent_status_codex_compacted">Codex ha compattato la conversazione</string>
     <string name="agent_status_codex_retry">Nuovo tentativo Codex: %1$s</string>
     <string name="agent_status_codex_elicitation_declined">Codex ha rifiutato una richiesta di input MCP che ScreenLink non può mostrare</string>
     <string name="agent_status_codex_user_input_unsupported">Codex ha inviato una richiesta di input senza domande a cui rispondere; ScreenLink l\'ha rifiutata</string>
@@ -786,6 +867,10 @@
     <string name="agent_status_opencode_retry">Nuovo tentativo OpenCode %1$s: %2$s</string>
     <string name="agent_status_opencode_compacting">OpenCode sta compattando la conversazione</string>
     <string name="agent_status_opencode_compacted">OpenCode ha compattato la conversazione</string>
+    <string name="agent_status_opencode_inbox_queued">OpenCode ha messo in coda un risultato in secondo piano per l\'agente</string>
+    <string name="agent_status_opencode_inbox_delivered">OpenCode ha consegnato all\'agente un risultato in secondo piano</string>
+    <string name="agent_status_opencode_inbox_cancelled">OpenCode ha scartato un risultato in secondo piano in coda</string>
+    <string name="agent_status_opencode_jobs_unsupported">Questo server OpenCode non segnala il lavoro in secondo piano</string>
     <string name="agent_status_opencode_server_attempt">Il server OpenCode non si è avviato (tentativo %1$s di %2$s)</string>
     <string name="agent_status_opencode_model_default">OpenCode usa identificatori modello provider/modello; mantengo il modello predefinito</string>
     <string name="agent_status_opencode_model_switch_failed">OpenCode non è riuscito a cambiare modello: %1$s</string>
@@ -811,6 +896,10 @@
     <string name="agent_slash_more">Scrivi per restringire l’elenco</string>
     <string name="agent_slash_usage_none">Nessun uso di token registrato per questa sessione.</string>
     <string name="agent_slash_usage_total">Token della sessione: %1$s in ingresso / %2$s in uscita</string>
+    <string name="agent_slash_usage_context">Contesto: %1$s di %2$s (%3$s)</string>
+    <string name="agent_context_label">Contesto</string>
+    <string name="agent_context_value">%1$s/%2$s (%3$s)</string>
+    <string name="agent_turn_context">ctx %1$s/%2$s (%3$s)</string>
     <string name="agent_slash_model_current">Modello attuale: %1$s</string>
     <string name="agent_slash_model_default">Modello attuale: quello predefinito dell\'agente</string>
     <string name="agent_slash_model_hint">Usa /model &lt;alias o id&gt; per cambiare.</string>
@@ -826,7 +915,14 @@
     <string name="agent_models_current">attuale</string>
     <string name="agent_models_none">Nessun modello corrisponde al filtro.</string>
     <string name="agent_cmd_model">Cambia il modello: /model &lt;id&gt;</string>
+    <string name="agent_cmd_effort">Imposta il livello di ragionamento: /effort &lt;livello&gt;</string>
+    <string name="agent_slash_effort_switched">Livello di ragionamento impostato su %1$s</string>
+    <string name="agent_slash_effort_invalid">Livello di ragionamento sconosciuto \"%1$s\". Usa uno di: %2$s.</string>
+    <string name="agent_slash_effort_current">Livello di ragionamento attuale: %1$s</string>
+    <string name="agent_slash_effort_default">Livello di ragionamento attuale: predefinito dell\'agente</string>
     <string name="agent_cmd_compact">Comprime il contesto della conversazione</string>
+    <string name="agent_cmd_btw">Fai una domanda a parte che non si aggiunge alla conversazione</string>
+    <string name="agent_aside_label">Domanda a parte</string>
     <string name="agent_cmd_stop">Interrompe il turno corrente</string>
     <string name="agent_cmd_exit">Disconnette questa sessione; la trascrizione resta</string>
     <string name="agent_cmd_permissions">Cambia la modalità di autorizzazione: default, plan o acceptEdits</string>
@@ -875,5 +971,120 @@
     <string name="agent_form_number">Numero</string>
     <string name="agent_form_integer">Numero intero</string>
     <string name="agent_form_cancelled">Modulo annullato</string>
+
+    <!-- Lavoro in secondo piano: OpenCode continua a eseguire strumenti, shell e
+         subagent dopo il turno che li ha avviati; ScreenLink li elenca per poter
+         vedere e fermare ciò che è ancora attivo sul server. -->
+    <string name="agent_cmd_jobs">Elenca il lavoro che questa sessione esegue in secondo piano</string>
+    <string name="agent_cmd_background">Sposta in secondo piano gli strumenti che bloccano questa sessione</string>
+    <string name="agent_slash_jobs_none">OpenCode non ha segnalato lavoro in secondo piano in questa sessione</string>
+    <string name="agent_jobs_title">Lavoro in secondo piano</string>
+    <string name="agent_jobs_empty">Non c\'è nulla in esecuzione in secondo piano</string>
+    <string name="agent_jobs_refresh">Chiedi all\'harness cosa è ancora in esecuzione</string>
+    <string name="agent_job_cancel_desc">Annulla il lavoro in secondo piano %1$s</string>
+    <string name="agent_job_kind_shell">Comando di shell</string>
+    <string name="agent_job_kind_subagent">Subagente</string>
+    <string name="agent_job_kind_image">Immagine</string>
+    <string name="agent_job_kind_video">Video</string>
+    <string name="agent_job_kind_codemode">Modalità codice</string>
+    <string name="agent_job_kind_unknown">Lavoro in secondo piano</string>
+    <string name="agent_job_status_running">In esecuzione</string>
+    <string name="agent_job_status_completed">Terminato</string>
+    <string name="agent_job_status_error">Fallito</string>
+    <string name="agent_job_status_cancelled">Annullato</string>
+    <string name="agent_job_status_unknown">Stato sconosciuto</string>
+
+    <!-- Appearance, terminal defaults, diagnostics and about. -->
+    <string name="settings_appearance_title">Aspetto</string>
+    <string name="settings_theme_summary">Scegli l\'aspetto dell\'app. Sistema segue l\'impostazione chiara o scura del telefono.</string>
+    <string name="settings_theme_system">Sistema</string>
+    <string name="settings_theme_system_detail">Segue l\'impostazione chiara o scura del telefono.</string>
+    <string name="settings_theme_light">Chiaro</string>
+    <string name="settings_theme_light_detail">Usa sempre la tavolozza chiara.</string>
+    <string name="settings_theme_dark">Scuro</string>
+    <string name="settings_theme_dark_detail">Usa sempre la tavolozza scura.</string>
+    <string name="settings_terminal_title">Dimensione del testo del terminale</string>
+    <string name="settings_terminal_summary">Dimensione iniziale delle nuove schede del terminale. Pizzica per ingrandire o usa A- / A+ sulla tastiera per cambiarla per scheda.</string>
+    <string name="settings_terminal_value">%1$s sp</string>
+    <string name="settings_terminal_smaller">Testo più piccolo</string>
+    <string name="settings_terminal_larger">Testo più grande</string>
+    <string name="settings_diagnostics_title">Diagnostica</string>
+    <string name="settings_diagnostics_summary">Invia un rapporto con versione, dispositivo, rete e ultimo arresto anomalo. Non include password, chiavi SSH né testo delle trascrizioni.</string>
+    <string name="settings_diagnostics_send">Invia diagnostica</string>
+    <string name="settings_diagnostics_crash">La volta scorsa è stato registrato un arresto anomalo.</string>
+    <string name="settings_diagnostics_clear">Cancella registro errori</string>
+    <string name="settings_about_title">Informazioni su ScreenLink</string>
+    <string name="settings_about_summary">Versione, privacy e licenze open source.</string>
+    <string name="settings_about_open">Apri</string>
+    <string name="about_title">Informazioni su ScreenLink</string>
+    <string name="about_tagline">GNU Screen e agenti IA via SSH</string>
+    <string name="about_version">Versione %1$s (%2$s)</string>
+    <string name="about_privacy_title">Privacy</string>
+    <string name="about_privacy_body">Le password e le chiavi SSH sono cifrate con il Keystore di Android e restano su questo telefono. Le trascrizioni degli agenti sono file privati dell\'app. L\'app non carica nulla; l\'unico traffico di rete è la connessione SSH che hai richiesto.</string>
+    <string name="about_licenses">Licenze open source</string>
+    <string name="about_licenses_title">Licenze</string>
+    <string name="about_licenses_unavailable">Impossibile leggere l\'avviso delle licenze.</string>
+    <string name="about_source">Codice sorgente</string>
+    <string name="about_close">Chiudi</string>
+    <string name="diagnostics_subject">Diagnostica di ScreenLink</string>
+    <string name="diagnostics_chooser">Invia diagnostica</string>
+
+    <!-- Reachability test in the connection form. -->
+    <string name="form_test_connection">Prova connessione</string>
+    <string name="form_testing">Verifica in corso…</string>
+    <string name="form_test_help">Controlla che l\'indirizzo risponda e che ci sia un server SSH in ascolto. Non effettua l\'accesso né invia password.</string>
+    <string name="form_test_reachable">Il server SSH ha risposto: %1$s</string>
+    <string name="form_test_no_banner">L\'host ha accettato la connessione ma non ha inviato il banner SSH.</string>
+    <string name="form_test_not_ssh">La porta ha risposto, ma non con un banner SSH: %1$s</string>
+    <string name="form_test_refused">Connessione rifiutata. Controlla host e porta.</string>
+    <string name="form_test_timeout">Tempo scaduto dopo %1$s secondi. Controlla indirizzo, rete ed eventuale VPN.</string>
+    <string name="form_test_unknown_host">Host non trovato: %1$s</string>
+    <string name="form_test_failed">Connessione fallita: %1$s</string>
+    <string name="form_test_invalid">Inserisci prima host e porta.</string>
+
+    <!-- Transcript export and session cost. -->
+    <string name="agent_share_transcript">Condividi trascrizione</string>
+    <string name="agent_share_chooser">Condividi trascrizione</string>
+    <string name="agent_share_failed">Impossibile condividere la trascrizione.</string>
+
+    <!-- Launcher shortcuts. -->
+    <string name="shortcut_new_connection_short">Nuovo server</string>
+    <string name="shortcut_new_connection_long">Aggiungi un server SSH</string>
+    <string name="shortcut_terminal_short">Terminale</string>
+    <string name="shortcut_terminal_long">Apri le schede del terminale</string>
+    <string name="shortcut_agents_short">Agenti IA</string>
+    <string name="shortcut_agents_long">Apri le sessioni degli agenti IA</string>
+
+    <!-- Connection export. The plain kind is metadata only; the encrypted kind
+         is the only file that ever carries secrets, sealed under a passphrase
+         the app never sees again (see export/ExportCrypto.kt). -->
+    <string name="settings_export_title">Esporta connessioni</string>
+    <string name="settings_export_summary">Salva i tuoi server e le loro chiavi SSH in un file che puoi conservare o portare su un altro telefono.</string>
+    <string name="settings_export_button">Esporta connessioni</string>
+    <string name="action_export">Esporta</string>
+    <string name="export_mode_title">Che cosa deve contenere il file?</string>
+    <string name="export_mode_body">Scegli cosa lascia il telefono. I segreti vengono scritti solo dentro un file cifrato.</string>
+    <string name="export_mode_plain_title">Solo dettagli del server</string>
+    <string name="export_mode_plain_detail">Nomi, host, porte, nomi di sessione screen e materiale della chiave pubblica. Niente password, chiavi private o frasi di passo.</string>
+    <string name="export_mode_encrypted_title">Tutto, cifrato</string>
+    <string name="export_mode_encrypted_detail">Aggiunge password, chiavi private e frasi di passo delle chiavi, sigillato con una frase di passo a tua scelta. Senza quella frase il file non si può aprire, nemmeno da noi.</string>
+    <string name="export_passphrase_title">Scegli una frase di passo per l\'esportazione</string>
+    <string name="export_passphrase_body">Cifra il file su questo telefono. Chiunque abbia il file e questa frase può leggerlo; non c\'è recupero.</string>
+    <string name="export_passphrase_field">Frase di passo</string>
+    <string name="export_passphrase_confirm">Ripeti la frase di passo</string>
+    <string name="export_passphrase_too_short">Usa almeno 8 caratteri.</string>
+    <string name="export_passphrase_mismatch">Le due frasi di passo non coincidono.</string>
+    <string name="export_preparing">Preparazione dell\'esportazione…</string>
+    <string name="export_delivery_title">Esportazione pronta</string>
+    <string name="export_delivery_body">Dove va il file?</string>
+    <string name="export_delivery_save">Salva in un file</string>
+    <string name="export_delivery_share">Condividi</string>
+    <string name="export_saved">Esportazione salvata.</string>
+    <string name="export_none_saved">Non ci sono ancora connessioni salvate da esportare.</string>
+    <string name="export_build_failed">Impossibile creare l\'esportazione.</string>
+    <string name="export_secrets_unreadable">Impossibile decifrare una password o chiave salvata. Reinseriscila nella sua connessione o chiave, poi esporta di nuovo.</string>
+    <string name="export_write_failed">Impossibile scrivere il file.</string>
+    <string name="export_share_failed">Impossibile condividere l\'esportazione.</string>
+    <string name="export_share_chooser">Condividi esportazione</string>
 
 </resources>

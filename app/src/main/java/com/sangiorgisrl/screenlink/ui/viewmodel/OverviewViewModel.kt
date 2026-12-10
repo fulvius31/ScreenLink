@@ -11,6 +11,8 @@ import com.sangiorgisrl.screenlink.i18n.uiArg
 import com.sangiorgisrl.screenlink.data.ConnectionEntity
 import com.sangiorgisrl.screenlink.data.SshEndpoint
 import com.sangiorgisrl.screenlink.data.endpoint
+import com.sangiorgisrl.screenlink.net.Connectivity
+import com.sangiorgisrl.screenlink.net.NetworkPath
 import com.sangiorgisrl.screenlink.ssh.ScreenSession
 import com.sangiorgisrl.screenlink.ssh.friendlySshError
 import kotlinx.coroutines.CancellationException
@@ -71,6 +73,16 @@ class OverviewViewModel(
     private var openedEndpoint: SshEndpoint? = null
 
     /**
+     * The network path [jschSession] was dialled over. A tunnel cannot follow the phone
+     * onto a new network (Android binds a socket to the network it was created on), so
+     * after a Wi-Fi/cellular switch or a VPN re-start this tunnel is pointed at a route
+     * that no longer answers, while JSch still reports it connected for up to its whole
+     * keepalive budget. Refreshing through it would show a stale session list with no
+     * explanation.
+     */
+    private var openedConnectivity: Connectivity? = null
+
+    /**
      * Retry/refresh can be tapped while the previous handshake is still running.
      * One job and one mutex make that a single-flight operation instead of two
      * concurrent connects whose later result overwrites (and leaks) the earlier
@@ -129,6 +141,9 @@ class OverviewViewModel(
             runCatching { jschSession?.disconnect() }
             jschSession = session
             openedEndpoint = sshConnection.endpoint()
+            // The path this socket now belongs to. A later refresh compares it: a
+            // handover leaves this tunnel on a route that no longer answers.
+            openedConnectivity = app.connectivity.snapshot()
             opened = null
             // What is left is the display copy of the fingerprint, which the
             // connector has already verified against the pin.
@@ -143,7 +158,16 @@ class OverviewViewModel(
             throw e
         } catch (e: Exception) {
             runCatching { opened?.disconnect() }
-            _state.value = OverviewState.Error(friendlySshError(e))
+            // The address and the path it was dialled over are the two halves of a
+            // timeout worth naming: "no answer" over a VPN-only address usually means the
+            // tunnel was not carrying this app, not that the address is wrong.
+            _state.value = OverviewState.Error(
+                friendlySshError(
+                    e,
+                    "${connection.host}:${connection.port}",
+                    app.connectivity.snapshot(),
+                ),
+            )
         }
     }
 
@@ -176,11 +200,17 @@ class OverviewViewModel(
         // work".
         val moved = openedEndpoint != null &&
             repository.getSshConnection(connectionId)?.endpoint()?.let { it != openedEndpoint } == true
-        if (session == null || !session.isConnected || moved) {
-            // The old tunnel died (NAT timeout, server restart, keepalive drop) or the
-            // endpoint changed - reconnect and re-list instead of silently showing a
-            // stale list. If a connect is already in flight this is a no-op; it will
-            // publish its result.
+        // Or the PHONE moved: the tunnel is bound to the network it was dialled over,
+        // so a Wi-Fi/cellular handover or a VPN re-start leaves it answering - if at all
+        // - on a route that no longer exists, while JSch still calls it connected.
+        val pathMoved = openedConnectivity?.let {
+            NetworkPath.moved(it, app.connectivity.snapshot())
+        } == true
+        if (session == null || !session.isConnected || moved || pathMoved) {
+            // The old tunnel died (NAT timeout, server restart, keepalive drop, a
+            // network handover) or the endpoint changed - reconnect and re-list instead
+            // of silently showing a stale list. If a connect is already in flight this is
+            // a no-op; it will publish its result.
             startConnect()
         } else {
             refreshSessions(session)

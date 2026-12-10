@@ -2,6 +2,7 @@ package com.sangiorgisrl.screenlink.agent
 
 import android.util.Log
 import com.jcraft.jsch.Session
+import com.sangiorgisrl.screenlink.ssh.LocalPortForward
 import com.sangiorgisrl.screenlink.ssh.SshClient
 import java.security.SecureRandom
 import java.util.Base64
@@ -34,6 +35,11 @@ class OpenCodeServerProcess(
     private val agentSessionId: String,
     private val binaryPath: String? = null,
     private val loginPath: String? = null,
+    /**
+     * Use the VPN-safe packet/window bounds for the loopback forward. False on
+     * Wi-Fi, where the path has the headroom and the normal packets are faster.
+     */
+    private val vpnSafe: Boolean = true,
     private val onServerClosed: (() -> Unit)? = null,
 ) {
     companion object {
@@ -50,8 +56,7 @@ class OpenCodeServerProcess(
         val baseUrl: String,
         val password: String,
         val remotePort: Int,
-        private val localPort: Int,
-        private val sshSession: Session,
+        private val forward: LocalPortForward,
         private val screen: AgentScreenChannel,
         private val closing: AtomicBoolean,
         /** True when this handle re-attached to a server that was already running. */
@@ -98,7 +103,7 @@ class OpenCodeServerProcess(
             if (!closing.compareAndSet(false, true)) return
             watcher?.interrupt()
             watcher = null
-            runCatching { sshSession.delPortForwardingL(localPort) }
+            runCatching { forward.close() }
         }
 
         /**
@@ -111,7 +116,7 @@ class OpenCodeServerProcess(
             closing.set(true)
             watcher?.interrupt()
             watcher = null
-            runCatching { sshSession.delPortForwardingL(localPort) }
+            runCatching { forward.close() }
             screen.kill()
         }
     }
@@ -147,7 +152,7 @@ class OpenCodeServerProcess(
     private suspend fun startOnce(): Handle {
         val screen = AgentScreenChannel(ssh, sshSession, agentSessionId)
         val closing = AtomicBoolean(false)
-        var localPort: Int? = null
+        var forward: LocalPortForward? = null
         var resuming = false
         try {
             resuming = screen.isAlive()
@@ -197,13 +202,17 @@ class OpenCodeServerProcess(
                     screen.writeFile("port", "${ready.port}\n")
                 }
             }
-            localPort = sshSession.setPortForwardingL(0, "127.0.0.1", port)
+            // Not JSch's setPortForwardingL: that channel advertises a 16 KiB
+            // max packet, and the server's 1.4 KiB TCP segments are exactly what
+            // a mobile VPN path drops. LocalPortForward advertises a packet size
+            // that survives the tunnel.
+            val started = LocalPortForward(sshSession, "127.0.0.1", port, vpnSafe)
+            forward = started
             val handle = Handle(
-                baseUrl = "http://127.0.0.1:$localPort",
+                baseUrl = "http://127.0.0.1:${started.localPort}",
                 password = password,
                 remotePort = port,
-                localPort = localPort,
-                sshSession = sshSession,
+                forward = started,
                 screen = screen,
                 closing = closing,
                 resumed = resuming,
@@ -213,7 +222,7 @@ class OpenCodeServerProcess(
             return handle
         } catch (e: Exception) {
             closing.set(true)
-            localPort?.let { runCatching { sshSession.delPortForwardingL(it) } }
+            forward?.let { runCatching { it.close() } }
             // A server this attempt started and could not make usable must not
             // stay listening with no owner. A server we merely re-attached to is
             // left alone: one failed SSH exec during a reconnect says nothing

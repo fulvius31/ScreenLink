@@ -22,6 +22,7 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.NetworkCheck
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Save
 import androidx.compose.material.icons.outlined.Visibility
@@ -36,6 +37,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -380,6 +382,46 @@ fun ConnectionFormScreen(
                         Spacer(Modifier.height(8.dp))
                     }
                 }
+
+                // Reachability check before saving: catches a typo, a closed port
+                // or a VPN that is not carrying the app. It does not sign in.
+                OutlinedButton(
+                    onClick = viewModel::testConnection,
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !state.isTesting,
+                ) {
+                    if (state.isTesting) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.width(22.dp).height(22.dp),
+                            strokeWidth = 2.dp,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(R.string.form_testing))
+                    } else {
+                        Icon(Icons.Outlined.NetworkCheck, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(R.string.form_test_connection))
+                    }
+                }
+                state.testResult?.let { result ->
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = result.rememberResolved(),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (state.testOk == true) {
+                            MaterialTheme.colorScheme.tertiary
+                        } else {
+                            MaterialTheme.colorScheme.error
+                        },
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = stringResource(R.string.form_test_help),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(16.dp))
 
                 Button(
                     // Only leave the screen when the save really succeeded: an invalid

@@ -40,6 +40,39 @@ class TransferQueueViewTest {
         finishedAt = finishedAt,
     )
 
+    // --- which server a new copy belongs to ------------------------------
+
+    @Test
+    fun `start copy remembers the server the queue is working on`() {
+        // The queue names the machine on every row; its own Copy files button must not
+        // open a browser that asks for the machine again.
+        val toLab = job("a", TransferStatus.Completed)
+            .copy(connectionId = 7L, direction = TransferDirection.Upload)
+        val fromBox = job("b", TransferStatus.Completed)
+            .copy(connectionId = 9L, direction = TransferDirection.Download)
+        val jobs = listOf(toLab, fromBox)
+        assertEquals(7L, TransferQueueView.preferredConnection(jobs, TransferDirection.Upload))
+        assertEquals(9L, TransferQueueView.preferredConnection(jobs, TransferDirection.Download))
+        // A direction the queue never used falls back to the newest row of any
+        // direction: that is the machine the person was most recently talking to.
+        assertEquals(
+            9L,
+            TransferQueueView.preferredConnection(
+                listOf(toLab, fromBox),
+                TransferDirection.Download,
+            ),
+        )
+        assertEquals(
+            1L,
+            TransferQueueView.preferredConnection(
+                listOf(job("z", TransferStatus.Queued)),
+                TransferDirection.Download,
+            ),
+        )
+        // An empty queue names no server, so the browser asks - the honest answer.
+        assertEquals(-1L, TransferQueueView.preferredConnection(emptyList(), TransferDirection.Upload))
+    }
+
     // --- the counts ----------------------------------------------------------
 
     @Test

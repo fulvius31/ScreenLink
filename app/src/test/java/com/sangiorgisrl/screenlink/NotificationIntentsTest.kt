@@ -27,6 +27,7 @@ class NotificationIntentsTest {
             NotificationIntents.TRANSFERS_CANCEL_ALL,
             NotificationIntents.OPEN_AGENTS,
             NotificationIntents.AGENTS_STOP_ALL,
+            NotificationIntents.OPEN_AGENT_SESSION,
         )
         assertEquals(
             codes.distinct().size,

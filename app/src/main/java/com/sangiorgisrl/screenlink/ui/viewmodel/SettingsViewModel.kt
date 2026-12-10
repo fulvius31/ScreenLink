@@ -1,0 +1,142 @@
+package com.sangiorgisrl.screenlink.ui.viewmodel
+
+import android.app.Application
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import com.sangiorgisrl.screenlink.ScreenLinkApp
+import com.sangiorgisrl.screenlink.diagnostics.CrashLogger
+import com.sangiorgisrl.screenlink.diagnostics.Diagnostics
+import com.sangiorgisrl.screenlink.export.ConnectionExporter
+import com.sangiorgisrl.screenlink.settings.ThemeMode
+import com.sangiorgisrl.screenlink.settings.VpnSafeMode
+import com.sangiorgisrl.screenlink.ui.terminal.DefaultTerminalViewClient
+import java.io.File
+import java.time.LocalDate
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
+
+/** A finished export document held in memory, awaiting its delivery choice. */
+class PreparedExport(val encrypted: Boolean, val bytes: ByteArray)
+
+/** One reading of the user's app-wide preferences. */
+data class SettingsUiState(
+    val vpnSafeMode: VpnSafeMode,
+    val postQuantumOnWifi: Boolean,
+    val themeMode: ThemeMode,
+    val terminalFontSizeSp: Float,
+    val hasRecordedCrash: Boolean,
+)
+
+class SettingsViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val app = application as ScreenLinkApp
+    private val store = app.settings
+
+    private val _state = MutableStateFlow(
+        SettingsUiState(
+            vpnSafeMode = store.vpnSafeMode,
+            postQuantumOnWifi = store.postQuantumOnWifi,
+            themeMode = store.themeMode,
+            terminalFontSizeSp = DefaultTerminalViewClient.loadFontSizeSp(application),
+            hasRecordedCrash = CrashLogger.read(application) != null,
+        )
+    )
+    val state: StateFlow<SettingsUiState> = _state.asStateFlow()
+
+    fun setVpnSafeMode(mode: VpnSafeMode) {
+        store.vpnSafeMode = mode
+        _state.value = _state.value.copy(vpnSafeMode = mode)
+    }
+
+    fun setPostQuantumOnWifi(enabled: Boolean) {
+        store.postQuantumOnWifi = enabled
+        _state.value = _state.value.copy(postQuantumOnWifi = enabled)
+    }
+
+    fun setThemeMode(mode: ThemeMode) {
+        store.themeMode = mode
+        _state.value = _state.value.copy(themeMode = mode)
+    }
+
+    /**
+     * Set the starting text size for new terminals. The same preference the
+     * per-tab A-/A+ keys write, so the next tab opens at this size.
+     */
+    fun setTerminalFontSizeSp(sizeSp: Float) {
+        DefaultTerminalViewClient.saveFontSizeSp(getApplication(), sizeSp)
+        _state.value = _state.value.copy(
+            terminalFontSizeSp = DefaultTerminalViewClient.loadFontSizeSp(getApplication()),
+        )
+    }
+
+    fun diagnosticsReport(): String =
+        Diagnostics.collect(getApplication(), store, app.connectivity.snapshot())
+
+    fun clearCrashLog() {
+        CrashLogger.clear(getApplication())
+        _state.value = _state.value.copy(hasRecordedCrash = false)
+    }
+
+    // --- connection export -------------------------------------------------
+
+    /** Number of saved connections; the export flow refuses to start with none. */
+    suspend fun connectionCount(): Int = app.repository.count()
+
+    /** Suggested file name for the system save dialog. */
+    fun exportFileName(): String = "screenlink-connections-${LocalDate.now()}.json"
+
+    /**
+     * Build the export document off the main thread: plain exports carry server
+     * metadata only, encrypted ones additionally carry the saved secrets, sealed
+     * under [passphrase] (PBKDF2 key derivation is the slow part). The caller
+     * receives the bytes as UTF-8; a failure is surfaced as [Result.failure]
+     * with the original exception so the UI can tell "a stored secret could
+     * not be decrypted" from "something else went wrong".
+     */
+    suspend fun buildExport(encrypted: Boolean, passphrase: CharArray?): Result<ByteArray> =
+        withContext(Dispatchers.Default) {
+            runCatching {
+                val exporter = ConnectionExporter(app.repository)
+                val document = if (encrypted) {
+                    val chars = requireNotNull(passphrase) { "an encrypted export needs a passphrase" }
+                    try {
+                        exporter.buildEncryptedDocument(chars)
+                    } finally {
+                        // The passphrase outlived its only use; do not leave it
+                        // lying around in a buffer the UI already forgot about.
+                        chars.fill('\u0000')
+                    }
+                } else {
+                    exporter.buildPlainDocument()
+                }
+                document.toByteArray(Charsets.UTF_8)
+            }
+        }
+
+    /** Write a prepared export to the Uri the user picked in the save dialog. */
+    suspend fun saveExportTo(uri: Uri, export: PreparedExport): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val stream = app.contentResolver.openOutputStream(uri)
+                    ?: error("the chosen file could not be opened for writing")
+                stream.use { it.write(export.bytes) }
+            }
+        }
+
+    /**
+     * Stage a prepared export in the app cache so the share sheet can read it
+     * through a FileProvider Uri. The staging directory is emptied first: an
+     * encrypted export holds secrets and must not linger between shares.
+     */
+    fun stageExportForSharing(export: PreparedExport): File {
+        val dir = File(app.cacheDir, "exports")
+        dir.deleteRecursively()
+        dir.mkdirs()
+        val file = File(dir, exportFileName())
+        file.writeBytes(export.bytes)
+        return file
+    }
+}

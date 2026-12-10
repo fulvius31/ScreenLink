@@ -31,8 +31,8 @@ android {
         // one published after it. Bump versionCode on every release; versionName is
         // what the v* tag has to match (release.yml checks it twice, source and built
         // APK). v1.0.0 was the first public release, at versionCode 1.
-        versionCode = 12
-        versionName = "1.3.7"
+        versionCode = 18
+        versionName = "1.4.3"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -202,6 +202,10 @@ dependencies {
     // Real org.json for pure-JVM protocol tests. Android's unit-test android.jar
     // only carries stubs; the app's production implementation is the platform one.
     testImplementation("org.json:json:20240303")
+    // Coroutine testing for the ViewModel/orchestration layer: runTest + a controllable
+    // Main dispatcher so viewModelScope logic runs deterministically on the JVM. Apache
+    // 2.0 (same artifact the instrumented suite already uses); stays EPL-free.
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.1")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 
     // --- Instrumented tests (need a device/emulator + a reachable SSH server) ---

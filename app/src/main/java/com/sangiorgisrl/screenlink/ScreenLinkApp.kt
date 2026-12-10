@@ -5,7 +5,10 @@ import android.app.Application
 import com.sangiorgisrl.screenlink.data.ConnectionDatabase
 import com.sangiorgisrl.screenlink.data.ConnectionRepository
 import com.sangiorgisrl.screenlink.data.RoomTransactionRunner
+import com.sangiorgisrl.screenlink.diagnostics.CrashLogger
 import com.sangiorgisrl.screenlink.i18n.AppLocale
+import com.sangiorgisrl.screenlink.net.ConnectivityMonitor
+import com.sangiorgisrl.screenlink.settings.SettingsStore
 import com.sangiorgisrl.screenlink.ssh.SshAlgorithmPolicy
 import com.sangiorgisrl.screenlink.ssh.SshClient
 import com.sangiorgisrl.screenlink.ssh.HostKeyTrustPrompt
@@ -36,6 +39,20 @@ class ScreenLinkApp : Application() {
         )
     }
     val sshClient: SshClient by lazy { SshClient() }
+
+    /**
+     * The phone's network path, watched once for the whole process.
+     *
+     * Every holder of a long-lived SSH transport needs the same answer to the same
+     * question - "is the network this socket was dialled over still the network the
+     * phone is using?" - and a per-screen or per-service listener would answer it at
+     * different moments and disagree. The routing rules are in
+     * [com.sangiorgisrl.screenlink.net.NetworkPath]; this is only the reading.
+     */
+    val connectivity: ConnectivityMonitor by lazy { ConnectivityMonitor(this) }
+
+    /** The user's network-aware SSH preferences (VPN-safe mode, post-quantum on Wi-Fi). */
+    val settings: SettingsStore by lazy { SettingsStore(this) }
 
     /**
      * The first-contact host-key question, answered by whichever screen is on
@@ -121,6 +138,9 @@ class ScreenLinkApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // Keep the last crash locally so "Send diagnostics" has something useful
+        // to attach. Nothing is uploaded automatically.
+        CrashLogger.install(this)
         bootstrapCryptoAndSsh()
         // A share-sheet grant cannot outlive the process, so staged copies left
         // behind by an earlier run are unreachable garbage in the cache.
@@ -130,6 +150,9 @@ class ScreenLinkApp : Application() {
         // permission held for nothing. This runs before any screen can take a new
         // grant, which avoids racing a startup cleanup against a fresh folder pick.
         localFiles.releaseAllGrants()
+        // Start watching the network path before anything can open a tunnel: a network
+        // handover this app does not notice is a tunnel it can never bring back.
+        connectivity.start()
     }
 
     private fun bootstrapCryptoAndSsh() {

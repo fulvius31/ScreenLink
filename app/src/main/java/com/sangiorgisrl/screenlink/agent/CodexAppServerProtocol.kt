@@ -103,13 +103,17 @@ object CodexAppServerProtocol {
         })
     }.toString()
 
-    fun turnStartRequest(id: Long, threadId: String, text: String, model: String?): String =
+    fun turnStartRequest(id: Long, threadId: String, text: String, model: String?, effort: String? = null): String =
         JSONObject().apply {
             put("id", id)
             put("method", "turn/start")
             put("params", JSONObject().apply {
                 put("threadId", threadId)
                 if (!model.isNullOrBlank()) put("model", model)
+                // The v2 schema types this as anyOf [ReasoningEffort, null]:
+                // an omitted key leaves the thread's setting alone, and the
+                // adapter only sends levels this app's ladder knows.
+                if (!effort.isNullOrBlank()) put("effort", effort)
                 put("input", JSONArray().put(JSONObject().apply {
                     put("type", "text")
                     put("text", text)
@@ -317,6 +321,70 @@ object CodexAppServerProtocol {
     }
 
     /**
+     * Parse a `thread/tokenUsage/updated` notification. Measured against codex
+     * 0.173.0: this is the **only** usage channel - `turn/completed` carries no
+     * usage at all - so the app-server adapter keeps the latest reading and
+     * merges it into the turn's boundary when the turn ends.
+     *
+     * `total` aggregates the turn's model calls; `last` is the most recent
+     * call, whose `totalTokens` is what the model's context held on that call
+     * (input plus cache plus output, the same number the Codex TUI measures
+     * against the window). `modelContextWindow` is reported by the server;
+     * when it is absent the window stays null and no percentage is shown.
+     */
+    fun tokenUsageOf(params: JSONObject): AgentUsage? {
+        val usage = params.optJSONObject("tokenUsage") ?: return null
+        val total = usage.optJSONObject("total")
+        val last = usage.optJSONObject("last") ?: total
+        val contextTokens = last?.let { positiveLong(it, "totalTokens", "total_tokens") }
+        val contextWindow = positiveLong(usage, "modelContextWindow", "model_context_window")
+        val inputTokens = total?.let { positiveLong(it, "inputTokens", "input_tokens") }
+        val outputTokens = total?.let { positiveLong(it, "outputTokens", "output_tokens") }
+        if (contextTokens == null && contextWindow == null &&
+            inputTokens == null && outputTokens == null
+        ) {
+            return null
+        }
+        return AgentUsage(
+            inputTokens = inputTokens,
+            outputTokens = outputTokens,
+            contextTokens = contextTokens,
+            contextWindow = contextWindow,
+        )
+    }
+
+    private fun positiveLong(o: JSONObject, vararg keys: String): Long? {
+        for (key in keys) {
+            if (o.has(key)) return o.optLong(key).takeIf { it > 0 }
+        }
+        return null
+    }
+
+    /**
+     * Attach the harness-reported token usage to the turn's boundary events,
+     * filling only what the turn itself did not carry. A server version that
+     * reports usage on `turn/completed` keeps its own numbers; the live
+     * notification fills the gaps (context size, and input/output on 0.173.0
+     * where the boundary has none).
+     */
+    fun mergeTurnUsage(events: List<AgentEvent>, reported: AgentUsage?): List<AgentEvent> {
+        if (reported == null) return events
+        return events.map { event ->
+            if (event !is AgentEvent.TurnFinished) event
+            else event.copy(usage = mergeUsage(event.usage, reported))
+        }
+    }
+
+    /** Field-wise merge: the boundary keeps what it already reported. */
+    private fun mergeUsage(base: AgentUsage?, reported: AgentUsage): AgentUsage = AgentUsage(
+        inputTokens = base?.inputTokens ?: reported.inputTokens,
+        outputTokens = base?.outputTokens ?: reported.outputTokens,
+        costUsd = base?.costUsd ?: reported.costUsd,
+        contextTokens = base?.contextTokens ?: reported.contextTokens,
+        contextWindow = base?.contextWindow ?: reported.contextWindow,
+    )
+
+    /**
      * Parse one server message. Returns normalized events; JSON-RPC responses are
      * handled by the adapter (it owns the request-id map), so they produce none.
      */
@@ -451,6 +519,15 @@ object CodexAppServerProtocol {
                     )
                 )
             }
+            // The conversation was summarised: any context reading measured
+            // before this moment no longer describes what the context holds,
+            // so the timeline retires it until a newer turn reports.
+            "thread/compacted" -> listOf(
+                AgentEvent.Status(
+                    text = "Codex compacted the conversation",
+                    kind = AgentStatusKind.CODEX_COMPACTED,
+                )
+            )
             "error" -> {
                 val message = errorMessage(params)
                 if (params.optBoolean("willRetry", false)) {

@@ -59,6 +59,35 @@ class CodexAppServerProtocolTest {
     }
 
     @Test
+    fun `turn start carries the model and effort overrides only when set`() {
+        val withOverrides = JSONObject(
+            CodexAppServerProtocol.turnStartRequest(
+                id = 3,
+                threadId = "thread-1",
+                text = "hi",
+                model = "gpt-test",
+                effort = "high",
+            )
+        ).getJSONObject("params")
+        assertEquals("gpt-test", withOverrides.getString("model"))
+        assertEquals("high", withOverrides.getString("effort"))
+
+        // The default level sends nothing, so the thread keeps its own setting
+        // and an older server never sees an unknown key.
+        val bare = JSONObject(
+            CodexAppServerProtocol.turnStartRequest(
+                id = 4,
+                threadId = "thread-1",
+                text = "hi",
+                model = null,
+                effort = null,
+            )
+        ).getJSONObject("params")
+        assertFalse(bare.has("model"))
+        assertFalse(bare.has("effort"))
+    }
+
+    @Test
     fun `thread resume requests metadata only and reapplies the selected model and policy`() {
         val params = JSONObject(
             CodexAppServerProtocol.threadResumeRequest(
@@ -350,6 +379,18 @@ class CodexAppServerProtocolTest {
     }
 
     @Test
+    fun `a completed compaction is surfaced so the timeline can retire the context reading`() {
+        val events = CodexAppServerProtocol.parse(
+            JSONObject().apply {
+                put("method", "thread/compacted")
+                put("params", JSONObject().apply { put("threadId", "thread-1") })
+            }
+        )
+        val status = events.single() as AgentEvent.Status
+        assertEquals(AgentStatusKind.CODEX_COMPACTED, status.kind)
+    }
+
+    @Test
     fun `a failed turn reports an error and a terminal boundary`() {
         val events = CodexAppServerProtocol.parse(
             JSONObject().apply {
@@ -455,5 +496,85 @@ class CodexAppServerProtocolTest {
                 }
             ),
         )
+    }
+
+    @Test
+    fun `the token usage notification is parsed in the measured 0_173_0 shape`() {
+        val params = JSONObject(
+            """
+            {
+              "threadId": "th-1",
+              "turnId": "tn-1",
+              "tokenUsage": {
+                "total": {
+                  "totalTokens": 6271,
+                  "inputTokens": 6246,
+                  "cachedInputTokens": 0,
+                  "cacheWriteInputTokens": 0,
+                  "outputTokens": 25,
+                  "reasoningOutputTokens": 0
+                },
+                "last": {
+                  "totalTokens": 6271,
+                  "inputTokens": 6246,
+                  "outputTokens": 25
+                },
+                "modelContextWindow": 258400
+              }
+            }
+            """.trimIndent()
+        )
+        val usage = CodexAppServerProtocol.tokenUsageOf(params)
+        assertNotNull(usage)
+        // The context is what the last call held; input/output are the turn's
+        // totals, and the window is the one the server itself reported.
+        assertEquals(6271L, usage!!.contextTokens)
+        assertEquals(258_400L, usage.contextWindow)
+        assertEquals(6246L, usage.inputTokens)
+        assertEquals(25L, usage.outputTokens)
+    }
+
+    @Test
+    fun `a token usage notification without usable fields yields no usage`() {
+        assertNull(CodexAppServerProtocol.tokenUsageOf(JSONObject("{}")))
+        assertNull(CodexAppServerProtocol.tokenUsageOf(JSONObject("""{"tokenUsage":{}}""")))
+    }
+
+    @Test
+    fun `turn usage fills the boundary gaps without overwriting reported numbers`() {
+        val boundary = AgentEvent.TurnFinished(
+            eventId = "t1",
+            at = 2,
+            status = "completed",
+            usage = AgentUsage(inputTokens = 10, outputTokens = 4),
+        )
+        val untouched = AgentEvent.SessionStarted(
+            eventId = "s1",
+            at = 1,
+            remoteSessionId = "remote-1",
+            model = "m",
+        )
+        val reported = AgentUsage(
+            inputTokens = 6246,
+            outputTokens = 25,
+            contextTokens = 6271,
+            contextWindow = 258_400,
+        )
+        val merged = CodexAppServerProtocol.mergeTurnUsage(listOf(untouched, boundary), reported)
+        assertEquals(untouched, merged[0])
+        val usage = (merged[1] as AgentEvent.TurnFinished).usage
+        // A boundary that reported its own numbers keeps them; the live
+        // notification only fills the gaps it alone knows.
+        assertEquals(10L, usage!!.inputTokens)
+        assertEquals(4L, usage.outputTokens)
+        assertEquals(6271L, usage.contextTokens)
+        assertEquals(258_400L, usage.contextWindow)
+    }
+
+    @Test
+    fun `a turn with no reported usage is left unchanged`() {
+        val boundary = AgentEvent.TurnFinished(eventId = "t1", at = 2, status = "completed")
+        val merged = CodexAppServerProtocol.mergeTurnUsage(listOf(boundary), null)
+        assertEquals(boundary, merged[0])
     }
 }

@@ -44,6 +44,18 @@ class CodexAppServerAdapter(
     private var connected = false
     /** Updated by `/model`; applies to the next turn without reopening the thread. */
     @Volatile private var currentModel: String? = agent.model
+    /**
+     * Updated by `/effort`; rides the next `turn/start` as its effort override.
+     * Seeded from the session's persisted choice, so a reconnect keeps it.
+     */
+    @Volatile private var currentEffort: String? = agent.thinkingEffort.wire
+    /**
+     * The latest `thread/tokenUsage/updated` of the current turn. codex 0.173.0
+     * sends no usage on `turn/completed`, so this is the only token source and
+     * it is merged into the turn's boundary when the turn ends. Reset on every
+     * `turn/started` so a reading is never attributed to the wrong turn.
+     */
+    @Volatile private var turnTokenUsage: AgentUsage? = null
 
     override val events: Flow<AgentEvent> = sink.events
     override val remoteSessionId: String? get() = threadId
@@ -81,6 +93,12 @@ class CodexAppServerAdapter(
                     )
                 }
                 parsed.args
+            }.orEmpty() + agent.thinkingEffort.wire?.let { wire ->
+                // The picker's effort rides the same `-c` lane as the profile:
+                // `model_reasoning_effort` is the key the thread reads. It is
+                // appended after the profile so an explicit choice wins over
+                // whatever the profile file layered.
+                listOf("model_reasoning_effort=$wire")
             }.orEmpty()
             screen.start(
                 AgentCommandBuilder.codexAppServerScript(
@@ -194,7 +212,7 @@ class CodexAppServerAdapter(
         } else {
             val requestId = ids.next()
             val response = request(
-                CodexAppServerProtocol.turnStartRequest(requestId, id, text, currentModel),
+                CodexAppServerProtocol.turnStartRequest(requestId, id, text, currentModel, currentEffort),
                 requestId.toString(),
                 REQUEST_TIMEOUT_MS,
             )
@@ -339,6 +357,20 @@ class CodexAppServerAdapter(
                     )
                 }
             }
+            "effort" -> {
+                // The ladder is this app's, and Codex types the turn effort as a
+                // free string, so a level outside it must not reach the payload.
+                // The store has already answered the no-arg and unknown-level
+                // cases in the user's language; this arm only applies a level.
+                val effort = AgentThinkingEffort.wireOrNull(args)
+                    ?: throw AgentException(
+                        "Unknown thinking effort; use one of: " +
+                            AgentThinkingEffort.offered.joinToString(", ") { it.id }
+                    )
+                // Like /model, this applies to the next turn without reopening
+                // the thread; the confirmation is the store's, not this one's.
+                currentEffort = effort.wire
+            }
             "compact" -> {
                 val requestId = ids.next()
                 val response = request(
@@ -379,6 +411,7 @@ class CodexAppServerAdapter(
         runCatching { channel?.close() }
         channel = null
         turns.reset()
+        turnTokenUsage = null
         connected = false
     }
 
@@ -434,9 +467,13 @@ class CodexAppServerAdapter(
 
         when (method) {
             "turn/started" -> {
+                turnTokenUsage = null
                 turns.onStarted(
                     params.optJSONObject("turn")?.optString("id")?.takeIf { it.isNotBlank() }
                 )
+            }
+            "thread/tokenUsage/updated" -> {
+                CodexAppServerProtocol.tokenUsageOf(params)?.let { turnTokenUsage = it }
             }
             "turn/completed", "turn/failed" -> {
                 turns.onFinished(
@@ -471,7 +508,10 @@ class CodexAppServerAdapter(
                 approvalParams[key] = params
             }
         }
-        val events = CodexAppServerProtocol.parse(json)
+        val events = CodexAppServerProtocol.mergeTurnUsage(
+            CodexAppServerProtocol.parse(json),
+            turnTokenUsage,
+        )
         for (event in events) {
             if (event is AgentEvent.ApprovalRequest) {
                 val wireId = json.opt("id") ?: params.opt("itemId") ?: params.opt("requestId")

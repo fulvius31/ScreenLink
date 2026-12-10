@@ -4,16 +4,23 @@ import com.jcraft.jsch.JSchException
 import com.sangiorgisrl.screenlink.R
 import com.sangiorgisrl.screenlink.security.SecretDecryptionException
 import com.sangiorgisrl.screenlink.i18n.UiText
+import com.sangiorgisrl.screenlink.net.Connectivity
+import com.sangiorgisrl.screenlink.net.DialDiagnosis
 import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 
-private fun timeout(endpoint: String?): UiText =
-    if (endpoint.isNullOrBlank()) {
-        UiText.Resource(R.string.err_timeout)
-    } else {
-        UiText.Resource(R.string.err_timeout_endpoint, UiText.Literal(endpoint))
+private fun timeout(endpoint: String?, error: Throwable, path: Connectivity?): UiText {
+    // The address is the useful half of the sentence, the path reading is the half that
+    // says WHERE it went wrong; see DialDiagnosis for what each wording rules out.
+    val specific = DialDiagnosis.timeoutRes(DialDiagnosis.phaseOf(error), path)
+    return when {
+        specific != null && !endpoint.isNullOrBlank() ->
+            UiText.Resource(specific, UiText.Literal(endpoint))
+        endpoint.isNullOrBlank() -> UiText.Resource(R.string.err_timeout)
+        else -> UiText.Resource(R.string.err_timeout_endpoint, UiText.Literal(endpoint))
     }
+}
 
 /**
  * Turn a thrown SSH/IO exception into a short, human friendly message.
@@ -22,8 +29,13 @@ private fun timeout(endpoint: String?): UiText =
  * thread long before it is shown, and the language may change in between. Only
  * text that comes from the server itself stays a [UiText.Literal] - translating
  * a server's own words would misreport what it said.
+ *
+ * [path] is the phone's network path as it was when the dial was made. It is
+ * optional because not every caller has it to hand; without it a timeout says only
+ * that it timed out, which is honest but leaves the user guessing whether the VPN
+ * was up, up-but-not-for-this-app, or carrying the dial all along.
  */
-fun friendlySshError(error: Throwable, endpoint: String? = null): UiText {
+fun friendlySshError(error: Throwable, endpoint: String? = null, path: Connectivity? = null): UiText {
     val message = error.message ?: ""
     return when (error) {
         // Stored ciphertext or the Keystore key is unusable. This is a local
@@ -41,7 +53,7 @@ fun friendlySshError(error: Throwable, endpoint: String? = null): UiText {
         // A timeout is the one failure where the address the app actually dialed
         // is the whole answer: a profile whose host was edited (VPN vs LAN, DHCP)
         // must be able to show whether the new address is the one being tried.
-        is SocketTimeoutException -> timeout(endpoint)
+        is SocketTimeoutException -> timeout(endpoint, error, path)
         // JSch usually wraps these, but a plain socket failure reaching us directly
         // still deserves the friendly wording rather than the raw exception message.
         is ConnectException ->
@@ -60,7 +72,7 @@ fun friendlySshError(error: Throwable, endpoint: String? = null): UiText {
                 )
             message.contains("ConnectException", ignoreCase = true) &&
                 message.contains("refused", ignoreCase = true) -> UiText.Resource(R.string.err_refused)
-            message.lowercase().contains("timed out") -> timeout(endpoint)
+            message.lowercase().contains("timed out") -> timeout(endpoint, error, path)
             message.contains("no such file", ignoreCase = true) ->
                 UiText.Resource(R.string.err_server_closed)
             message.contains("HostKey has been changed", ignoreCase = true) ||

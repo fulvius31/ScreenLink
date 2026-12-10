@@ -11,13 +11,78 @@ import org.json.JSONObject
  */
 enum class OpenCodeApiVersion { V1, V2 }
 
+/**
+ * What one capability probe saw. [status] is null when the path never answered
+ * (nothing listening, reset, timeout); [json] is whether the body was JSON.
+ *
+ * The JSON half is not decoration. Measured on `opencode v2.4.2`, **every** v1 path
+ * answers `200 text/html` - the server's own web app: `/session`, `/session/:id`,
+ * `/config/providers` and `/event` all serve markup. So a 2xx status proves only
+ * that a socket answered, and a status-only probe reads a v2 server as a v1 one.
+ */
+data class OpenCodeProbeAnswer(val status: Int?, val json: Boolean)
+
+/** The reading the version probes add up to. */
+sealed interface OpenCodeVersionReading {
+    /** One line's own route answered with JSON. */
+    data class Detected(val version: OpenCodeApiVersion) : OpenCodeVersionReading
+
+    /**
+     * The v2 routes refused the credential. Decided **before** any v1 reading:
+     * measured on v2.4.2, `GET /session` answers `200` with the web app whether or
+     * not the password matches, while `/api/info` answers `401`. Reading that as a
+     * v1 server puts every later call on v1 routes, which answer `405`, and blames
+     * the server's version for a password that changed.
+     */
+    data class RefusedPassword(val status: Int) : OpenCodeVersionReading
+
+    /** Deliberate 4xx answers on both lines: the server is up and has neither API. */
+    data object NoUsableApi : OpenCodeVersionReading
+
+    /** Nothing decisive yet - usually the server is still starting. */
+    data object KeepPolling : OpenCodeVersionReading
+}
+
 object OpenCodeProtocol {
+
+    /**
+     * Decide the API line from the two probes: `/api/info` (v2 only) and `/session`
+     * (the v1 session list). Ordered deliberately - see [OpenCodeVersionReading.RefusedPassword].
+     *
+     * A 2xx on a v1 path counts only with a JSON body, because a v2 server serves its
+     * web app for every path it does not know.
+     */
+    fun readApiVersion(
+        info: OpenCodeProbeAnswer,
+        session: OpenCodeProbeAnswer,
+    ): OpenCodeVersionReading = when {
+        info.status?.let { it in 200..299 } == true && info.json ->
+            OpenCodeVersionReading.Detected(OpenCodeApiVersion.V2)
+        info.status?.let { it in 401..403 } == true ->
+            OpenCodeVersionReading.RefusedPassword(info.status!!)
+        session.status?.let { it in 200..299 } == true && session.json ->
+            OpenCodeVersionReading.Detected(OpenCodeApiVersion.V1)
+        info.status != null && session.status != null &&
+            info.status in 400..499 && session.status in 400..499 ->
+            // Two deliberate 4xx answers mean the HTTP layer is up and simply has
+            // neither API. Waiting out the rest of the window would only delay the
+            // same conclusion, and the user would read it as the app hanging.
+            OpenCodeVersionReading.NoUsableApi
+        else -> OpenCodeVersionReading.KeepPolling
+    }
 
     /** The result of reading a remote-authored OpenCode v2 form. */
     sealed interface FormParse {
         data class Supported(val form: AgentForm) : FormParse
         data class Unsupported(val id: String?, val detail: String) : FormParse
     }
+
+    /**
+     * Messages read on reconnect. Only the newest assistant text is used, but a
+     * page of twenty leaves room for a turn whose last rows are reasoning/tool
+     * messages, so the text block before them is still found.
+     */
+    private const val MESSAGE_HISTORY_LIMIT = 20
 
     private const val MAX_FORM_FIELDS = 32
     private const val MAX_FORM_OPTIONS = 32
@@ -64,8 +129,13 @@ object OpenCodeProtocol {
         }
     }.toString()
 
-    /** OpenCode model refs are `{ providerID, id }`; the UI accepts `provider/model`. */
-    fun modelRef(model: String?): JSONObject? {
+    /**
+     * OpenCode model refs are `{ providerID, id }`, optionally carrying a
+     * `variant` - measured on `opencode v2.4.2`, the session's model ref is
+     * `{id, providerID, variant?}` and the CLI spells `provider/model[#variant]`.
+     * The UI accepts `provider/model`.
+     */
+    fun modelRef(model: String?, variant: String? = null): JSONObject? {
         val value = model?.trim().orEmpty()
         if (value.isEmpty()) return null
         val slash = value.indexOf('/')
@@ -73,6 +143,7 @@ object OpenCodeProtocol {
         return JSONObject().apply {
             put("providerID", value.substring(0, slash))
             put("id", value.substring(slash + 1))
+            variant?.trim()?.takeIf { it.isNotEmpty() }?.let { put("variant", it) }
         }
     }
 
@@ -134,6 +205,35 @@ object OpenCodeProtocol {
         } else {
             "/api/session/${encodePath(sessionId)}/prompt"
         }
+
+    /**
+     * The session's projected messages: `GET /api/session/:id/message` on v2,
+     * `GET /session/:id/message` on v1.
+     *
+     * The SSE stream is live-only and does not replay what was produced while the
+     * app was disconnected. This route is the only way to recover the tail of a
+     * turn after a reconnect, so it is read on every attach - see
+     * [OpenCodeHistory] for the shape and the merge rule.
+     *
+     * v2 pages newest-first (`order=desc`); v1 takes a plain `limit`. Both are
+     * read through the array helper, which accepts v2's `{data:[…]}` and v1's
+     * bare array.
+     */
+    fun messagesPath(version: OpenCodeApiVersion, sessionId: String): String =
+        if (version == OpenCodeApiVersion.V1) {
+            "/session/${encodePath(sessionId)}/message"
+        } else {
+            "/api/session/${encodePath(sessionId)}/message"
+        }
+
+    fun messagesQuery(
+        version: OpenCodeApiVersion,
+        limit: Int = MESSAGE_HISTORY_LIMIT,
+    ): String = if (version == OpenCodeApiVersion.V1) {
+        "?limit=$limit"
+    } else {
+        "?limit=$limit&order=desc"
+    }
 
     fun interruptPath(version: OpenCodeApiVersion, sessionId: String): String =
         if (version == OpenCodeApiVersion.V1) {
@@ -221,19 +321,47 @@ object OpenCodeProtocol {
     fun modelsFallbackPath(version: OpenCodeApiVersion): String? =
         if (version == OpenCodeApiVersion.V2) "/config/providers" else null
 
-    /** `POST /session/:id/summarize` is the manual compaction behind `/compact`. */
-    fun summarizePath(version: OpenCodeApiVersion, sessionId: String): String =
+    /**
+     * The manual compaction behind `/compact`.
+     *
+     * Measured against `opencode v2.4.2` and its own route table: v2 spells this
+     * `POST /api/session/:sessionID/compact` ("Queue a summary of the session's
+     * history") and **has no `/summarize` route at all**; v1 spells it
+     * `POST /session/:id/summarize` and asks which model writes the summary, which
+     * v2 does not. Calling the v1 name on a v2 server is what answers
+     * `HTTP 405 ... the server does not accept POST on that route`.
+     */
+    fun compactPath(version: OpenCodeApiVersion, sessionId: String): String =
         if (version == OpenCodeApiVersion.V1) {
             "/session/${encodePath(sessionId)}/summarize"
         } else {
-            "/api/session/${encodePath(sessionId)}/summarize"
+            "/api/session/${encodePath(sessionId)}/compact"
         }
 
-    fun summarizeFallbackPath(version: OpenCodeApiVersion, sessionId: String): String? =
+    /** Older servers may only have the v1 spelling; v1 has no second route to try. */
+    fun compactFallbackPath(version: OpenCodeApiVersion, sessionId: String): String? =
         if (version == OpenCodeApiVersion.V2) {
             "/session/${encodePath(sessionId)}/summarize"
         } else {
             null
+        }
+
+    /** Only v1 asks who writes the summary, so only v1 needs a model to compact. */
+    fun compactNeedsModel(version: OpenCodeApiVersion): Boolean = version == OpenCodeApiVersion.V1
+
+    /**
+     * The compaction body. Measured on `opencode v2.4.2`: the route takes an **object**
+     * (`{id?, delivery?}`, both optional) and answers
+     * `400 {"_tag":"InvalidRequestError","message":"Expected object"}` when the request
+     * carries no body at all - so a body-less POST, which is what the SDK sends for
+     * routes like `interrupt`, fails here. An empty object is the valid "no preference"
+     * call and answers `200` with the queued compaction.
+     */
+    fun compactBody(version: OpenCodeApiVersion, model: String? = null): String? =
+        if (version == OpenCodeApiVersion.V1) {
+            model?.let { summarizeBody(it) }
+        } else {
+            JSONObject().toString()
         }
 
     /** The summarize body names the model that produces the summary. */
@@ -243,6 +371,43 @@ object OpenCodeProtocol {
             put("modelID", ref.optString("modelID"))
         }.toString()
     }
+
+    /**
+     * The route behind `/btw`: one side answer that must not enter the
+     * conversation. Measured on `opencode v2.4.2`, the TUI implements `/btw`
+     * itself on top of `POST /api/session/:sessionID/generate` - "Generate
+     * transient text from the current session context without modifying the
+     * session", payload `{prompt}`, answer at `data.text`. v1 has no generate
+     * route, so a v1 server simply cannot answer this.
+     */
+    fun asidePath(version: OpenCodeApiVersion, sessionId: String): String? =
+        if (version == OpenCodeApiVersion.V2) {
+            "/api/session/${encodePath(sessionId)}/generate"
+        } else {
+            null
+        }
+
+    /**
+     * The instruction OpenCode's own client puts in front of a side question.
+     * Quoted verbatim from `opencode v2.4.2`: the harness answers from context
+     * only and takes no action, which is the whole difference between a side
+     * question and a turn.
+     */
+    fun asidePrompt(question: String): String =
+        (
+            "The user is asking a quick side question about the conversation so far. " +
+                "Answer directly and concisely in markdown from what you already know. " +
+                "Do not call any tools and do not take any actions."
+        ) + "\n\n" + question.trim()
+
+    fun asideBody(question: String): String =
+        JSONObject().apply { put("prompt", asidePrompt(question)) }.toString()
+
+    /** The answer text, accepting the wrapped and the bare response shape. */
+    fun asideText(response: JSONObject): String? =
+        response.optJSONObject("data")?.optString("text").orEmpty()
+            .ifBlank { response.optString("text") }
+            .takeIf { it.isNotBlank() }
 
     /** `POST/DELETE /session/:id/share` toggles the public share link. */
     fun sharePath(version: OpenCodeApiVersion, sessionId: String): String =
@@ -308,13 +473,25 @@ object OpenCodeProtocol {
         }
     }
 
-    /** One `/models` entry: the `provider/model` id plus an optional display name. */
-    data class OpenCodeModel(val ref: String, val label: String?)
+    /**
+     * One `/models` entry: the `provider/model` id, an optional display name,
+     * the effort variants the entry offers (empty when it offers none), and
+     * the model's context window in tokens when the catalogue reports one
+     * (`limit.context`, measured on v2.4.2; null when it does not).
+     */
+    data class OpenCodeModel(
+        val ref: String,
+        val label: String?,
+        val variants: List<String> = emptyList(),
+        val contextWindow: Long? = null,
+    )
 
     /**
      * Parse either catalogue shape:
      *
-     * - **v2 flat**: `{data:[{id,modelID,providerID,name}]}` - one entry per model.
+     * - **v2 flat**: `{data:[{id,modelID,providerID,name,variants?}]}` - one
+     *   entry per model; `variants` (measured on v2.4.2) lists the effort
+     *   levels the model offers as `{id, settings}` objects.
      * - **v1 providers**: `{providers:[{id,name,models:{id:{name}}}]}` - the models
      *   map may also arrive as an array of objects with an `id`.
      *
@@ -336,6 +513,8 @@ object OpenCodeProtocol {
                 models += OpenCodeModel(
                     ref = "$providerId/$modelId",
                     label = entry.optString("name").takeIf { it.isNotBlank() },
+                    variants = variantIdsFrom(entry.optJSONArray("variants")),
+                    contextWindow = contextWindowOf(entry),
                 )
                 continue
             }
@@ -350,6 +529,7 @@ object OpenCodeProtocol {
                     models += OpenCodeModel(
                         ref = "$id/$key",
                         label = model?.optString("name")?.takeIf { it.isNotBlank() },
+                        contextWindow = model?.let { contextWindowOf(it) },
                     )
                 }
             } else {
@@ -360,6 +540,7 @@ object OpenCodeProtocol {
                     models += OpenCodeModel(
                         ref = "$id/$modelId",
                         label = model.optString("name").takeIf { it.isNotBlank() },
+                        contextWindow = contextWindowOf(model),
                     )
                 }
             }
@@ -368,8 +549,43 @@ object OpenCodeProtocol {
         return models.distinctBy { it.ref }.sortedBy { it.ref }.take(MAX_MODELS)
     }
 
+    /**
+     * The context window one catalogue entry reports, or null. Measured on
+     * `opencode v2.4.2`: `limit: {context, output}`. The v1 provider shape is
+     * not known to carry one; the same lookup is tried there defensively and
+     * a missing or non-positive value stays null - the percentage is only ever
+     * shown against a window the server itself reported.
+     */
+    private fun contextWindowOf(entry: JSONObject): Long? =
+        entry.optJSONObject("limit")?.optLong("context")?.takeIf { it > 0 }
+            ?: entry.optLong("contextWindow").takeIf { it > 0 }
+
     /** The provider-map spelling, kept as a named entry point for the v1 route. */
     fun modelsFromProviders(body: JSONObject): List<OpenCodeModel> = modelsFromResponse(body)
+
+    /**
+     * The variant ids one catalogue entry offers. Measured on `opencode v2.4.2`:
+     * `variants: [{id, settings: {reasoningEffort}}]` - the id is what the
+     * session's model ref carries and what the CLI spells after `#`. The v1
+     * provider shape has no variants at all, so it parses to an empty list.
+     * A malformed entry is dropped rather than guessed at.
+     */
+    private fun variantIdsFrom(arr: JSONArray?): List<String> {
+        if (arr == null) return emptyList()
+        return (0 until minOf(arr.length(), MAX_MODELS)).mapNotNull { i ->
+            arr.optJSONObject(i)?.optString("id")?.takeIf { it.isNotBlank() }
+        }
+    }
+
+    /**
+     * The variant id one model offers for an effort level, or null when the
+     * catalogue does not carry it. Measured on `opencode v2.4.2`: the server
+     * validates nothing - a variant no model defines answers `204`, and so does
+     * a variant on a model without variants - so the catalogue is the only
+     * check that may stand between a chosen level and the session.
+     */
+    fun effortVariant(model: OpenCodeModel, effort: AgentThinkingEffort): String? =
+        effort.id.takeIf { it in model.variants }
 
     /**
      * Read the catalogue with the server's startup race handled.
@@ -416,9 +632,16 @@ object OpenCodeProtocol {
         return "$provider/$id"
     }
 
-    fun modelSwitchBody(model: String): String? = modelRef(model)?.let { ref ->
-        JSONObject().apply { put("model", ref) }.toString()
-    }
+    /**
+     * The `/api/session/:id/model` switch body. Measured on `opencode v2.4.2`
+     * the route takes `{model: {id, providerID, variant?}}` and persists the
+     * whole ref on the session, so a switch with a variant also changes the
+     * reasoning depth; a switch without one drops whatever variant was there.
+     */
+    fun modelSwitchBody(model: String, variant: String? = null): String? =
+        modelRef(model, variant)?.let { ref ->
+            JSONObject().apply { put("model", ref) }.toString()
+        }
 
     fun eventPath(version: OpenCodeApiVersion): String =
         if (version == OpenCodeApiVersion.V1) "/event" else "/api/event"
@@ -936,6 +1159,110 @@ object OpenCodeProtocol {
         }
     }
 
+    /**
+     * The route that moves this session's blocking tools into background
+     * observation. Measured on `opencode v2.4.2`:
+     * `POST /api/session/:sessionID/background` - "Move active foreground
+     * backgroundable tools for this session into background observation. Idle
+     * requests are a no-op" - `204`, no body required (like `interrupt`, unlike
+     * `compact`). v1 has no such route.
+     */
+    fun backgroundPath(version: OpenCodeApiVersion, sessionId: String): String? =
+        if (version == OpenCodeApiVersion.V2) {
+            "/api/session/${encodePath(sessionId)}/background"
+        } else {
+            null
+        }
+
+    /**
+     * The background jobs of one session: `GET /api/experimental/job` filtered by
+     * owning session, measured on v2.4.2 to answer `{data:[…]}` with `200`.
+     * `descendants=true` includes the child sessions a subagent runs in, which is
+     * where background work actually lives.
+     *
+     * The route is labelled experimental by the server ("may change without
+     * compatibility guarantees"), so every caller must treat a miss as "this server
+     * has no job view" rather than as a broken session.
+     */
+    fun jobsPath(version: OpenCodeApiVersion, sessionId: String): String? =
+        if (version == OpenCodeApiVersion.V2) {
+            "/api/experimental/job?sessionID=${encodePath(sessionId)}&descendants=true"
+        } else {
+            null
+        }
+
+    /** `POST /api/experimental/job/:id/cancel` - cancel one background job. */
+    fun jobCancelPath(version: OpenCodeApiVersion, jobId: String): String? =
+        if (version == OpenCodeApiVersion.V2) {
+            "/api/experimental/job/${encodePath(jobId)}/cancel"
+        } else {
+            null
+        }
+
+    /**
+     * The job records of a `job.list` answer. Measured shape (one variant per kind):
+     * `{id, sessionID, status: running|completed|error|cancelled, title?, time:{started,
+     * completed?}, kind: shell|subagent|image|video|codemode}` plus `shellID`/`command`
+     * for a shell and `childSessionID`/`agent`/`description` for a subagent.
+     *
+     * Unknown kinds are kept with their name rather than dropped: a newer server that
+     * adds a kind must not make its work invisible.
+     */
+    fun jobsFromJson(response: JSONObject): List<AgentBackgroundJob> {
+        val list = response.optJSONArray("data") ?: response.optJSONArray("jobs") ?: return emptyList()
+        return buildList {
+            for (i in 0 until list.length()) {
+                val o = list.optJSONObject(i) ?: continue
+                val id = o.optString("id")
+                if (id.isBlank()) continue
+                val time = o.optJSONObject("time")
+                add(
+                    AgentBackgroundJob(
+                        id = id,
+                        kind = o.optString("kind").ifBlank { "unknown" },
+                        status = o.optString("status").ifBlank { "running" },
+                        title = o.optString("title").takeIf { it.isNotBlank() },
+                        // A shell job names its command; a subagent job names what it
+                        // was asked to do, and only then which agent runs it. Both are
+                        // what tells two running jobs apart on one row.
+                        detail = o.optString("command")
+                            .ifBlank { o.optString("description") }
+                            .ifBlank { o.optString("agent") }
+                            .takeIf { it.isNotBlank() },
+                        childSessionId = o.optString("childSessionID").takeIf { it.isNotBlank() },
+                        startedAt = time?.optLong("started")?.takeIf { it > 0L },
+                        completedAt = time?.optLong("completed")?.takeIf { it > 0L },
+                    )
+                )
+            }
+        }
+    }
+
+    /**
+     * The readable part of a running tool's progress metadata. The server types it as
+     * an arbitrary object, so the readable candidates are probed by name and anything
+     * else is dropped rather than dumped: a row that shows `{...}` is worse than a row
+     * that stays quiet.
+     */
+    fun progressText(metadata: JSONObject?): String? =
+        sequenceOf("message", "text", "title", "output", "detail", "status")
+            .mapNotNull { key -> metadata?.optString(key)?.takeIf { it.isNotBlank() } }
+            .firstOrNull()
+
+    /**
+     * Fallback text for one inbox event. The row is localized through
+     * [AgentStatusKind], so this only has to be readable when the app does not
+     * know the kind. The item's `type` (`user`, `synthetic`, `compaction`,
+     * `move`) is server vocabulary, so it is kept in the fallback text and never
+     * in a user-facing string.
+     */
+    private fun inboxText(data: JSONObject, verb: String): String {
+        val type = data.optJSONObject("item")?.optString("type")
+            ?.takeIf { it.isNotBlank() }
+            ?: data.optString("type").takeIf { it.isNotBlank() }
+        return "OpenCode background work $verb" + (type?.let { " ($it)" }.orEmpty())
+    }
+
     // ---- v2 --------------------------------------------------------------
 
     private fun parseV2(o: JSONObject): List<AgentEvent> {
@@ -995,7 +1322,81 @@ object OpenCodeProtocol {
                     input = data.opt("input")?.toString()?.takeIf { it != "null" },
                 )
             )
-            "session.tool.progress" -> emptyList()
+            "session.tool.progress" -> {
+                // The server updates the tool's metadata while it runs, which for a
+                // backgrounded tool is the only sign of life there is. Show it when it
+                // is readable text, stay silent when it is not.
+                val id = data.optString("id").ifBlank { "tool" }
+                val text = progressText(data.optJSONObject("metadata"))
+                if (text.isNullOrBlank()) emptyList() else listOf(
+                    AgentEvent.ToolOutput(toolId = id, text = text, replace = true)
+                )
+            }
+            /**
+             * A shell the harness runs **outside** the tool call: measured on v2.4.2,
+             * `session.shell.started` carries `shell:{id,command,cwd,shell,pid,…}` and
+             * `session.shell.ended` adds `output` and `exit`. ScreenLink ignored both,
+             * so a background command - and its result - never reached the transcript.
+             */
+            "session.shell.started" -> {
+                val shell = data.optJSONObject("shell")
+                val id = shell?.optString("id").orEmpty().ifBlank { data.optString("id") }
+                    .ifBlank { "shell" }
+                listOf(
+                    AgentEvent.ToolStarted(
+                        toolId = "shell:$id",
+                        name = "Shell",
+                        input = listOfNotNull(
+                            shell?.optString("command")?.takeIf { it.isNotBlank() },
+                            shell?.optString("cwd")?.takeIf { it.isNotBlank() }?.let { "in $it" },
+                        ).takeIf { it.isNotEmpty() }?.joinToString(" "),
+                    )
+                )
+            }
+            "session.shell.ended" -> {
+                val shell = data.optJSONObject("shell")
+                val id = shell?.optString("id").orEmpty().ifBlank { data.optString("id") }
+                    .ifBlank { "shell" }
+                val exit = shell?.opt("exit") as? Int
+                buildList {
+                    val output = data.optString("output")
+                        .ifBlank { shell?.optString("metadata").orEmpty() }
+                    if (output.isNotBlank()) {
+                        add(AgentEvent.ToolOutput(toolId = "shell:$id", text = output, replace = true))
+                    }
+                    add(
+                        AgentEvent.ToolFinished(
+                            toolId = "shell:$id",
+                            status = if (exit == null || exit == 0) "completed" else "failed",
+                            exitCode = exit,
+                        )
+                    )
+                }
+            }
+            /**
+             * The inbox is how backgrounded work reports back: the server enqueues a
+             * completion item and delivers it to the model later ("do not wait … until
+             * a later completion notification is added"). Without these rows a
+             * background job ends in silence and the user cannot tell whether it did.
+             */
+            "session.inbox.enqueued" -> listOf(
+                AgentEvent.Status(
+                    text = inboxText(data, "queued"),
+                    kind = AgentStatusKind.OPENCODE_INBOX_QUEUED,
+                )
+            )
+            "session.inbox.delivered" -> listOf(
+                AgentEvent.Status(
+                    text = inboxText(data, "delivered"),
+                    kind = AgentStatusKind.OPENCODE_INBOX_DELIVERED,
+                )
+            )
+            "session.inbox.cancelled" -> listOf(
+                AgentEvent.Status(
+                    text = inboxText(data, "cancelled"),
+                    kind = AgentStatusKind.OPENCODE_INBOX_CANCELLED,
+                )
+            )
             "session.tool.success" -> {
                 val id = data.optString("id").ifBlank { "tool" }
                 buildList {
@@ -1166,4 +1567,101 @@ object OpenCodeProtocol {
     internal fun encodePath(value: String): String =
         java.net.URLEncoder.encode(value, Charsets.UTF_8.name())
             .replace("+", "%20")
+}
+
+/**
+ * Per-turn token accounting for the v2 SSE stream.
+ *
+ * `parseEvent` is stateless, but a turn's context is not one event: each
+ * `session.step.ended` carries the tokens of a single model call, and the
+ * context the model held at the end of the turn is the **last** step's prompt
+ * (uncached input plus both cache buckets - the way OpenCode itself counts
+ * contextTokens, measured on v2.4.2). Input, output, reasoning and cost
+ * accumulate over every step of the turn, because each step re-sends the
+ * context and pays for it again. Reasoning is the count OpenCode reports
+ * apart from the output - the model's hidden thinking - and is accumulated
+ * only when a step actually carries the field, so a server that omits it
+ * leaves the split unknown rather than zero.
+ *
+ * [session.usage.updated] is deliberately not consumed: after the turn ends
+ * the server also reports usage for its own follow-up work (title generation
+ * and the like), which is not part of the user's turn.
+ */
+class OpenCodeTurnUsage {
+
+    /** The `provider/model` of the most recent step; the catalogue is keyed by it. */
+    var modelRef: String? = null
+        private set
+
+    private var inputTokens = 0L
+    private var outputTokens = 0L
+    private var reasoningTokens = 0L
+    private var sawReasoning = false
+    private var costUsd = 0.0
+    private var sawTokens = false
+    private var contextTokens: Long? = null
+
+    /** Feed one raw SSE event. Only the step lifecycle events move the state. */
+    fun onEvent(type: String, data: JSONObject) {
+        when (type) {
+            "session.execution.started" -> reset()
+            "session.step.started" -> {
+                val model = data.optJSONObject("model")
+                val provider = model?.optString("providerID")?.takeIf { it.isNotBlank() }
+                val id = model?.optString("id")?.takeIf { it.isNotBlank() }
+                if (provider != null && id != null) modelRef = "$provider/$id"
+            }
+            "session.step.ended" -> {
+                val tokens = data.optJSONObject("tokens") ?: return
+                val input = tokens.optLong("input")
+                val output = tokens.optLong("output")
+                val cache = tokens.optJSONObject("cache")
+                val cacheRead = cache?.optLong("read") ?: 0L
+                val cacheWrite = cache?.optLong("write") ?: 0L
+                sawTokens = true
+                inputTokens += input
+                outputTokens += output
+                // OpenCode reports the model's thinking as a count separate from
+                // `output`. Fold it in only when the server actually sent the
+                // field, so an older server that omits it leaves the split
+                // unknown (null) rather than pretending zero thinking.
+                if (tokens.has("reasoning")) {
+                    reasoningTokens += tokens.optLong("reasoning")
+                    sawReasoning = true
+                }
+                if (data.has("cost")) {
+                    costUsd += data.optDouble("cost").takeIf { it.isFinite() } ?: 0.0
+                }
+                contextTokens = input + cacheRead + cacheWrite
+            }
+        }
+    }
+
+    /**
+     * The turn's usage, or null when the stream reported no tokens for it -
+     * which is different from reporting zero, and why [sawTokens] is tracked
+     * separately from the sums.
+     */
+    fun toUsage(contextWindow: Long?): AgentUsage? {
+        if (!sawTokens) return null
+        return AgentUsage(
+            inputTokens = inputTokens,
+            outputTokens = outputTokens,
+            reasoningTokens = if (sawReasoning) reasoningTokens else null,
+            costUsd = if (costUsd > 0.0) costUsd else null,
+            contextTokens = contextTokens,
+            contextWindow = contextWindow,
+        )
+    }
+
+    fun reset() {
+        modelRef = null
+        inputTokens = 0L
+        outputTokens = 0L
+        reasoningTokens = 0L
+        sawReasoning = false
+        costUsd = 0.0
+        sawTokens = false
+        contextTokens = null
+    }
 }

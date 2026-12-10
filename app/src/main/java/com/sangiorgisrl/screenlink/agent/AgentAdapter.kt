@@ -17,6 +17,17 @@ interface AgentAdapter : AutoCloseable {
     val remoteSessionId: String?
 
     suspend fun connect()
+
+    /**
+     * True once this adapter's EVENT TRANSPORT died against its will - the stream or
+     * pipe ended while neither the client nor the user asked for it. It is how the
+     * service learns the tunnel into the harness broke (a stale handover socket keeps
+     * accepting writes, so the SSH session itself never notices) and re-attaches the
+     * session instead of leaving the row pointing at a dead transport. A harness that
+     * closed by itself, or a session the user stopped, does NOT set it.
+     */
+    val transportBroke: Boolean get() = false
+
     suspend fun sendPrompt(text: String)
     suspend fun respondApproval(id: String, decision: ApprovalDecision)
 
@@ -47,6 +58,36 @@ interface AgentAdapter : AutoCloseable {
     suspend fun cancelForm(id: String) {
         throw AgentException("This harness does not support form cancellation")
     }
+
+    /**
+     * Read this session's background jobs. The answer arrives on the sink as an
+     * [AgentEvent.BackgroundJobs] snapshot row; harnesses without such a view
+     * fail closed.
+     */
+    suspend fun refreshBackgroundJobs() {
+        throw AgentException("This harness does not report background jobs")
+    }
+
+    /** Cancel one background job without interrupting the turn that started it. */
+    suspend fun cancelBackgroundJob(id: String) {
+        throw AgentException("This harness cannot cancel a background job")
+    }
+
+    /**
+     * Re-read the session's latest answer from the harness. The answer arrives on
+     * the sink as an [AgentEvent.AssistantMessage] with `history` set, so the
+     * timeline can merge it into a partial row. Harnesses that cannot read their
+     * own history simply do nothing.
+     */
+    suspend fun refreshHistory() = Unit
+
+    /**
+     * Slash commands this live harness has already refused for want of a route.
+     * The composer drops them from its suggestions; typing one still answers with
+     * the measured sentence rather than a guess. Harnesses without route-level
+     * probing report nothing.
+     */
+    fun unavailableSlashCommands(): Set<String> = emptySet()
 
     suspend fun interrupt()
 

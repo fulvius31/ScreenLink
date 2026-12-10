@@ -79,6 +79,9 @@ class SlashCommandsTest {
         assertEquals(SlashAction.REMOTE, SlashCommands.resolve(harness, "compact")?.action)
         assertEquals(SlashAction.REMOTE, SlashCommands.resolve(harness, "models")?.action)
         assertEquals(SlashAction.REMOTE, SlashCommands.resolve(harness, "model")?.action)
+        // The v2 turn/start schema carries an effort override, so /effort is a
+        // real app-server call rather than forwarded text.
+        assertEquals(SlashAction.REMOTE, SlashCommands.resolve(harness, "effort")?.action)
         assertEquals(SlashAction.REMOTE, SlashCommands.resolve(harness, "review")?.action)
         // The app-server has no diff, share or permission-mode call.
         assertEquals(SlashAction.UNSUPPORTED, SlashCommands.resolve(harness, "diff")?.action)
@@ -99,6 +102,9 @@ class SlashCommandsTest {
         // asks the CLI rather than guessing. review, share and diff have no
         // stream-json equivalent at all.
         assertEquals(SlashAction.REMOTE, SlashCommands.resolve(harness, "models")?.action)
+        // Claude Code implements /effort in its own input processor the way it
+        // does /compact, so the raw line is the machine instruction.
+        assertEquals(SlashAction.FORWARD, SlashCommands.resolve(harness, "effort")?.action)
         assertNull(SlashCommands.resolve(harness, "review"))
         assertNull(SlashCommands.resolve(harness, "share"))
         assertNull(SlashCommands.resolve(harness, "diff"))
@@ -115,6 +121,11 @@ class SlashCommandsTest {
         assertEquals(SlashAction.REMOTE, SlashCommands.resolve(harness, "diff")?.action)
         assertNull(SlashCommands.resolve(harness, "review"))
         assertEquals(SlashAction.UNSUPPORTED, SlashCommands.resolve(harness, "init")?.action)
+        // Measured on `opencode v2.4.2`: the catalogue exposes each model's
+        // effort variants and the session model ref carries the chosen one, so
+        // /effort is a real protocol call. The adapter refuses a level the
+        // model does not offer; it never lands in routeMisses.
+        assertEquals(SlashAction.REMOTE, SlashCommands.resolve(harness, "effort")?.action)
     }
 
     @Test
@@ -156,6 +167,27 @@ class SlashCommandsTest {
         }
     }
 
+    @Test
+    fun `a side question is carried per harness as that harness actually implements it`() {
+        // Measured surfaces: Claude Code 2.1.289 has /btw itself, OpenCode answers
+        // it over its v2 generate route, and codex-cli 0.173.0 has no /btw at all -
+        // for Codex the app must refuse by name, not send the word to the model.
+        assertEquals(
+            SlashAction.FORWARD,
+            SlashCommands.resolve(AgentHarness.CLAUDE, "btw")?.action,
+        )
+        assertEquals(
+            SlashAction.REMOTE,
+            SlashCommands.resolve(AgentHarness.OPENCODE, "btw")?.action,
+        )
+        assertEquals(
+            SlashAction.UNSUPPORTED,
+            SlashCommands.resolve(AgentHarness.CODEX, "btw")?.action,
+        )
+        // It takes a question, so the composer leaves a space after it.
+        assertEquals(true, SlashCommands.resolve(AgentHarness.OPENCODE, "btw")?.takesArgs)
+    }
+
     // ---- what the composer offers ----------------------------------------
 
     @Test
@@ -186,6 +218,31 @@ class SlashCommandsTest {
     }
 
     @Test
+    fun `autocomplete drops the commands this server has no route for`() {
+        // Measured, not version-guessed: the v2 line moves routes between builds.
+        // A command that answered 404 on both spellings must stop being offered,
+        // while typing it still resolves so the transcript can explain it.
+        val withShare = SlashCommands.autocomplete(AgentHarness.OPENCODE, "/sh")
+        assertEquals(listOf("share"), withShare.map { it.name })
+
+        val without = SlashCommands.autocomplete(AgentHarness.OPENCODE, "/sh", setOf("share"))
+        assertTrue(without.isEmpty())
+        assertEquals(
+            SlashAction.REMOTE,
+            SlashCommands.resolve(AgentHarness.OPENCODE, "share")?.action,
+            "hiding it from the popup must not un-know the command",
+        )
+
+        // An alias is the same command: hiding "compact" has to hide "/summarize" too,
+        // or the popup advertises the refused route under its other name.
+        assertTrue(SlashCommands.autocomplete(AgentHarness.OPENCODE, "/su", setOf("compact")).isEmpty())
+        assertTrue(
+            SlashCommands.autocomplete(AgentHarness.OPENCODE, "/", setOf("share", "unshare"))
+                .none { it.name == "share" || it.name == "unshare" },
+        )
+    }
+
+    @Test
     fun `autocomplete matches the prefix and stops once an argument starts`() {
         assertEquals(
             listOf("compact"),
@@ -198,7 +255,42 @@ class SlashCommandsTest {
 
     @Test
     fun `autocomplete is bounded so a bare slash cannot flood the popup`() {
-        assertTrue(SlashCommands.autocomplete(AgentHarness.CODEX, "/").size <= 8)
+        assertTrue(SlashCommands.autocomplete(AgentHarness.CODEX, "/").size <= 16)
+        // The bound must still sit above the harness's own supported set: the list
+        // is alphabetical, so a cap in the middle of it would hide the tail of the
+        // answer to "what can this session do".
+        assertEquals(
+            SlashCommands.forHarness(AgentHarness.OPENCODE)
+                .filter { it.action != SlashAction.UNSUPPORTED }
+                .size,
+            SlashCommands.autocomplete(AgentHarness.OPENCODE, "/").size,
+        )
+    }
+
+    @Test
+    fun `background work is an OpenCode capability, not a general one`() {
+        // Measured on opencode v2.4.2: the job list and the background route both
+        // exist and answer 200/204. codex-cli 0.173.0 has neither command, so it
+        // must not be offered one at all.
+        assertNull(SlashCommands.resolve(AgentHarness.CODEX, "jobs"))
+        assertNull(SlashCommands.resolve(AgentHarness.CODEX, "background"))
+        assertEquals(
+            SlashAction.REMOTE,
+            SlashCommands.resolve(AgentHarness.OPENCODE, "jobs")?.action,
+        )
+        assertEquals(
+            SlashAction.REMOTE,
+            SlashCommands.resolve(AgentHarness.OPENCODE, "background")?.action,
+        )
+        // Claude Code does know /background, but its own command frees a terminal
+        // this app never had: honest answer is "not available here", not a guess.
+        assertEquals(
+            SlashAction.UNSUPPORTED,
+            SlashCommands.resolve(AgentHarness.CLAUDE, "background")?.action,
+        )
+        assertEquals("background", SlashCommands.resolve(AgentHarness.CLAUDE, "bg")?.name)
+        // Not advertised in the popup, but typing it still explains itself.
+        assertTrue(SlashCommands.autocomplete(AgentHarness.CLAUDE, "/ba").isEmpty())
     }
 
     @Test

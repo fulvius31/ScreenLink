@@ -2,11 +2,18 @@ package com.sangiorgisrl.screenlink.ui.screens
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.util.Log
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -30,8 +37,10 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.CloudQueue
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.ErrorOutline
@@ -41,6 +50,7 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.SmartToy
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Tune
@@ -59,8 +69,10 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.ScaffoldDefaults
@@ -72,6 +84,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
@@ -87,12 +100,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
@@ -107,6 +123,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.union
+import androidx.core.content.FileProvider
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.sangiorgisrl.screenlink.R
 import com.sangiorgisrl.screenlink.agent.AgentApproval
@@ -126,20 +146,55 @@ import com.sangiorgisrl.screenlink.agent.AgentSessionTitles
 import com.sangiorgisrl.screenlink.agent.AgentTimeline
 import com.sangiorgisrl.screenlink.agent.AgentTimelineEntry
 import com.sangiorgisrl.screenlink.agent.AgentThroughput
+import com.sangiorgisrl.screenlink.agent.AgentThinkingEffort
+import com.sangiorgisrl.screenlink.agent.AgentTokenFormat
+import com.sangiorgisrl.screenlink.agent.AgentTranscriptExport
 import com.sangiorgisrl.screenlink.agent.ApprovalDecision
 import com.sangiorgisrl.screenlink.agent.SlashCommand
 import com.sangiorgisrl.screenlink.agent.SlashCommands
 import com.sangiorgisrl.screenlink.i18n.resolve
+import com.sangiorgisrl.screenlink.ui.RequestNotificationsForSession
 import com.sangiorgisrl.screenlink.ui.adaptive.AdaptiveContent
 import com.sangiorgisrl.screenlink.ui.markdown.MarkdownContent
 import com.sangiorgisrl.screenlink.ui.theme.Emphasis
 import com.sangiorgisrl.screenlink.ui.theme.statusColors
 import com.sangiorgisrl.screenlink.ui.viewmodel.AgentChatViewModel
+import java.io.File
 import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+
+/**
+ * Roughly how many autocomplete rows fit in the composer's bounded suggestion
+ * height below. Used only to decide when to explain that the list scrolls: the
+ * list itself is bounded by height, not by row count, because the command
+ * registry's own cap (16) is deliberately high enough to show a harness's whole
+ * supported set, and hiding the tail of an alphabetical list is worse than a
+ * scroll.
+ */
+private const val VISIBLE_SUGGESTIONS = 4
+
+// One press of a quick scroll button turns this fraction of the transcript's
+// visible height: enough that a long history stays a few taps away, with a
+// sliver of the previous page left in view so the reader keeps their bearings.
+private const val QUICK_SCROLL_PAGE_FRACTION = 0.75f
+
+// The floating quick scroll buttons occupy a strip at the bottom-right of the
+// transcript: two 48dp icon buttons with 8dp between, 12dp above the composer
+// edge. The list reserves that strip plus 12dp of clearance, so the newest
+// message is never permanently covered by a control.
+private val QUICK_SCROLL_RESERVE = 128.dp
+
+// The share sheet receives an intent's extras through a Binder transaction that
+// is capped near 1 MB; an intent too big to parcel makes startActivity throw, and
+// a transcript with heavy tool evidence can reach that size (the session log alone
+// is allowed up to 8 MB). Text at or below this limit rides inline; anything larger
+// is staged as a plain-text file and shared through the FileProvider instead.
+private const val SHARE_INLINE_TEXT_LIMIT_BYTES = 500 * 1024
+
+private const val TAG = "AgentChat"
 
 private val StringMapSaver = listSaver<Map<String, String>, String>(
     save = { map -> map.entries.flatMap { listOf(it.key, it.value) } },
@@ -215,7 +270,7 @@ private fun rememberBooleanMap(
     }
 
 /** Initial free-text/number/custom values for an OpenCode form. */
-private fun initialFormText(
+internal fun initialFormText(
     form: AgentForm,
     defaults: Map<String, AgentFormValue>,
 ): Map<String, String> = buildMap {
@@ -249,7 +304,7 @@ private fun initialFormText(
 }
 
 /** Initial selected option values (including multiselect custom values). */
-private fun initialFormSelections(
+internal fun initialFormSelections(
     form: AgentForm,
     defaults: Map<String, AgentFormValue>,
 ): Map<String, List<String>> = buildMap {
@@ -272,7 +327,7 @@ private fun initialFormSelections(
     }
 }
 
-private fun initialFormBooleans(
+internal fun initialFormBooleans(
     form: AgentForm,
     defaults: Map<String, AgentFormValue>,
 ): Map<String, Boolean> = buildMap {
@@ -288,7 +343,7 @@ private fun initialFormBooleans(
  * omitted; a required empty multiselect is kept as an empty selection so the
  * user sees an inline error instead of a silently disabled button.
  */
-private fun formAnswers(
+internal fun formAnswers(
     form: AgentForm,
     textValues: Map<String, String>,
     selectedOptions: Map<String, List<String>>,
@@ -333,7 +388,7 @@ private fun formAnswers(
 }
 
 /** Numbers that cannot be parsed are UI errors, not missing answers. */
-private fun formParseErrors(
+internal fun formParseErrors(
     form: AgentForm,
     textValues: Map<String, String>,
 ): Map<String, AgentFormError> = buildMap {
@@ -351,7 +406,7 @@ private fun formParseErrors(
 }
 
 /** Accept both "1.5" and the comma decimal separator some IMEs offer. */
-private fun parseFormNumber(raw: String): Double? {
+internal fun parseFormNumber(raw: String): Double? {
     val value = raw.trim()
     if (value.isEmpty()) return null
     value.toDoubleOrNull()?.let { return it }
@@ -362,7 +417,7 @@ private fun parseFormNumber(raw: String): Double? {
     }
 }
 
-private fun formatFormNumber(value: Double): String {
+internal fun formatFormNumber(value: Double): String {
     if (!value.isFinite()) return ""
     if (value == Math.rint(value) && Math.abs(value) < 1e15) {
         return value.toLong().toString()
@@ -386,7 +441,13 @@ fun AgentChatScreen(
     val timeline by viewModel.timeline.collectAsStateWithLifecycle()
     val sending by viewModel.sending.collectAsStateWithLifecycle()
     val approvalsInFlight by viewModel.approvalsInFlight.collectAsStateWithLifecycle()
+    val jobsInFlight by viewModel.jobsInFlight.collectAsStateWithLifecycle()
+    val jobsRefreshing by viewModel.jobsRefreshing.collectAsStateWithLifecycle()
+    val slashUnavailable by viewModel.slashUnavailable.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    // Same rule as the terminal: ask for notifications once a live agent session
+    // exists, because that is the session the notification is about.
+    if (session?.isLive == true) RequestNotificationsForSession()
     val resources = LocalResources.current
     val locale: Locale = LocalConfiguration.current.locales[0] ?: Locale.getDefault()
     val context = LocalContext.current
@@ -398,6 +459,26 @@ fun AgentChatScreen(
     var menuOpen by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     var autoScroll by rememberSaveable { mutableStateOf(true) }
+
+    // A turn that finishes while this chat is on screen needs no notification; one
+    // that finishes after the user left does. Watching the lifecycle rather than
+    // composition covers the app being backgrounded over an open chat, where
+    // composition never ends.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> viewModel.setViewed(true)
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> viewModel.setViewed(false)
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            viewModel.setViewed(false)
+        }
+    }
 
     LaunchedEffect(Unit) {
         for (message in viewModel.messages) {
@@ -492,6 +573,38 @@ fun AgentChatScreen(
                                     showDetails = true
                                 },
                             )
+                            // A transcript is evidence: let the user take it out of
+                            // the app as plain text, without the Markdown/card shape.
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.agent_share_transcript)) },
+                                leadingIcon = { Icon(Icons.Outlined.Share, contentDescription = null) },
+                                onClick = {
+                                    menuOpen = false
+                                    val current = session
+                                    if (current != null) {
+                                        runCatching {
+                                            shareTranscript(
+                                                context = context,
+                                                session = current,
+                                                text = AgentTranscriptExport.text(current, timeline),
+                                                chooserTitle = context.getString(
+                                                    R.string.agent_share_chooser,
+                                                ),
+                                            )
+                                        }.onFailure { failure ->
+                                            // A silent tap is indistinguishable from a dead
+                                            // control, so the failure is shown and logged
+                                            // rather than swallowed.
+                                            Log.w(TAG, "Transcript share could not be launched", failure)
+                                            copyScope.launch {
+                                                snackbarHostState.showSnackbar(
+                                                    resources.getString(R.string.agent_share_failed),
+                                                )
+                                            }
+                                        }
+                                    }
+                                },
+                            )
                             if (session?.isLive == true) {
                                 DropdownMenuItem(
                                     text = { Text(stringResource(R.string.agent_disconnect)) },
@@ -581,40 +694,86 @@ fun AgentChatScreen(
                     timeline = timeline,
                     statusColor = statusColor,
                 )
-                LazyColumn(
-                    state = listState,
-                    modifier = contentModifier
-                        .weight(1f)
-                        .semantics { paneTitle = title },
-                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    if (timeline.entries.isEmpty()) {
-                        item(key = "empty") {
-                            EmptyTranscriptCard()
+                BoxWithConstraints(modifier = contentModifier.weight(1f)) {
+                    val quickScrollDistance = with(LocalDensity.current) {
+                        (maxHeight * QUICK_SCROLL_PAGE_FRACTION).toPx()
+                    }
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .semantics { paneTitle = title },
+                        contentPadding = PaddingValues(
+                            start = 20.dp,
+                            end = 20.dp,
+                            top = 12.dp,
+                            bottom = QUICK_SCROLL_RESERVE,
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (timeline.entries.isEmpty()) {
+                            item(key = "empty") {
+                                EmptyTranscriptCard()
+                            }
+                        }
+                        items(timeline.entries, key = { timelineKey(it) }) { entry ->
+                            TimelineEntry(
+                                entry = entry,
+                                session = session!!,
+                                approvalsInFlight = approvalsInFlight,
+                                jobsInFlight = jobsInFlight,
+                                jobsRefreshing = jobsRefreshing,
+                                onApproval = viewModel::respondApproval,
+                                onUserInput = viewModel::respondUserInput,
+                                onForm = viewModel::respondForm,
+                                onCancelForm = viewModel::cancelForm,
+                                onCopy = { text ->
+                                    clipboard?.setPrimaryClip(ClipData.newPlainText("ScreenLink", text))
+                                    copyScope.launch {
+                                        snackbarHostState.showSnackbar(
+                                            resources.getString(R.string.agent_copied)
+                                        )
+                                    }
+                                },
+                                // A tapped model goes through the same slash dispatch as
+                                // a typed command, so validation and the harness-specific
+                                // action stay in one place.
+                                onCommand = { text -> viewModel.send(text) },
+                                onCancelJob = viewModel::cancelBackgroundJob,
+                            )
                         }
                     }
-                    items(timeline.entries, key = { timelineKey(it) }) { entry ->
-                        TimelineEntry(
-                            entry = entry,
-                            session = session!!,
-                            approvalsInFlight = approvalsInFlight,
-                            onApproval = viewModel::respondApproval,
-                            onUserInput = viewModel::respondUserInput,
-                            onForm = viewModel::respondForm,
-                            onCancelForm = viewModel::cancelForm,
-                            onCopy = { text ->
-                                clipboard?.setPrimaryClip(ClipData.newPlainText("ScreenLink", text))
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 12.dp, bottom = 12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        QuickScrollButton(
+                            icon = Icons.Outlined.ArrowUpward,
+                            contentDescription = stringResource(R.string.agent_scroll_up),
+                            enabled = listState.canScrollBackward,
+                            onClick = {
+                                // Leaving the bottom on purpose: streaming must
+                                // not drag the reader back down.
+                                autoScroll = false
+                                copyScope.launch { listState.scrollBy(-quickScrollDistance) }
+                            },
+                        )
+                        QuickScrollButton(
+                            icon = Icons.Outlined.ArrowDownward,
+                            contentDescription = stringResource(R.string.agent_scroll_down),
+                            enabled = listState.canScrollForward,
+                            onClick = {
                                 copyScope.launch {
-                                    snackbarHostState.showSnackbar(
-                                        resources.getString(R.string.agent_copied)
-                                    )
+                                    listState.scrollBy(quickScrollDistance)
+                                    // Arriving at the bottom by tap re-arms
+                                    // follow-the-newest, exactly as scrolling
+                                    // there with a finger does.
+                                    if (!listState.canScrollForward) autoScroll = true
                                 }
                             },
-                            // A tapped model goes through the same slash dispatch as
-                            // a typed command, so validation and the harness-specific
-                            // action stay in one place.
-                            onCommand = { text -> viewModel.send(text) },
                         )
                     }
                 }
@@ -626,6 +785,9 @@ fun AgentChatScreen(
                         session!!.status != AgentSessionStatus.CONNECTING,
                     connecting = session!!.status == AgentSessionStatus.CONNECTING,
                     harness = session!!.harness,
+                    // What this server has already 404'd, so a command that can only
+                    // fail here is not offered any more. Typed, it still explains itself.
+                    unavailableCommands = slashUnavailable,
                     onSend = {
                         val text = prompt
                         prompt = ""
@@ -640,6 +802,7 @@ fun AgentChatScreen(
     if (showDetails && session != null) {
         SessionDetailsDialog(
             session = session!!,
+            timeline = timeline,
             locale = locale,
             onDismiss = { showDetails = false },
         )
@@ -749,6 +912,36 @@ private fun SessionHeader(
                     )
                 }
             }
+            // The context indicator: what the newest turn measured against the
+            // model's window, kept between turns the way a terminal status line
+            // is. It appears only once a turn reported both numbers, so a
+            // harness that never names its window never shows a percentage,
+            // and a completed compaction retires the reading until the next
+            // turn measures the smaller context.
+            timeline.latestContextUsage?.let { usage ->
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = stringResource(R.string.agent_context_label),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = stringResource(
+                            R.string.agent_context_value,
+                            AgentTokenFormat.count(usage.contextTokens ?: 0L),
+                            AgentTokenFormat.count(usage.contextWindow ?: 0L),
+                            AgentTokenFormat.percent(
+                                usage.contextTokens ?: 0L,
+                                usage.contextWindow ?: 0L,
+                            ),
+                        ),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+            }
             if (timeline.isStreaming && session.isLive) {
                 Spacer(Modifier.height(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -843,6 +1036,8 @@ private fun timelineKey(entry: AgentTimelineEntry): String = when (entry) {
     is AgentTimelineEntry.Approval -> "approval:${entry.id}"
     is AgentTimelineEntry.Notice -> "notice:${entry.id}"
     is AgentTimelineEntry.ModelChoices -> "models:${entry.id}"
+    is AgentTimelineEntry.BackgroundJobs -> "jobs:${entry.id}"
+    is AgentTimelineEntry.Aside -> "aside:${entry.id}"
     is AgentTimelineEntry.Error -> "error:${entry.id}"
     is AgentTimelineEntry.TurnBoundary -> "turn:${entry.id}"
 }
@@ -852,12 +1047,15 @@ private fun TimelineEntry(
     entry: AgentTimelineEntry,
     session: AgentSession,
     approvalsInFlight: Set<String>,
+    jobsInFlight: Set<String>,
+    jobsRefreshing: Boolean,
     onApproval: (String, ApprovalDecision) -> Unit,
     onUserInput: (String, Map<String, List<String>>) -> Unit,
     onForm: (String, Map<String, AgentFormValue>) -> Unit,
     onCancelForm: (String) -> Unit,
     onCopy: (String) -> Unit,
     onCommand: (String) -> Unit,
+    onCancelJob: (String) -> Unit,
 ) {
     when (entry) {
         is AgentTimelineEntry.UserMessage -> UserMessageCard(entry)
@@ -883,8 +1081,206 @@ private fun TimelineEntry(
             liveModel = session.model,
             onPick = onCommand,
         )
+        is AgentTimelineEntry.Aside -> AsideCard(entry, onCopy)
+        is AgentTimelineEntry.BackgroundJobs -> BackgroundJobsCard(
+            entry = entry,
+            live = session.isLive &&
+                session.status != AgentSessionStatus.CONNECTING,
+            inFlight = jobsInFlight,
+            refreshing = jobsRefreshing,
+            onCommand = onCommand,
+            onCancelJob = onCancelJob,
+        )
         is AgentTimelineEntry.Error -> ErrorRow(entry)
         is AgentTimelineEntry.TurnBoundary -> TurnBoundaryRow(entry)
+    }
+}
+
+/**
+ * A `/btw` side answer. It is drawn apart from the exchange on purpose: the
+ * harness answered from the session's context and neither the question nor the
+ * answer became part of it, so a normal assistant card would claim a turn that
+ * never happened.
+ */
+@Composable
+private fun AsideCard(
+    entry: AgentTimelineEntry.Aside,
+    onCopy: (String) -> Unit,
+) {
+    OutlinedCard(
+        modifier = Modifier.fillMaxWidth(),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    Icons.Outlined.Info,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = stringResource(R.string.agent_aside_label),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Text(
+                text = entry.question,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            SelectionContainer {
+                MarkdownContent(
+                    text = entry.text,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+            if (entry.text.isNotBlank()) {
+                Spacer(Modifier.height(4.dp))
+                CopyButton(text = entry.text, onCopy = onCopy)
+            }
+        }
+    }
+}
+
+/**
+ * The session's background work: shells, subagents and code-mode jobs the harness
+ * keeps running after the turn that started them. The row is a snapshot of what
+ * the server reported, so it refreshes in place instead of stacking copies, and
+ * it can only be acted on while the transport is live.
+ */
+@Composable
+private fun BackgroundJobsCard(
+    entry: AgentTimelineEntry.BackgroundJobs,
+    live: Boolean,
+    inFlight: Set<String>,
+    refreshing: Boolean,
+    onCommand: (String) -> Unit,
+    onCancelJob: (String) -> Unit,
+) {
+    OutlinedCard(
+        modifier = Modifier.fillMaxWidth(),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    Icons.Outlined.CloudQueue,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = stringResource(R.string.agent_jobs_title),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(
+                    onClick = { onCommand("/jobs") },
+                    // The request has no visible answer until the server replies, so
+                    // the button carries the wait: an enabled button that does nothing
+                    // for two seconds reads as a dead control, and repeated taps pay for
+                    // repeated reads of the same list.
+                    enabled = live && !refreshing,
+                ) {
+                    if (refreshing) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        Icon(
+                            Icons.Outlined.Refresh,
+                            contentDescription = stringResource(R.string.agent_jobs_refresh),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+            if (entry.jobs.isEmpty()) {
+                Text(
+                    text = stringResource(R.string.agent_jobs_empty),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                // The harness caps this list at MAX_BACKGROUND_JOBS, and a row per job
+                // inside a single LazyColumn item would otherwise make the transcript one
+                // enormous row: the auto-scroll to the last item lands inside it and the
+                // rest of the conversation goes off screen. The list gets its own bounded,
+                // scrollable height instead.
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 260.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    entry.jobs.forEach { job ->
+                        // The command or agent is what tells two running jobs apart;
+                        // without it the rows are indistinguishable - to the eye and to
+                        // TalkBack, which would otherwise read "Cancel, Cancel, Cancel".
+                        val detail = job.title ?: job.detail
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = buildString {
+                                        append(stringResource(job.kindLabelRes))
+                                        append(" · ")
+                                        append(stringResource(job.statusLabelRes))
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                                if (!detail.isNullOrBlank()) {
+                                    Text(
+                                        text = detail,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            if (job.isRunning && live) {
+                                // Read outside the semantics lambda: stringResource is a
+                                // @Composable call and the modifier's lambda is not one.
+                                val cancelDescription = stringResource(
+                                    R.string.agent_job_cancel_desc,
+                                    detail?.take(60) ?: stringResource(job.kindLabelRes),
+                                )
+                                TextButton(
+                                    onClick = { onCancelJob(job.id) },
+                                    enabled = job.id !in inFlight,
+                                    modifier = Modifier.semantics {
+                                        contentDescription = cancelDescription
+                                    },
+                                ) {
+                                    Text(stringResource(R.string.action_cancel))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -2137,8 +2533,13 @@ private fun TurnBoundaryRow(entry: AgentTimelineEntry.TurnBoundary) {
                 val input = usage.inputTokens
                 val output = usage.outputTokens
                 // The exact speed of the turn, once the harness has reported its
-                // own output-token count over the window the model was writing.
-                val rate = AgentThroughput.exact(output, entry.generationMs)
+                // own token counts over the window the model was writing. The
+                // numerator is every token the turn generated - the answer and,
+                // when the harness reports it apart, the reasoning - because the
+                // window spans the answer rows and the reasoning rows alike.
+                // Dividing answer-only tokens by a window that also covers
+                // thinking would report every thinking turn as slower than it was.
+                val rate = AgentThroughput.exact(usage.generationTokens, entry.generationMs)
                 val head = if (input != null && output != null) {
                     stringResource(R.string.agent_usage, input, output)
                 } else if (usage.costUsd != null) {
@@ -2149,6 +2550,19 @@ private fun TurnBoundaryRow(entry: AgentTimelineEntry.TurnBoundary) {
                 val text = listOfNotNull(
                     head,
                     rate?.let { stringResource(R.string.agent_turn_rate, it) },
+                    // The context this turn left the model holding, against
+                    // the window the harness reported for it. Null whenever
+                    // either number is missing, so no estimate is ever shown.
+                    usage.contextTokens?.let { ctx ->
+                        usage.contextWindow?.let { window ->
+                            stringResource(
+                                R.string.agent_turn_context,
+                                AgentTokenFormat.count(ctx),
+                                AgentTokenFormat.count(window),
+                                AgentTokenFormat.percent(ctx, window),
+                            )
+                        }
+                    },
                 ).joinToString(" \u00b7 ")
                 if (text.isNotBlank()) {
                     Text(
@@ -2194,6 +2608,77 @@ private fun CopyButton(text: String, onCopy: (String) -> Unit) {
     }
 }
 
+/**
+ * One of the two floating quick scroll buttons over the transcript. Tonal and
+ * round, and visibly dimmed when the transcript cannot move that way, so the
+ * control never promises a scroll it cannot perform.
+ */
+@Composable
+private fun QuickScrollButton(
+    icon: ImageVector,
+    contentDescription: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    FilledIconButton(
+        onClick = onClick,
+        enabled = enabled,
+        colors = IconButtonDefaults.filledIconButtonColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        ),
+    ) {
+        Icon(icon, contentDescription = contentDescription)
+    }
+}
+
+/**
+ * Hands a rendered transcript to the share sheet. Small transcripts ride as
+ * inline text, which is paste-friendly; anything past the Binder transaction's
+ * comfort limit is staged as a plain-text file and shared through the
+ * FileProvider, so a transcript with heavy tool evidence is never silently
+ * dropped. Throws when the share sheet cannot be launched; the caller decides
+ * how to surface that.
+ */
+private fun shareTranscript(
+    context: Context,
+    session: AgentSession,
+    text: String,
+    chooserTitle: String,
+) {
+    val intent = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_SUBJECT, session.title)
+        if (text.toByteArray(Charsets.UTF_8).size <= SHARE_INLINE_TEXT_LIMIT_BYTES) {
+            putExtra(Intent.EXTRA_TEXT, text)
+        } else {
+            putExtra(Intent.EXTRA_STREAM, stageTranscriptFile(context, session, text))
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+    }
+    context.startActivity(Intent.createChooser(intent, chooserTitle))
+}
+
+/** Writes the transcript to the app cache and returns a FileProvider Uri for it. */
+private fun stageTranscriptFile(context: Context, session: AgentSession, text: String): Uri {
+    val dir = File(context.cacheDir, "transcripts")
+    // The cache is not a source of truth and may be evicted at any time, so a
+    // fresh, empty directory per share keeps at most one transcript staged.
+    dir.deleteRecursively()
+    dir.mkdirs()
+    val slug = session.title.lowercase()
+        .replace(Regex("[^a-z0-9]+"), "-")
+        .trim('-')
+        .take(40)
+    val file = File(dir, if (slug.isEmpty()) "transcript.txt" else "transcript-$slug.txt")
+    file.writeText(text)
+    return FileProvider.getUriForFile(
+        context,
+        "${context.packageName}.fileprovider",
+        file,
+    )
+}
+
 @Composable
 private fun Composer(
     prompt: String,
@@ -2202,6 +2687,7 @@ private fun Composer(
     live: Boolean,
     connecting: Boolean,
     harness: AgentHarness,
+    unavailableCommands: Set<String>,
     onSend: () -> Unit,
     onReconnect: () -> Unit,
 ) {
@@ -2250,9 +2736,10 @@ private fun Composer(
             )
         } else {
             // Slash-command autocomplete: while the user is typing a command
-            // token, offer the commands this harness actually supports.
-            val suggestions = remember(prompt, harness) {
-                SlashCommands.autocomplete(harness, prompt)
+            // token, offer the commands this harness actually supports, minus the
+            // ones this server has already refused for want of a route.
+            val suggestions = remember(prompt, harness, unavailableCommands) {
+                SlashCommands.autocomplete(harness, prompt, unavailableCommands)
             }
             if (suggestions.isNotEmpty()) {
                 Column(
@@ -2261,18 +2748,25 @@ private fun Composer(
                         .padding(bottom = 4.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    // The composer is a strip at the bottom of the chat: a long
-                    // list would push the field off screen, so it stays short
-                    // and narrows as the user keeps typing.
-                    suggestions.take(6).forEach { command ->
-                        SlashCommandSuggestion(
-                            command = command,
-                            onPick = {
-                                onPrompt("/${command.name}" + if (command.takesArgs) " " else "")
-                            },
-                        )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 168.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        suggestions.forEach { command ->
+                            SlashCommandSuggestion(
+                                command = command,
+                                onPick = {
+                                    onPrompt("/${command.name}" + if (command.takesArgs) " " else "")
+                                },
+                            )
+                        }
                     }
-                    if (suggestions.size > 6) {
+                    // Only when the list cannot all fit: it says why the list is
+                    // scrollable, and that typing is the cheaper way to reach a command.
+                    if (suggestions.size > VISIBLE_SUGGESTIONS) {
                         Text(
                             text = stringResource(R.string.agent_slash_more),
                             style = MaterialTheme.typography.labelSmall,
@@ -2356,6 +2850,7 @@ private fun SlashCommandSuggestion(command: SlashCommand, onPick: () -> Unit) {
 @Composable
 private fun SessionDetailsDialog(
     session: AgentSession,
+    timeline: AgentTimeline,
     locale: Locale,
     onDismiss: () -> Unit,
 ) {
@@ -2385,6 +2880,26 @@ private fun SessionDetailsDialog(
                     stringResource(R.string.agent_permission_mode),
                     stringResource(session.permissionMode.labelRes),
                 )
+                if (session.thinkingEffort != AgentThinkingEffort.DEFAULT) {
+                    DetailRow(
+                        stringResource(R.string.agent_effort_label),
+                        stringResource(session.thinkingEffort.labelRes),
+                    )
+                }
+                timeline.latestContextUsage?.let { usage ->
+                    DetailRow(
+                        stringResource(R.string.agent_context_label),
+                        stringResource(
+                            R.string.agent_context_value,
+                            AgentTokenFormat.count(usage.contextTokens ?: 0L),
+                            AgentTokenFormat.count(usage.contextWindow ?: 0L),
+                            AgentTokenFormat.percent(
+                                usage.contextTokens ?: 0L,
+                                usage.contextWindow ?: 0L,
+                            ),
+                        ),
+                    )
+                }
                 DetailRow(stringResource(R.string.agent_status), stringResource(session.status.labelRes))
                 session.version?.let { DetailRow(stringResource(R.string.agent_version), it) }
                 session.remoteSessionId?.let {

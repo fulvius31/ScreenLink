@@ -3,6 +3,7 @@ package com.sangiorgisrl.screenlink.ssh
 import com.jcraft.jsch.JSch
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 /**
@@ -50,11 +51,44 @@ class SshAlgorithmPolicyTest {
         assertFalse(kex.contains("sha1", ignoreCase = true))
         assertFalse(kex.contains("diffie-hellman-group1-sha1", ignoreCase = true))
         assertEquals(
-            "mlkem768x25519-sha256,curve25519-sha256,curve25519-sha256@libssh.org," +
+            "curve25519-sha256,curve25519-sha256@libssh.org," +
                 "ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521," +
                 "diffie-hellman-group-exchange-sha256,diffie-hellman-group16-sha512," +
                 "diffie-hellman-group18-sha512,diffie-hellman-group14-sha256",
             kex,
         )
+        // The global default keeps the post-quantum KEX out: OpenSSH negotiates by
+        // its own preference, so offering mlkem768x25519-sha256 to a modern server
+        // guarantees the 1 KB+ hybrid packets a 1400-MTU VPN path drops. A Wi-Fi
+        // session opts in per-session (see kex(true)) where the path has the headroom.
+        assertFalse(kex.contains("mlkem"), "the global default must stay mobile-safe")
+        assertEquals(SshAlgorithmPolicy.kex(includePostQuantum = false), kex)
+    }
+
+    @Test
+    fun `the KEX override is per session, not process-wide`() {
+        // JSch reads a session's own config before its static table. That is what
+        // lets one Wi-Fi dial offer the hybrid while a concurrent mobile dial does
+        // not, without either connection changing the other.
+        SshAlgorithmPolicy.apply()
+        val wifi = JSch().getSession("u", "host", 22)
+        val mobile = JSch().getSession("u", "host", 22)
+        wifi.setConfig("kex", SshAlgorithmPolicy.kex(includePostQuantum = true))
+        mobile.setConfig("kex", SshAlgorithmPolicy.kex(includePostQuantum = false))
+        assertTrue(wifi.getConfig("kex").contains(SshAlgorithmPolicy.POST_QUANTUM_KEX))
+        assertFalse(mobile.getConfig("kex").contains("mlkem"))
+        // The global default must stay mobile-safe even after a session opts in.
+        assertFalse(JSch.getConfig("kex").contains("mlkem"))
+    }
+
+    @Test
+    fun `a Wi-Fi session can opt into the post-quantum KEX`() {
+        val quantum = SshAlgorithmPolicy.kex(includePostQuantum = true)
+        assertTrue(
+            quantum.startsWith("${SshAlgorithmPolicy.POST_QUANTUM_KEX},"),
+            "the hybrid KEX must be first so OpenSSH picks it",
+        )
+        assertTrue(quantum.contains("curve25519-sha256"))
+        assertFalse(quantum.contains("sha1", ignoreCase = true))
     }
 }

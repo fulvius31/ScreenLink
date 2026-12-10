@@ -32,8 +32,8 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.SmartToy
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Check
@@ -83,7 +83,6 @@ import com.sangiorgisrl.screenlink.R
 import com.sangiorgisrl.screenlink.data.ConnectionEntity
 import com.sangiorgisrl.screenlink.i18n.AppLocale
 import com.sangiorgisrl.screenlink.session.LiveTerminalStore
-import com.sangiorgisrl.screenlink.session.RecentSessions
 import com.sangiorgisrl.screenlink.transfer.TransferQueueView
 import com.sangiorgisrl.screenlink.ui.adaptive.AdaptiveContent
 import com.sangiorgisrl.screenlink.ui.adaptive.AdaptiveLayout
@@ -98,8 +97,13 @@ fun HomeScreen(
     onNewConnection: () -> Unit,
     onEditConnection: (Long) -> Unit,
     onManageKeys: () -> Unit,
-    onOpenRecent: (id: Long, mode: String, session: String?) -> Unit,
-    onRemoveRecent: (id: Long, mode: String, session: String?) -> Unit,
+    /** Open the network-aware SSH settings. */
+    onOpenSettings: () -> Unit,
+    /**
+     * Open the terminal tab. It is the terminal's own destination: the live tabs stay
+     * and the launcher for a new one is inside it, which is also where the recent
+     * sessions live now.
+     */
     onOpenTerminal: () -> Unit,
     /**
      * Open the copy-queue screen. The card that calls this is only shown while the
@@ -108,8 +112,6 @@ fun HomeScreen(
      * carries the permanent top-bar entry with the badge.
      */
     onOpenTransfers: () -> Unit,
-    /** Open the native AI-agent hub (Codex / Claude Code / OpenCode). */
-    onOpenAgents: () -> Unit,
 ) {
     val connections by viewModel.connections.collectAsStateWithLifecycle()
     val transferJobs by viewModel.transfers.collectAsStateWithLifecycle()
@@ -118,8 +120,6 @@ fun HomeScreen(
     // the same thing on every screen (see TransferQueueView).
     val transferSummary = remember(transferJobs) { TransferQueueView.Summary.of(transferJobs) }
     val context = LocalContext.current
-    LaunchedEffect(Unit) { RecentSessions.ensureLoaded(context.applicationContext) }
-    val recents by RecentSessions.items.collectAsState()
     val runningTabs by LiveTerminalStore.tabs.collectAsStateWithLifecycle()
 
     // Material 3: a destructive action is either confirmed up front or reversible.
@@ -166,14 +166,11 @@ fun HomeScreen(
                 searchQuery = viewModel.searchText.collectAsStateWithLifecycle().value,
                 onSearchQueryChange = viewModel::setSearchQuery,
                 onManageKeys = onManageKeys,
-                recents = recents,
-                onOpenRecent = onOpenRecent,
-                onRemoveRecent = onRemoveRecent,
+                onOpenSettings = onOpenSettings,
                 runningTabs = runningTabs,
                 onOpenTerminal = onOpenTerminal,
                 transferSummary = transferSummary,
                 onOpenTransfers = onOpenTransfers,
-                onOpenAgents = onOpenAgents,
             )
         }
     }
@@ -191,14 +188,11 @@ private fun HomeContent(
     searchQuery: String,
     onSearchQueryChange: (String) -> Unit,
     onManageKeys: () -> Unit,
-    recents: List<RecentSessions.RecentSession>,
-    onOpenRecent: (Long, String, String?) -> Unit,
-    onRemoveRecent: (Long, String, String?) -> Unit,
+    onOpenSettings: () -> Unit,
     runningTabs: List<LiveTerminalStore.Tab>,
     onOpenTerminal: () -> Unit,
     transferSummary: TransferQueueView.Summary,
     onOpenTransfers: () -> Unit,
-    onOpenAgents: () -> Unit,
 ) {
     Column(modifier = modifier.padding(horizontal = 20.dp)) {
         Spacer(Modifier.height(24.dp))
@@ -234,12 +228,25 @@ private fun HomeContent(
                     tint = MaterialTheme.colorScheme.primary,
                 )
             }
+            IconButton(onClick = onOpenSettings) {
+                Icon(
+                    Icons.Outlined.Settings,
+                    contentDescription = stringResource(R.string.settings_open),
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+            }
         }
         Spacer(Modifier.height(16.dp))
 
         if (runningTabs.isNotEmpty()) {
             val anyActive = runningTabs.any { it.state is LiveTerminalStore.SessionState.Active }
-            val anyConnecting = runningTabs.any { it.state is LiveTerminalStore.SessionState.Connecting }
+            val anyConnecting = runningTabs.any {
+                // A dropped tunnel that is being re-dialled is the same "working on it"
+                // state to the user as one still opening, and it reads as neither when the
+                // dot goes grey.
+                it.state is LiveTerminalStore.SessionState.Connecting ||
+                    it.state is LiveTerminalStore.SessionState.Reconnecting
+            }
             val status = statusColors()
             val dotColor = when {
                 anyActive -> status.active
@@ -346,70 +353,10 @@ private fun HomeContent(
         }
 
         // --- Native AI agents -------------------------------------------------
-        // A permanent entry point, not only a "something is running" card: the
-        // harnesses and their saved sessions live on their own screen, and Home is
-        // where the user looks for them.
-        Card(
-            onClick = onOpenAgents,
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    Icons.Outlined.SmartToy,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                )
-                Spacer(Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = stringResource(R.string.home_open_agents),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                    )
-                    Text(
-                        text = stringResource(R.string.home_agents_help),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = Emphasis.MEDIUM_ALPHA),
-                    )
-                }
-                Icon(
-                    Icons.AutoMirrored.Outlined.ArrowForward,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                )
-            }
-        }
-        Spacer(Modifier.height(16.dp))
-
-        if (recents.isNotEmpty()) {
-            Text(
-                text = stringResource(R.string.home_recent_sessions),
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Spacer(Modifier.height(8.dp))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                recents.forEach { r ->
-                    RecentChip(
-                        session = r,
-                        onClick = { onOpenRecent(r.connectionId, r.mode, r.sessionName) },
-                        onRemove = { onRemoveRecent(r.connectionId, r.mode, r.sessionName) },
-                    )
-                }
-            }
-            Spacer(Modifier.height(8.dp))
-        }
+        // No card here any more: the agent hub is one of the four destinations on the
+        // persistent bottom bar (see ui/AppBottomBar.kt), which is a steadier entry
+        // point than a card in a scrolling list. The live count moved with it, onto
+        // the bar item's badge.
 
         SearchField(
             query = searchQuery,
@@ -455,67 +402,6 @@ private fun HomeContent(
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun RecentChip(
-    session: RecentSessions.RecentSession,
-    onClick: () -> Unit,
-    onRemove: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .clip(MaterialTheme.shapes.small)
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .clickable(onClick = onClick)
-            .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(
-            Icons.Outlined.Terminal,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(18.dp),
-        )
-        Spacer(Modifier.width(8.dp))
-        Column(modifier = Modifier.width(132.dp)) {
-            Text(
-                text = session.label,
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-            )
-            Text(
-                text = stringResource(
-                    if (session.sessionName != null) {
-                        R.string.home_mode_screen
-                    } else {
-                        R.string.home_mode_shell
-                    }
-                ),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        Spacer(Modifier.width(4.dp))
-        Box(
-            modifier = Modifier
-                // 32dp hit area: above the 24dp WCAG 2.5.8 floor and as large as the
-                // chip body allows (the chip itself is a dense, inline component).
-                .size(32.dp)
-                .clip(CircleShape)
-                .clickable(onClick = onRemove),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                Icons.Outlined.Close,
-                contentDescription = stringResource(R.string.home_remove_from_recents),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(16.dp),
-            )
         }
     }
 }

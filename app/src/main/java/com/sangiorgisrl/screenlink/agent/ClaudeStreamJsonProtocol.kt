@@ -442,11 +442,29 @@ object ClaudeStreamJsonProtocol {
                 }
             }.joinToString("\n")
         }.orEmpty()
-        val usage = message.optJSONObject("usage")?.let {
+        val usage = message.optJSONObject("usage")?.let { u ->
+            val input = if (u.has("input_tokens")) u.optLong("input_tokens") else null
+            // Anthropic splits the prompt: `input_tokens` is the uncached part,
+            // the two cache buckets are the rest of what the model read. The
+            // context is the sum; the window comes from `modelUsage`, which the
+            // result carries per model (parsed defensively - an expired or
+            // partial result can leave it empty).
+            val cacheCreate = if (u.has("cache_creation_input_tokens")) {
+                u.optLong("cache_creation_input_tokens")
+            } else {
+                0L
+            }
+            val cacheRead = if (u.has("cache_read_input_tokens")) {
+                u.optLong("cache_read_input_tokens")
+            } else {
+                0L
+            }
             AgentUsage(
-                inputTokens = if (it.has("input_tokens")) it.optLong("input_tokens") else null,
-                outputTokens = if (it.has("output_tokens")) it.optLong("output_tokens") else null,
+                inputTokens = input,
+                outputTokens = if (u.has("output_tokens")) u.optLong("output_tokens") else null,
                 costUsd = if (message.has("total_cost_usd")) message.optDouble("total_cost_usd") else null,
+                contextTokens = input?.plus(cacheCreate)?.plus(cacheRead),
+                contextWindow = contextWindowFromModelUsage(message.optJSONObject("modelUsage")),
             )
         }
         // `subtype: "success"` can still carry is_error=true for an API error;
@@ -466,6 +484,24 @@ object ClaudeStreamJsonProtocol {
         }
         events += AgentEvent.TurnFinished(status = status, usage = usage)
         return events
+    }
+
+    /**
+     * The context window the result reports for its model. `modelUsage` maps
+     * model names to per-model usage objects that carry `contextWindow`; the
+     * first positive value wins. A missing or empty map stays null - the
+     * percentage is only shown against a window the harness itself reported.
+     */
+    private fun contextWindowFromModelUsage(modelUsage: JSONObject?): Long? {
+        modelUsage ?: return null
+        val keys = modelUsage.keys()
+        while (keys.hasNext()) {
+            val entry = modelUsage.optJSONObject(keys.next()) ?: continue
+            val window = entry.optLong("contextWindow").takeIf { it > 0 }
+                ?: entry.optLong("context_window").takeIf { it > 0 }
+            if (window != null) return window
+        }
+        return null
     }
 
     private fun parseControlRequest(message: JSONObject): List<AgentEvent> {

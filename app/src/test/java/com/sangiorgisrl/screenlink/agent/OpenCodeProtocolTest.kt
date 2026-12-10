@@ -709,4 +709,111 @@ class OpenCodeProtocolTest {
         }.exceptionOrNull()
         assertTrue(failure is AgentException)
     }
+
+    @Test
+    fun `the v2 catalogue carries each model's context window`() {
+        val body = JSONObject(
+            """
+            {"data":[
+              {"id":"m1","providerID":"p","name":"One","limit":{"context":1048576,"output":65536}},
+              {"id":"m2","providerID":"p","limit":{"context":0}},
+              {"id":"m3","providerID":"p"}
+            ]}
+            """.trimIndent()
+        )
+        val models = OpenCodeProtocol.modelsFromResponse(body)
+        assertEquals(1_048_576L, models[0].contextWindow)
+        // A non-positive or missing window stays null: the percentage is only
+        // ever shown against a window the server itself reported.
+        assertNull(models[1].contextWindow)
+        assertNull(models[2].contextWindow)
+    }
+
+    @Test
+    fun `a v1 entry is read defensively for a window it may carry`() {
+        val body = JSONObject(
+            """
+            {"providers":[{"id":"anthropic","models":{"claude":{"name":"Claude","contextWindow":200000}}}] }
+            """.trimIndent()
+        )
+        val models = OpenCodeProtocol.modelsFromResponse(body)
+        assertEquals("anthropic/claude", models.single().ref)
+        assertEquals(200_000L, models.single().contextWindow)
+    }
+
+    @Test
+    fun `turn usage accumulates steps and keeps the last step as the context`() {
+        val tracker = OpenCodeTurnUsage()
+        tracker.onEvent("session.execution.started", JSONObject("""{"sessionID":"s"}"""))
+        tracker.onEvent(
+            "session.step.started",
+            JSONObject("""{"model":{"id":"deepseek-v4.1-flash","providerID":"homelab"}}"""),
+        )
+        tracker.onEvent(
+            "session.step.ended",
+            JSONObject(
+                """{"tokens":{"input":6712,"output":2,"cache":{"read":100,"write":50}},"cost":0.01}"""
+            ),
+        )
+        tracker.onEvent(
+            "session.step.ended",
+            JSONObject(
+                """{"tokens":{"input":7000,"output":3,"cache":{"read":200,"write":0}},"cost":0.02}"""
+            ),
+        )
+        val usage = tracker.toUsage(258_000)
+        assertNotNull(usage)
+        assertEquals(13_712L, usage!!.inputTokens)
+        assertEquals(5L, usage.outputTokens)
+        assertEquals(0.03, usage.costUsd!!, 1e-9)
+        // The context is the last step's prompt: input plus both cache buckets.
+        assertEquals(7_200L, usage.contextTokens)
+        assertEquals(258_000L, usage.contextWindow)
+        assertEquals("homelab/deepseek-v4.1-flash", tracker.modelRef)
+    }
+
+    @Test
+    fun `the reasoning count is accumulated apart, and only when the server sends it`() {
+        // OpenCode reports the model's thinking as a token count separate from
+        // `output`. The turn's rate divides every generated token by the writing
+        // window, which spans the reasoning rows too, so the split must survive
+        // to [AgentUsage.generationTokens] or thinking turns read as too slow.
+        val tracker = OpenCodeTurnUsage()
+        tracker.onEvent(
+            "session.step.ended",
+            JSONObject("""{"tokens":{"input":10,"output":242,"reasoning":868,"cache":{"read":0,"write":0}}}"""),
+        )
+        tracker.onEvent(
+            "session.step.ended",
+            JSONObject("""{"tokens":{"input":20,"output":58,"reasoning":132,"cache":{"read":0,"write":0}}}"""),
+        )
+        val usage = tracker.toUsage(258_000)
+        assertNotNull(usage)
+        assertEquals(300L, usage!!.outputTokens)
+        assertEquals(1_000L, usage.reasoningTokens)
+        assertEquals(1_300L, usage.generationTokens)
+
+        // A server that never sends the field leaves the split unknown - null,
+        // not zero - and the numerator falls back to the output count alone.
+        val silent = OpenCodeTurnUsage()
+        silent.onEvent("session.step.ended", JSONObject("""{"tokens":{"input":5,"output":9}}"""))
+        val plain = silent.toUsage(null)
+        assertNull(plain!!.reasoningTokens)
+        assertEquals(9L, plain.generationTokens)
+    }
+
+    @Test
+    fun `a turn with no reported tokens yields no usage rather than zeros`() {
+        val tracker = OpenCodeTurnUsage()
+        tracker.onEvent("session.execution.started", JSONObject("{}"))
+        assertNull(tracker.toUsage(258_000))
+    }
+
+    @Test
+    fun `a new execution resets the previous turn's accounting`() {
+        val tracker = OpenCodeTurnUsage()
+        tracker.onEvent("session.step.ended", JSONObject("""{"tokens":{"input":5,"output":1}}"""))
+        tracker.onEvent("session.execution.started", JSONObject("{}"))
+        assertNull(tracker.toUsage(null))
+    }
 }

@@ -21,9 +21,18 @@ internal object AgentStatusPolicy {
                 AgentSessionStatus.ERROR -> existing
                 else -> AgentSessionStatus.CONNECTED
             }
+        // A settled reconnect snapshot is the answer to a turn that already
+        // finished, so the row must not keep saying "Running" just because the
+        // text arrived through the history read. A snapshot the server is still
+        // writing follows the normal content rule.
+        is AgentEvent.AssistantMessage ->
+            if (event.history && !event.streaming) {
+                AgentSessionStatus.IDLE
+            } else {
+                contentStatus(existing, timeline)
+            }
         is AgentEvent.UserMessage,
         is AgentEvent.AssistantDelta,
-        is AgentEvent.AssistantMessage,
         is AgentEvent.ReasoningDelta,
         is AgentEvent.ReasoningMessage,
         is AgentEvent.ToolStarted,
@@ -47,8 +56,7 @@ internal object AgentStatusPolicy {
                 else -> AgentSessionStatus.WAITING_APPROVAL
             }
         is AgentEvent.TurnFinished -> {
-            val failed = event.status.contains("fail", ignoreCase = true) ||
-                event.status.contains("error", ignoreCase = true)
+            val failed = isFailureStatus(event.status)
             when {
                 failed -> AgentSessionStatus.ERROR
                 // OpenCode reports a failed execution and then a legacy idle
@@ -68,7 +76,13 @@ internal object AgentStatusPolicy {
         is AgentEvent.Status,
         // A `/models` catalogue is an answer, not activity: it must not move the
         // session out of ERROR or make it look busy while the picker is open.
-        is AgentEvent.ModelChoices -> existing
+        is AgentEvent.ModelChoices,
+        // A `/btw` side answer: the harness answers it from context and
+        // starts no turn, so the row must not start looking busy.
+        is AgentEvent.Aside,
+        // Neither is a background-job snapshot: reading what is running says
+        // nothing about whether this session is busy, so it leaves status alone.
+        is AgentEvent.BackgroundJobs -> existing
     }
 
     private fun contentStatus(
@@ -102,6 +116,16 @@ internal object AgentStatusPolicy {
      * actually started a new turn. Without this check, the legacy idle event that
      * follows a failed OpenCode execution would silently turn ERROR back into IDLE.
      */
+    /**
+     * A turn status that ended badly rather than normally. The harnesses spell it
+     * differently (`failed`, `error`, `session.execution.failed`), so the test is on
+     * the words, and the notification title uses the same reading as the status
+     * policy does.
+     */
+    fun isFailureStatus(status: String): Boolean =
+        status.contains("fail", ignoreCase = true) ||
+            status.contains("error", ignoreCase = true)
+
     private fun hasNewTurnSinceLastError(timeline: AgentTimeline): Boolean {
         val lastError = timeline.entries.indexOfLast { it is AgentTimelineEntry.Error }
         if (lastError < 0) return true

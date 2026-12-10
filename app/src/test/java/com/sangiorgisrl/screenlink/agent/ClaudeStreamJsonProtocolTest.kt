@@ -467,4 +467,38 @@ class ClaudeStreamJsonProtocolTest {
         assertEquals(AgentStatusKind.CLAUDE_DIALOG_UNSUPPORTED, notice.kind)
         assertEquals("refusal_fallback_prompt", notice.arg1)
     }
+
+    @Test
+    fun `a result carries the context it held and the model's window`() {
+        val events = parse(
+            """
+            {"type":"result","subtype":"success","is_error":false,"result":"done",
+             "usage":{"input_tokens":100,"cache_creation_input_tokens":50,
+                      "cache_read_input_tokens":6000,"output_tokens":25},
+             "modelUsage":{"claude-sonnet-4-5":{"contextWindow":200000,"maxOutputTokens":64000}},
+             "total_cost_usd":0.01}
+            """.trimIndent()
+        )
+        val finished = events.filterIsInstance<AgentEvent.TurnFinished>().single()
+        val usage = finished.usage!!
+        assertEquals(100L, usage.inputTokens)
+        assertEquals(25L, usage.outputTokens)
+        // Anthropic splits the prompt: the context is the uncached part plus
+        // both cache buckets, and the window is what the result reported.
+        assertEquals(6_150L, usage.contextTokens)
+        assertEquals(200_000L, usage.contextWindow)
+    }
+
+    @Test
+    fun `an empty modelUsage leaves the window null`() {
+        val events = parse(
+            """
+            {"type":"result","subtype":"success","is_error":false,"result":"done",
+             "usage":{"input_tokens":10,"output_tokens":5},"modelUsage":{}}
+            """.trimIndent()
+        )
+        val finished = events.filterIsInstance<AgentEvent.TurnFinished>().single()
+        assertEquals(10L, finished.usage!!.contextTokens)
+        assertNull(finished.usage!!.contextWindow)
+    }
 }

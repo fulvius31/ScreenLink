@@ -79,6 +79,31 @@ class SshClient(
          */
         private const val MAX_EXEC_STDOUT_BYTES = 1_048_576
         private const val MAX_EXEC_STDERR_BYTES = 65_536
+
+        /**
+         * The largest SSH channel packet the app advertises.
+         *
+         * This is a transport property, not a throughput knob. A VPN tunnel built
+         * for a 1400-MTU mobile link silently drops the server's 1.4 KiB TCP
+         * segments (the post-quantum KEX blackhole was one instance of the same
+         * limit). The server sends channel data in packets no larger than the
+         * client's advertised max, so keeping this small keeps every segment under
+         * the path's drop threshold - for terminal output, agent HTTP responses and
+         * history pages alike. 768 leaves room for the SSH/encryption overhead
+         * while staying below the observed pass/fail boundary.
+         */
+        const val VPN_SAFE_PACKET_SIZE = 768
+
+        /**
+         * The channel window for short-lived command channels.
+         *
+         * A command's output is small but can still be several kilobytes (a screen
+         * status listing, an agent log tail). With the default 1 MiB window the
+         * server can queue many packets and TCP coalesces them into a 1.4 KiB
+         * segment, which the VPN drops. Capping the window at two small packets
+         * makes the server wait for our adjust between them.
+         */
+        const val VPN_SAFE_WINDOW_SIZE = 896
     }
 
     /**
@@ -90,9 +115,22 @@ class SshClient(
         connection: SshConnection,
         keys: List<SshKeyCredential>,
         timeoutMs: Int,
+        smallMss: Boolean,
+        postQuantum: Boolean,
     ): Session {
         val jsch = newJschForConnection()
         val session = jsch.getSession(connection.username, connection.host, connection.port)
+        // Per-session KEX override: the global JSch default stays classical so a
+        // mobile VPN path cannot be handed the larger post-quantum reply. A Wi-Fi
+        // session opts in here, without changing any other connection.
+        session.setConfig("kex", SshAlgorithmPolicy.kex(postQuantum))
+        if (smallMss) {
+            // The agent's SSH connection carries the OpenCode HTTP responses and
+            // history pages; a 1460-MSS server segment is what a 1400-MTU VPN path
+            // drops. Clamping the client's MSS makes the server send segments the
+            // tunnel can carry, without touching the server.
+            session.setSocketFactory(VpnSafeSocketFactory(timeoutMs))
+        }
         if (connection.password.isNotEmpty()) {
             // JSch copies the password into its session state; zero our temporary
             // byte copy as soon as the call returns. The String itself is still
@@ -260,6 +298,8 @@ class SshClient(
         var exitStatus = -1
         try {
             channel.setCommand(command)
+            channel.setLocalPacketSize(VPN_SAFE_PACKET_SIZE)
+            channel.setLocalWindowSizeMax(VPN_SAFE_WINDOW_SIZE)
             // Drain stdout + stderr CONCURRENTLY (this JSch fork has no blocking
             // Channel.waitFor). Reading both pipes at once is required so a full pipe
             // can't deadlock; the pump threads block on read() and the latch wakes
@@ -350,6 +390,8 @@ class SshClient(
         val channel = session.openChannel("exec") as ChannelExec
         channel.setCommand(command)
         channel.setPty(pty)
+        channel.setLocalPacketSize(VPN_SAFE_PACKET_SIZE)
+        channel.setLocalWindowSizeMax(VPN_SAFE_WINDOW_SIZE)
         try {
             channel.connect(timeoutMs)
         } catch (e: Exception) {
@@ -377,6 +419,8 @@ class SshClient(
         try {
             channel.setCommand(command)
             channel.setPty(false)
+            channel.setLocalPacketSize(VPN_SAFE_PACKET_SIZE)
+            channel.setLocalWindowSizeMax(VPN_SAFE_WINDOW_SIZE)
             channel.setInputStream(stdin.inputStream())
             val done = java.util.concurrent.CountDownLatch(2)
             fun pump(
@@ -472,6 +516,7 @@ class SshClient(
         channel.setPtyType("xterm-256color")
         channel.setPtySize(columns, rows, 0, 0)
         channel.setAgentForwarding(false)
+        channel.setLocalPacketSize(VPN_SAFE_PACKET_SIZE)
         try {
             channel.connect(timeoutMs)
         } catch (e: Exception) {
@@ -491,6 +536,7 @@ class SshClient(
     @Throws(JSchException::class)
     override fun openSftp(session: Session, timeoutMs: Int): ChannelSftp {
         val channel = session.openChannel("sftp") as ChannelSftp
+        channel.setLocalPacketSize(VPN_SAFE_PACKET_SIZE)
         try {
             channel.connect(timeoutMs)
         } catch (e: Exception) {

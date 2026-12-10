@@ -43,6 +43,236 @@ class AgentTimelineTest {
     }
 
     @Test
+    fun `a reconnect history snapshot settles the partial answer`() {
+        // The stream dropped mid-answer; the reconnect reader supplies the full
+        // text the server still has. It must replace the partial, not append a
+        // second card.
+        val timeline = apply(
+            AgentEvent.AssistantDelta(eventId = "a1", at = 1, text = "The tests"),
+            AgentEvent.AssistantDelta(eventId = "a2", at = 2, text = " pass."),
+            AgentEvent.AssistantMessage(
+                eventId = "msg_history",
+                at = 3,
+                text = "The tests pass.",
+                streaming = false,
+            ),
+        )
+        val assistant = timeline.entries.filterIsInstance<AgentTimelineEntry.AssistantMessage>()
+        assertEquals(1, assistant.size)
+        assertEquals("The tests pass.", assistant.single().text)
+        assertFalse(assistant.single().streaming)
+        assertFalse(timeline.isStreaming)
+    }
+
+    @Test
+    fun `a reconnect snapshot that is still streaming stays streaming`() {
+        val timeline = apply(
+            AgentEvent.AssistantDelta(eventId = "a1", at = 1, text = "Still"),
+            AgentEvent.AssistantMessage(
+                eventId = "msg_history",
+                at = 2,
+                text = "Still working",
+                streaming = true,
+            ),
+        )
+        val assistant = timeline.entries.filterIsInstance<AgentTimelineEntry.AssistantMessage>()
+        assertEquals(1, assistant.size)
+        assertEquals("Still working", assistant.single().text)
+        assertTrue(assistant.single().streaming)
+        assertTrue(timeline.isStreaming)
+    }
+
+    @Test
+    fun `a streaming snapshot reopens a settled row with the same text`() {
+        val timeline = apply(
+            AgentEvent.AssistantMessage(eventId = "a1", at = 1, text = "half"),
+            AgentEvent.AssistantMessage(
+                eventId = "msg_history",
+                at = 2,
+                text = "half",
+                streaming = true,
+            ),
+        )
+        val assistant = timeline.entries.single() as AgentTimelineEntry.AssistantMessage
+        assertTrue(assistant.streaming)
+    }
+
+    @Test
+    fun `a repeated settled history snapshot is not appended twice`() {
+        val timeline = apply(
+            AgentEvent.AssistantMessage(
+                eventId = "msg_history",
+                at = 3,
+                text = "The tests pass.",
+                streaming = false,
+            ),
+            AgentEvent.AssistantMessage(
+                eventId = "msg_history",
+                at = 3,
+                text = "The tests pass.",
+                streaming = false,
+            ),
+        )
+        assertEquals(1, timeline.entries.size)
+    }
+
+    @Test
+    fun `a longer history snapshot extends a settled local row`() {
+        val timeline = apply(
+            AgentEvent.AssistantMessage(eventId = "a1", at = 1, text = "The tests"),
+            AgentEvent.AssistantMessage(
+                eventId = "msg_history",
+                at = 2,
+                text = "The tests pass.",
+                streaming = false,
+            ),
+        )
+        val assistant = timeline.entries.single() as AgentTimelineEntry.AssistantMessage
+        assertEquals("The tests pass.", assistant.text)
+        assertFalse(assistant.streaming)
+    }
+
+    @Test
+    fun `a host clock behind the phone still repairs the partial answer`() {
+        // The snapshot's `at` is the SERVER's clock and the local rows carry this
+        // device's, so the two cannot be compared. On a host a few seconds behind the
+        // phone, a genuine current answer used to look like it belonged to an earlier
+        // turn and was dropped - the exact bug the reconnect reader exists to fix.
+        val timeline = apply(
+            AgentEvent.UserMessage(eventId = "u1", at = 10_000, text = "prompt"),
+            AgentEvent.AssistantDelta(eventId = "d1", at = 10_100, text = "The test"),
+            AgentEvent.AssistantMessage(
+                eventId = "msg_1",
+                // Older than anything the phone recorded: server clock skew.
+                at = 4_000,
+                text = "The tests pass.",
+                streaming = false,
+                history = true,
+            ),
+        )
+        val assistant = timeline.entries.filterIsInstance<AgentTimelineEntry.AssistantMessage>()
+        assertEquals(1, assistant.size)
+        assertEquals("The tests pass.", assistant.single().text)
+        assertFalse(assistant.single().streaming)
+    }
+
+    @Test
+    fun `a snapshot of a row this device already has is repaired in place`() {
+        // Same server id, wherever in the transcript that row sits: the row is updated
+        // where it stands rather than appended at the end, so a completed older turn
+        // cannot be resurrected below a prompt the server never saw.
+        val timeline = apply(
+            AgentEvent.UserMessage(eventId = "u1", at = 10, text = "first"),
+            AgentEvent.AssistantMessage(eventId = "a1", at = 20, text = "short", streaming = true),
+            AgentEvent.UserMessage(eventId = "u2", at = 30, text = "second"),
+            AgentEvent.AssistantDelta(eventId = "d2", at = 31, text = "second answer"),
+            AgentEvent.AssistantMessage(
+                eventId = "a1",
+                at = 20,
+                text = "the full first answer",
+                streaming = false,
+                history = true,
+            ),
+        )
+        val assistant = timeline.entries.filterIsInstance<AgentTimelineEntry.AssistantMessage>()
+        assertEquals(2, assistant.size)
+        assertEquals("the full first answer", assistant.first().text)
+        assertFalse(assistant.first().streaming)
+        assertEquals("second answer", assistant.last().text)
+        // The row order still says what happened in which order.
+        assertEquals(
+            listOf("u1", "a1", "u2", "d2"),
+            timeline.entries.map { it.id },
+        )
+    }
+
+    @Test
+    fun `a history answer older than the newest local prompt is ignored`() {
+        // The second prompt was sent while the connection was down, so the server
+        // never saw it. Its latest answer belongs to the first turn; appending it
+        // after the failed prompt would misorder the conversation.
+        val timeline = apply(
+            AgentEvent.UserMessage(eventId = "u1", at = 10, text = "first"),
+            AgentEvent.AssistantMessage(
+                eventId = "a1",
+                at = 20,
+                text = "first answer",
+                history = true,
+            ),
+            AgentEvent.UserMessage(eventId = "u2", at = 30, text = "second"),
+            AgentEvent.AssistantMessage(
+                eventId = "a2",
+                at = 20,
+                text = "first answer",
+                history = true,
+            ),
+        )
+        assertEquals(3, timeline.entries.size)
+        assertEquals(2, timeline.entries.filterIsInstance<AgentTimelineEntry.UserMessage>().size)
+        assertEquals(1, timeline.entries.filterIsInstance<AgentTimelineEntry.AssistantMessage>().size)
+    }
+
+    @Test
+    fun `a history answer after the newest prompt is appended`() {
+        val timeline = apply(
+            AgentEvent.UserMessage(eventId = "u1", at = 10, text = "prompt"),
+            AgentEvent.AssistantMessage(
+                eventId = "a1",
+                at = 20,
+                text = "answer",
+                history = true,
+            ),
+        )
+        assertEquals(2, timeline.entries.size)
+        assertEquals(
+            "answer",
+            timeline.entries.filterIsInstance<AgentTimelineEntry.AssistantMessage>().single().text,
+        )
+    }
+
+    @Test
+    fun `a terminal transport error settles the partial answer`() {
+        val timeline = apply(
+            AgentEvent.AssistantDelta(eventId = "a1", at = 1, text = "The tests"),
+            AgentEvent.Error(eventId = "e1", at = 2, message = "event stream closed", terminal = true),
+        )
+        val assistant = timeline.entries
+            .filterIsInstance<AgentTimelineEntry.AssistantMessage>()
+            .single()
+        assertFalse(assistant.streaming)
+        assertFalse(timeline.isStreaming)
+        assertEquals(1, timeline.entries.filterIsInstance<AgentTimelineEntry.Error>().size)
+    }
+
+    @Test
+    fun `a non-terminal harness error leaves the stream running`() {
+        val timeline = apply(
+            AgentEvent.AssistantDelta(eventId = "a1", at = 1, text = "The tests"),
+            AgentEvent.Error(eventId = "e1", at = 2, message = "tool denied", terminal = false),
+        )
+        val assistant = timeline.entries
+            .filterIsInstance<AgentTimelineEntry.AssistantMessage>()
+            .single()
+        assertTrue(assistant.streaming)
+        assertTrue(timeline.isStreaming)
+    }
+
+    @Test
+    fun `a history snapshot with no local partial is appended`() {
+        val timeline = apply(
+            AgentEvent.AssistantMessage(
+                eventId = "msg_history",
+                at = 3,
+                text = "Recovered answer",
+                streaming = false,
+            ),
+        )
+        val assistant = timeline.entries.single() as AgentTimelineEntry.AssistantMessage
+        assertEquals("Recovered answer", assistant.text)
+        assertFalse(assistant.streaming)
+    }
+
+    @Test
     fun `reasoning deltas coalesce and settle`() {
         val timeline = apply(
             AgentEvent.ReasoningDelta(eventId = "r1", at = 1, text = "think"),
@@ -526,6 +756,92 @@ class AgentTimelineTest {
     }
 
     @Test
+    fun `a side answer becomes an aside entry, not a turn`() {
+        val timeline = apply(
+            AgentEvent.Aside(
+                eventId = "aside-1",
+                at = 1,
+                question = "what did we\u001b[31m change?",
+                text = "only the mock",
+            )
+        )
+        val aside = timeline.entries.single() as AgentTimelineEntry.Aside
+        assertEquals("only the mock", aside.text)
+        // Sanitized like every other piece of harness text: no escape sequences in
+        // a card the user reads.
+        assertEquals("what did we change?", aside.question)
+    }
+
+    @Test
+    fun `a background job's own text is sanitized like any harness text`() {
+        val timeline = apply(
+            AgentEvent.BackgroundJobs(
+                eventId = "jobs-1",
+                at = 1,
+                jobs = listOf(
+                    AgentBackgroundJob(
+                        id = "job-1",
+                        kind = "shell",
+                        status = "running",
+                        // A command line is remote-authored: it may carry escape
+                        // sequences, and this row is rendered as text.
+                        detail = "echo \u001b[31mhi\u001b[0m",
+                    ),
+                ),
+            ),
+        )
+        val jobs = timeline.entries.single() as AgentTimelineEntry.BackgroundJobs
+        assertEquals("echo hi", jobs.jobs.single().detail)
+        // kind and status are machine values the row's logic compares, so they are
+        // not rewritten.
+        assertEquals("shell", jobs.jobs.single().kind)
+    }
+
+    @Test
+    fun `the background-job list is one row that refreshes in place`() {
+        val timeline = apply(
+            AgentEvent.AssistantMessage(eventId = "a1", at = 1, text = "working"),
+            AgentEvent.BackgroundJobs(
+                eventId = "jobs-1",
+                at = 2,
+                jobs = listOf(AgentBackgroundJob(id = "job-1", kind = "shell", status = "running")),
+            ),
+            AgentEvent.BackgroundJobs(
+                eventId = "jobs-2",
+                at = 3,
+                jobs = listOf(
+                    AgentBackgroundJob(id = "job-1", kind = "shell", status = "completed"),
+                    AgentBackgroundJob(id = "job-2", kind = "subagent", status = "running"),
+                ),
+            ),
+        )
+        // A snapshot only ever changes, so appending a copy per read would fill the
+        // transcript with the same list.
+        val jobs = timeline.entries.filterIsInstance<AgentTimelineEntry.BackgroundJobs>()
+        assertEquals(1, jobs.size)
+        assertEquals(listOf("job-1", "job-2"), jobs.single().jobs.map { it.id })
+        // It stays where it first appeared: the reading order of the transcript is
+        // the order things happened, not the order they were re-read.
+        assertEquals(1, timeline.entries.indexOf(jobs.single()))
+    }
+
+    @Test
+    fun `a job snapshot does not split a streaming answer`() {
+        val timeline = apply(
+            AgentEvent.AssistantDelta(eventId = "d1", at = 1, text = "Hel"),
+            AgentEvent.BackgroundJobs(
+                eventId = "jobs-1",
+                at = 2,
+                jobs = listOf(AgentBackgroundJob(id = "job-1", kind="shell", status="running")),
+            ),
+            AgentEvent.AssistantDelta(eventId = "d2", at = 3, text = "lo"),
+        )
+        val messages = timeline.entries.filterIsInstance<AgentTimelineEntry.AssistantMessage>()
+        assertEquals(1, messages.size)
+        assertEquals("Hello", messages.single().text)
+    }
+
+    @Test
     fun `status notices retain their localizable kind and arguments`() {
         val timeline = apply(
             AgentEvent.Status(
@@ -646,7 +962,9 @@ class AgentTimelineTest {
             // window starts at the first generated row, not at the prompt.
             AgentEvent.ToolStarted(eventId = "t1", at = 1_500, toolId = "tool-1", name = "Read"),
             AgentEvent.ReasoningDelta(eventId = "r1", at = 2_000, text = "Looking"),
+            AgentEvent.ReasoningDelta(eventId = "r2", at = 2_400, text = " at the files"),
             AgentEvent.AssistantDelta(eventId = "a1", at = 3_000, text = "Here is"),
+            AgentEvent.AssistantDelta(eventId = "a2", at = 6_000, text = " the answer"),
             AgentEvent.TurnFinished(
                 eventId = "f1",
                 at = 7_000,
@@ -655,9 +973,103 @@ class AgentTimelineTest {
             ),
         )
         val boundary = timeline.entries.last() as AgentTimelineEntry.TurnBoundary
-        assertEquals(5_000L, boundary.generationMs)
-        // Facts the UI divides: 100 reported output tokens over 5 s.
-        assertEquals(20L, AgentThroughput.exact(boundary.usage?.outputTokens, boundary.generationMs))
+        // The reasoning row streamed 2_000→2_400 and the answer row 3_000→6_000;
+        // the tail after the last delta is harness finalisation, not generation.
+        assertEquals(3_400L, boundary.generationMs)
+        // Facts the UI divides: 100 reported output tokens over 3.4 s of writing.
+        assertEquals(29L, AgentThroughput.exact(boundary.usage?.outputTokens, boundary.generationMs))
+    }
+
+    @Test
+    fun `a turn whose harness splits reasoning counts it in the rate numerator`() {
+        // OpenCode reports the model's thinking as a token count separate from
+        // `output`, while the writing window spans the reasoning rows and the
+        // answer rows alike. The rate must divide every generated token by that
+        // window, or a thinking-heavy turn is reported as far slower than it was.
+        val timeline = apply(
+            AgentEvent.UserMessage(eventId = "u1", at = 1_000, text = "Solve this"),
+            // The model thinks for two seconds ...
+            AgentEvent.ReasoningDelta(eventId = "r1", at = 2_000, text = "Weighing the options"),
+            AgentEvent.ReasoningDelta(eventId = "r2", at = 4_000, text = " and deciding"),
+            // ... then writes the answer over two more seconds.
+            AgentEvent.AssistantDelta(eventId = "a1", at = 5_000, text = "The answer is"),
+            AgentEvent.AssistantDelta(eventId = "a2", at = 7_000, text = " forty two"),
+            AgentEvent.TurnFinished(
+                eventId = "f1",
+                at = 8_000,
+                status = "completed",
+                usage = AgentUsage(inputTokens = 500, outputTokens = 200, reasoningTokens = 800),
+            ),
+        )
+        val boundary = timeline.entries.last() as AgentTimelineEntry.TurnBoundary
+        // Both rows streamed: two seconds of thinking plus two seconds of writing.
+        assertEquals(4_000L, boundary.generationMs)
+        // The numerator is everything the turn generated: answer plus reasoning.
+        assertEquals(1_000L, boundary.usage?.generationTokens)
+        // 1000 generated tokens over 4 s of writing is 250 tok/s. Dividing the
+        // answer-only 200 by the same window would claim 50 tok/s - the bug.
+        assertEquals(250L, AgentThroughput.exact(boundary.usage?.generationTokens, boundary.generationMs))
+    }
+
+    @Test
+    fun `generation tokens fall back to the output count when reasoning is not split out`() {
+        // A harness that folds thinking into its output count (or reports none)
+        // leaves reasoningTokens null, so the numerator is exactly the output.
+        val folded = AgentUsage(outputTokens = 100)
+        assertEquals(100L, folded.generationTokens)
+        val split = AgentUsage(outputTokens = 100, reasoningTokens = 40)
+        assertEquals(140L, split.generationTokens)
+        val none = AgentUsage(inputTokens = 10)
+        assertNull(none.generationTokens, "no output count means no rate, reasoning or not")
+    }
+
+    @Test
+    fun `the generation window leaves out the time spent between generated rows`() {
+        val timeline = apply(
+            AgentEvent.UserMessage(eventId = "u1", at = 0, text = "Do the thing"),
+            AgentEvent.AssistantDelta(eventId = "a1", at = 1_000, text = "First half"),
+            AgentEvent.AssistantDelta(eventId = "a2", at = 2_000, text = " done"),
+            // A long tool run between the two rows: the model is not writing.
+            AgentEvent.ToolStarted(eventId = "t1", at = 2_500, toolId = "tool-1", name = "Bash"),
+            AgentEvent.ToolFinished(
+                eventId = "t2",
+                at = 30_000,
+                toolId = "tool-1",
+                status = "completed",
+                exitCode = 0,
+            ),
+            AgentEvent.AssistantDelta(eventId = "a3", at = 31_000, text = "Second "),
+            AgentEvent.AssistantDelta(eventId = "a4", at = 32_000, text = "half"),
+            AgentEvent.TurnFinished(eventId = "f1", at = 33_000, status = "completed"),
+        )
+        val boundary = timeline.entries.last() as AgentTimelineEntry.TurnBoundary
+        // One second of writing for each row; the 27.5 s tool run between them
+        // is harness time, not the model generating.
+        assertEquals(2_000L, boundary.generationMs)
+    }
+
+    @Test
+    fun `a transcript rebuilt from complete messages has no generation window`() {
+        val timeline = apply(
+            AgentEvent.UserMessage(eventId = "u1", at = 1_000, text = "Recap"),
+            // A history replay never observes the rows streaming: no deltas, so
+            // no honest window exists and no rate may be invented for it.
+            AgentEvent.AssistantMessage(
+                eventId = "a1",
+                at = 5_000,
+                text = "The full answer.",
+                streaming = false,
+            ),
+            AgentEvent.TurnFinished(
+                eventId = "f1",
+                at = 6_000,
+                status = "completed",
+                usage = AgentUsage(inputTokens = 10, outputTokens = 5),
+            ),
+        )
+        val boundary = timeline.entries.last() as AgentTimelineEntry.TurnBoundary
+        assertNull(boundary.generationMs, "a row that arrived complete was never observed streaming")
+        assertNull(AgentThroughput.exact(boundary.usage?.outputTokens, boundary.generationMs))
     }
 
     @Test
@@ -819,5 +1231,153 @@ class AgentTimelineTest {
         val assistant = timeline.entries.filterIsInstance<AgentTimelineEntry.AssistantMessage>()
         assertEquals(1, assistant.size)
         assertEquals("Hello", assistant.single().text)
+    }
+
+    @Test
+    fun `latest context usage is the newest boundary with tokens and a window`() {
+        val timeline = AgentTimeline(
+            entries = listOf(
+                AgentTimelineEntry.TurnBoundary(
+                    id = "b1", at = 1, status = "completed",
+                    usage = AgentUsage(contextTokens = 100),
+                ),
+                AgentTimelineEntry.TurnBoundary(
+                    id = "b2", at = 2, status = "completed",
+                    usage = AgentUsage(contextTokens = 200, contextWindow = 1_000),
+                ),
+                AgentTimelineEntry.TurnBoundary(
+                    id = "b3", at = 3, status = "completed",
+                    usage = AgentUsage(contextTokens = 300),
+                ),
+            )
+        )
+        val usage = timeline.latestContextUsage
+        assertEquals(200L, usage!!.contextTokens)
+        assertEquals(1_000L, usage.contextWindow)
+    }
+
+    @Test
+    fun `no boundary reporting both numbers means no context usage`() {
+        val timeline = AgentTimeline(
+            entries = listOf(
+                AgentTimelineEntry.TurnBoundary(
+                    id = "b1", at = 1, status = "completed",
+                    usage = AgentUsage(contextTokens = 100),
+                ),
+            )
+        )
+        assertNull(timeline.latestContextUsage)
+    }
+
+    @Test
+    fun `a completed compaction retires the context reading until a newer turn reports`() {
+        val timeline = apply(
+            AgentEvent.UserMessage(eventId = "u1", at = 1_000, text = "Do the work"),
+            AgentEvent.AssistantDelta(eventId = "a1", at = 2_000, text = "Done"),
+            AgentEvent.TurnFinished(
+                eventId = "f1",
+                at = 3_000,
+                status = "completed",
+                usage = AgentUsage(contextTokens = 65_000, contextWindow = 98_000),
+            ),
+            // The conversation was summarised: the pre-compaction count no
+            // longer describes what the context holds.
+            AgentEvent.Status(
+                eventId = "c1",
+                at = 4_000,
+                text = "OpenCode compacted the conversation",
+                kind = AgentStatusKind.OPENCODE_COMPACTED,
+            ),
+        )
+        assertNull(
+            timeline.latestContextUsage,
+            "a retired reading must not be shown as if it were current",
+        )
+
+        // The next turn measures the smaller context and the indicator comes back.
+        val afterNextTurn = apply(
+            AgentEvent.UserMessage(eventId = "u1", at = 1_000, text = "Do the work"),
+            AgentEvent.TurnFinished(
+                eventId = "f1",
+                at = 3_000,
+                status = "completed",
+                usage = AgentUsage(contextTokens = 65_000, contextWindow = 98_000),
+            ),
+            AgentEvent.Status(
+                eventId = "c1",
+                at = 4_000,
+                text = "OpenCode compacted the conversation",
+                kind = AgentStatusKind.OPENCODE_COMPACTED,
+            ),
+            AgentEvent.UserMessage(eventId = "u2", at = 5_000, text = "Keep going"),
+            AgentEvent.TurnFinished(
+                eventId = "f2",
+                at = 6_000,
+                status = "completed",
+                usage = AgentUsage(contextTokens = 12_000, contextWindow = 98_000),
+            ),
+        )
+        val usage = afterNextTurn.latestContextUsage
+        assertNotNull(usage)
+        assertEquals(12_000L, usage!!.contextTokens)
+    }
+
+    @Test
+    fun `a compaction still running keeps the last reading`() {
+        val timeline = apply(
+            AgentEvent.TurnFinished(
+                eventId = "f1",
+                at = 1_000,
+                status = "completed",
+                usage = AgentUsage(contextTokens = 65_000, contextWindow = 98_000),
+            ),
+            // Started, not finished: the context has not shrunk yet, so the
+            // last measured reading is still the true one.
+            AgentEvent.Status(
+                eventId = "c1",
+                at = 2_000,
+                text = "OpenCode is compacting the conversation",
+                kind = AgentStatusKind.OPENCODE_COMPACTING,
+            ),
+        )
+        assertEquals(65_000L, timeline.latestContextUsage?.contextTokens)
+    }
+
+    @Test
+    fun `claude's compaction boundary retires the reading too`() {
+        val timeline = apply(
+            AgentEvent.TurnFinished(
+                eventId = "f1",
+                at = 1_000,
+                status = "completed",
+                usage = AgentUsage(contextTokens = 65_000, contextWindow = 98_000),
+            ),
+            AgentEvent.Status(
+                eventId = "c1",
+                at = 2_000,
+                text = "Claude compacted the conversation",
+                kind = AgentStatusKind.CLAUDE_COMPACTED,
+            ),
+        )
+        assertNull(timeline.latestContextUsage)
+    }
+
+    @Test
+    fun `codex's compaction notification retires the reading too`() {
+        val timeline = apply(
+            AgentEvent.TurnFinished(
+                eventId = "f1",
+                at = 1_000,
+                status = "completed",
+                usage = AgentUsage(contextTokens = 65_000, contextWindow = 98_000),
+            ),
+            AgentEvent.Status(
+                eventId = "c1",
+                at = 2_000,
+                text = "Codex compacted the conversation",
+                kind = AgentStatusKind.CODEX_COMPACTED,
+            ),
+        )
+        assertNull(timeline.latestContextUsage)
     }
 }

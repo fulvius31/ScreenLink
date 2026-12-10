@@ -63,6 +63,7 @@ class ClaudeStreamJsonAdapter(
                     newSessionId = newId,
                     binaryPath = remote.binaryPath,
                     loginPath = remote.loginPath,
+                    effortLevel = agent.thinkingEffort.wire,
                 )
             )
         }

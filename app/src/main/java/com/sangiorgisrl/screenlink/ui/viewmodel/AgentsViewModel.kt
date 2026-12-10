@@ -14,6 +14,8 @@ import com.sangiorgisrl.screenlink.agent.AgentPermissionMode
 import com.sangiorgisrl.screenlink.agent.AgentSession
 import com.sangiorgisrl.screenlink.agent.AgentSessionStatus
 import com.sangiorgisrl.screenlink.agent.AgentSessionTitles
+import com.sangiorgisrl.screenlink.agent.AgentStreamDeath
+import com.sangiorgisrl.screenlink.agent.AgentThinkingEffort
 import com.sangiorgisrl.screenlink.agent.CodexProfiles
 import com.sangiorgisrl.screenlink.data.ConnectionEntity
 import com.sangiorgisrl.screenlink.data.SshEndpoint
@@ -60,6 +62,14 @@ class AgentsViewModel(
 
     private val app = application as ScreenLinkApp
     private val appContext: Application = application
+
+    /** The localized tunnel-death sentence when the adapter's literal is what failed. */
+    private fun errorDetail(e: Exception): String =
+        if (e.message == AgentStreamDeath.BROKE_MESSAGE) {
+            appContext.getString(R.string.agent_stream_dead)
+        } else {
+            errorDetail(e)
+        }
     private val repository = app.repository
     private val detector = AgentDetector(app.sshClient)
 
@@ -84,6 +94,7 @@ class AgentsViewModel(
         /** Codex only: `$CODEX_HOME/<name>.config.toml`, applied as `-c` overrides. */
         val profile: String = "",
         val permissionMode: AgentPermissionMode = AgentPermissionMode.ASK,
+        val thinkingEffort: AgentThinkingEffort = AgentThinkingEffort.DEFAULT,
         val error: UiText? = null,
     )
 
@@ -205,6 +216,9 @@ class AgentsViewModel(
     fun setModel(value: String) = _state.update { it.copy(model = value, modelEdited = true) }
     fun setProfile(value: String) = _state.update { it.copy(profile = value) }
     fun setPermissionMode(mode: AgentPermissionMode) = _state.update { it.copy(permissionMode = mode) }
+
+    fun setThinkingEffort(effort: AgentThinkingEffort) =
+        _state.update { it.copy(thinkingEffort = effort) }
 
     // --- workspace folder picker ---------------------------------------------
 
@@ -437,6 +451,7 @@ class AgentsViewModel(
                     workspace = workspace,
                     model = state.model.trim().takeIf { it.isNotEmpty() },
                     permissionMode = state.permissionMode,
+                    thinkingEffort = state.thinkingEffort,
                     profile = profile.takeIf { it.isNotEmpty() },
                     remoteSessionId = null,
                     title = AgentSessionTitles.resolve(
@@ -466,12 +481,12 @@ class AgentsViewModel(
                         app.agents.markStatus(
                             session.id,
                             AgentSessionStatus.ERROR,
-                            e.message ?: appContext.getString(R.string.agent_error_unknown),
+                            errorDetail(e),
                         )
                         _messages.trySend(
                             UiText.Resource(
                                 R.string.agent_error_start,
-                                uiArg(e.message ?: appContext.getString(R.string.agent_error_unknown)),
+                                uiArg(errorDetail(e)),
                             )
                         )
                     }
@@ -481,7 +496,7 @@ class AgentsViewModel(
                     _messages.trySend(
                         UiText.Resource(
                             R.string.agent_error_start,
-                            uiArg(e.message ?: appContext.getString(R.string.agent_error_unknown)),
+                            uiArg(errorDetail(e)),
                         )
                     )
                 }
@@ -501,7 +516,7 @@ class AgentsViewModel(
             _messages.trySend(
                 UiText.Resource(
                     R.string.agent_error_delete,
-                    uiArg(e.message ?: appContext.getString(R.string.agent_error_unknown)),
+                    uiArg(errorDetail(e)),
                 )
             )
         }
@@ -515,7 +530,7 @@ class AgentsViewModel(
             _messages.trySend(
                 UiText.Resource(
                     R.string.agent_error_reconnect,
-                    uiArg(e.message ?: appContext.getString(R.string.agent_error_unknown)),
+                    uiArg(errorDetail(e)),
                 )
             )
         }
@@ -529,7 +544,7 @@ class AgentsViewModel(
             _messages.trySend(
                 UiText.Resource(
                     R.string.agent_error_rename,
-                    uiArg(e.message ?: appContext.getString(R.string.agent_error_unknown)),
+                    uiArg(errorDetail(e)),
                 )
             )
         }

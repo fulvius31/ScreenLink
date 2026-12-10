@@ -9,6 +9,7 @@ import com.sangiorgisrl.screenlink.agent.AgentEvent
 import com.sangiorgisrl.screenlink.agent.AgentFormValue
 import com.sangiorgisrl.screenlink.agent.AgentSession
 import com.sangiorgisrl.screenlink.agent.AgentSessionStatus
+import com.sangiorgisrl.screenlink.agent.AgentStreamDeath
 import com.sangiorgisrl.screenlink.agent.AgentSanitizer
 import com.sangiorgisrl.screenlink.agent.AgentTimeline
 import com.sangiorgisrl.screenlink.agent.ApprovalDecision
@@ -38,6 +39,19 @@ class AgentChatViewModel(
 
     private val app = application as ScreenLinkApp
     private val appContext: Application = application
+
+    /**
+     * The sentence for a failed action. The adapter's tunnel-death literal is the
+     * one message that must be localized here: it is composed without a Resources
+     * handle, and showing it in English on an Italian or Spanish screen is exactly
+     * the sort of implementation detail the app avoids.
+     */
+    private fun errorDetail(e: Exception): String =
+        if (e.message == AgentStreamDeath.BROKE_MESSAGE) {
+            appContext.getString(R.string.agent_stream_dead)
+        } else {
+            e.message ?: appContext.getString(R.string.agent_error_unknown)
+        }
     private val store = app.agents
 
     val session: StateFlow<AgentSession?> = store.sessions
@@ -57,11 +71,40 @@ class AgentChatViewModel(
     /** Approval ids whose answer is in flight; their buttons stay disabled. */
     private val _approvalsInFlight = MutableStateFlow<Set<String>>(emptySet())
     val approvalsInFlight: StateFlow<Set<String>> = _approvalsInFlight.asStateFlow()
+    /** Background-job cancel requests the harness has not answered yet. */
+    private val _jobsInFlight = MutableStateFlow<Set<String>>(emptySet())
+    val jobsInFlight: StateFlow<Set<String>> = _jobsInFlight.asStateFlow()
+    /** A job-list read the harness has not answered yet: the card's spinner. */
+    private val _jobsRefreshing = MutableStateFlow(false)
+    val jobsRefreshing: StateFlow<Boolean> = _jobsRefreshing.asStateFlow()
+    /**
+     * Slash commands this server has already refused for want of a route. Measured
+     * on the request, so the composer stops offering a command that can only fail
+     * here while the typed one still answers with the explanation.
+     */
+    private val _slashUnavailable = MutableStateFlow(emptySet<String>())
+    val slashUnavailable: StateFlow<Set<String>> = _slashUnavailable.asStateFlow()
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
             store.ensureTimeline(sessionId)
+            // Opening a transcript on an already-live session is not a reconnect,
+            // but the turn may have finished while the screen was away. Ask the
+            // harness for its newest answer so the partial row can be repaired.
+            if (store.session(sessionId)?.isLive == true) {
+                runCatching { store.refreshHistory(sessionId) }
+            }
+            refreshSlashAvailability()
         }
+    }
+
+    /**
+     * Re-read what this server has refused. Cheap (a set in memory), and the moment
+     * it changes is the moment a command just failed, which is also when the composer
+     * recomposes.
+     */
+    private fun refreshSlashAvailability() {
+        _slashUnavailable.value = store.unavailableSlashCommands(sessionId)
     }
 
     fun send(text: String) {
@@ -88,20 +131,38 @@ class AgentChatViewModel(
         }
         // A `/command` line is dispatched through the harness-aware registry;
         // only ordinary prompts reach the model directly.
-        if (SlashCommands.parse(prompt) != null) {
+        val invocation = SlashCommands.parse(prompt)
+        if (invocation != null) {
+            // `/jobs` answers with a snapshot row that replaces the old one, so the
+            // wait between the tap and the answer is invisible unless the card says
+            // something: the spinner lives here, where the request is known.
+            if (invocation.name == "jobs") _jobsRefreshing.value = true
             _sending.value = true
             viewModelScope.launch {
                 try {
                     val outcome = store.runSlashCommand(sessionId, prompt)
                     if (outcome == SlashOutcome.DISCONNECT_REQUESTED) disconnect()
                 } catch (e: Exception) {
-                    val detail = e.message ?: appContext.getString(R.string.agent_error_unknown)
-                    store.appendEvent(sessionId, AgentEvent.Error(message = detail))
+                    val detail = errorDetail(e)
+                    // A command the server refused on a transport that is still
+                    // open is not a dead session. Marking it terminal would park
+                    // the row in ERROR while the runner is still alive, and the
+                    // service then (rightly) refuses to replace a working
+                    // transport - leaving a Reconnect button that does nothing.
+                    store.appendEvent(
+                        sessionId,
+                        AgentEvent.Error(message = detail, terminal = !store.transportIsLive(sessionId)),
+                    )
                     _messages.trySend(
                         UiText.Resource(R.string.agent_error_send, uiArg(detail))
                     )
                 } finally {
                     _sending.value = false
+                    _jobsRefreshing.value = false
+                    // A command that failed because the route does not exist is measured
+                    // by the adapter; the composer stops offering it. Read here, where the
+                    // failure has just happened, rather than guessed from a version.
+                    refreshSlashAvailability()
                 }
             }
             return
@@ -111,8 +172,13 @@ class AgentChatViewModel(
             try {
                 store.sendPrompt(sessionId, prompt)
             } catch (e: Exception) {
-                val detail = e.message ?: appContext.getString(R.string.agent_error_unknown)
-                store.appendEvent(sessionId, AgentEvent.Error(message = detail))
+                val detail = errorDetail(e)
+                // Same rule as the command path: only a transport that stopped
+                // existing ends the session.
+                store.appendEvent(
+                    sessionId,
+                    AgentEvent.Error(message = detail, terminal = !store.transportIsLive(sessionId)),
+                )
                 _messages.trySend(
                     UiText.Resource(R.string.agent_error_send, uiArg(detail))
                 )
@@ -128,15 +194,41 @@ class AgentChatViewModel(
         viewModelScope.launch {
             try {
                 store.respondApproval(sessionId, approvalId, decision)
+                withdrawAskNotification()
             } catch (e: Exception) {
                 _messages.trySend(
                     UiText.Resource(
                         R.string.agent_error_approval,
-                        uiArg(e.message ?: appContext.getString(R.string.agent_error_unknown)),
+                        uiArg(errorDetail(e)),
                     )
                 )
             } finally {
                 _approvalsInFlight.value = _approvalsInFlight.value - approvalId
+            }
+        }
+    }
+
+    /**
+     * Cancel one background job. The row itself is not removed here: the harness
+     * reports the job as cancelled over its event stream, and the snapshot row is
+     * rebuilt from that answer, so the transcript stays what the server says
+     * rather than what the tap hoped for.
+     */
+    fun cancelBackgroundJob(jobId: String) {
+        if (jobId in _jobsInFlight.value) return
+        _jobsInFlight.value = _jobsInFlight.value + jobId
+        viewModelScope.launch {
+            try {
+                store.cancelBackgroundJob(sessionId, jobId)
+            } catch (e: Exception) {
+                _messages.trySend(
+                    UiText.Resource(
+                        R.string.agent_error_job_cancel,
+                        uiArg(errorDetail(e)),
+                    )
+                )
+            } finally {
+                _jobsInFlight.value = _jobsInFlight.value - jobId
             }
         }
     }
@@ -147,11 +239,12 @@ class AgentChatViewModel(
         viewModelScope.launch {
             try {
                 store.respondUserInput(sessionId, approvalId, answers)
+                withdrawAskNotification()
             } catch (e: Exception) {
                 _messages.trySend(
                     UiText.Resource(
                         R.string.agent_error_user_input,
-                        uiArg(e.message ?: appContext.getString(R.string.agent_error_unknown)),
+                        uiArg(errorDetail(e)),
                     )
                 )
             } finally {
@@ -166,11 +259,12 @@ class AgentChatViewModel(
         viewModelScope.launch {
             try {
                 store.respondForm(sessionId, approvalId, answers)
+                withdrawAskNotification()
             } catch (e: Exception) {
                 _messages.trySend(
                     UiText.Resource(
                         R.string.agent_error_user_input,
-                        uiArg(e.message ?: appContext.getString(R.string.agent_error_unknown)),
+                        uiArg(errorDetail(e)),
                     )
                 )
             } finally {
@@ -185,11 +279,12 @@ class AgentChatViewModel(
         viewModelScope.launch {
             try {
                 store.cancelForm(sessionId, approvalId)
+                withdrawAskNotification()
             } catch (e: Exception) {
                 _messages.trySend(
                     UiText.Resource(
                         R.string.agent_error_user_input,
-                        uiArg(e.message ?: appContext.getString(R.string.agent_error_unknown)),
+                        uiArg(errorDetail(e)),
                     )
                 )
             } finally {
@@ -207,7 +302,7 @@ class AgentChatViewModel(
                 _messages.trySend(
                     UiText.Resource(
                         R.string.agent_error_stop,
-                        uiArg(e.message ?: appContext.getString(R.string.agent_error_unknown)),
+                        uiArg(errorDetail(e)),
                     )
                 )
             }
@@ -222,10 +317,40 @@ class AgentChatViewModel(
             _messages.trySend(
                 UiText.Resource(
                     R.string.agent_error_stop,
-                    uiArg(e.message ?: appContext.getString(R.string.agent_error_unknown)),
+                    uiArg(errorDetail(e)),
                 )
             )
         }
+    }
+
+    /**
+     * Whether this session's chat is on screen. The screen reports on resume and on
+     * pause, so a turn that ends while the user is reading stays silent, and leaving
+     * the app starts notifying again.
+     */
+    fun setViewed(viewed: Boolean) {
+        if (viewed) {
+            store.markViewed(sessionId)
+            // Reading the transcript answers the notification that pointed at it - both
+            // the finished-turn one and the one that said an answer was owed.
+            AgentSessionService.cancelTurnAlert(appContext, sessionId)
+            AgentSessionService.cancelAskAlert(appContext, sessionId)
+        } else {
+            store.clearViewed(sessionId)
+        }
+    }
+
+    /**
+     * Take back the notification that asked for this answer.
+     *
+     * The runner also withdraws it when the harness reports the request resolved, but a
+     * harness that answers without echoing - or an answer sent while the transport is
+     * being replaced - would otherwise leave a line standing over a question that has
+     * been answered. Only after the send worked: a failed answer means the harness really
+     * is still waiting.
+     */
+    private fun withdrawAskNotification() {
+        AgentSessionService.cancelAskAlert(appContext, sessionId)
     }
 
     fun reconnect() {
@@ -236,7 +361,7 @@ class AgentChatViewModel(
             _messages.trySend(
                 UiText.Resource(
                     R.string.agent_error_reconnect,
-                    uiArg(e.message ?: appContext.getString(R.string.agent_error_unknown)),
+                    uiArg(errorDetail(e)),
                 )
             )
         }
@@ -254,7 +379,7 @@ class AgentChatViewModel(
                 _messages.trySend(
                     UiText.Resource(
                         R.string.agent_error_delete,
-                        uiArg(e.message ?: appContext.getString(R.string.agent_error_unknown)),
+                        uiArg(errorDetail(e)),
                     )
                 )
             }

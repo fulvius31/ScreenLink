@@ -473,6 +473,7 @@ object AgentCommandBuilder {
         newSessionId: String?,
         binaryPath: String? = null,
         loginPath: String? = null,
+        effortLevel: String? = null,
     ): String {
         val mode = when (permissionMode) {
             AgentPermissionMode.ASK -> "default"
@@ -500,9 +501,15 @@ object AgentCommandBuilder {
                 add("--session-id"); add(newSessionId)
             }
         }
+        // The effort level is resolved from the environment before any in-session
+        // pick, so a level asked for at launch lands before the first turn. The
+        // value comes from this app's fixed ladder, but it is quoted like any
+        // other assignment so a future caller cannot smuggle a shell word in.
+        val effortEnv = effortLevel?.takeIf { it.isNotBlank() }
+            ?.let { " " + shellQuote("CLAUDE_CODE_EFFORT_LEVEL=$it") }.orEmpty()
         return "cd -- ${cdExpression(workspace)} && " +
             pathSetup(binaryPath, loginPath) +
-            "env TERM=dumb NO_COLOR=1 " +
+            "env TERM=dumb NO_COLOR=1$effortEnv " +
             shellQuote(binaryPath ?: "claude") + " " +
             args.joinToString(" ") { shellQuote(it) }
     }

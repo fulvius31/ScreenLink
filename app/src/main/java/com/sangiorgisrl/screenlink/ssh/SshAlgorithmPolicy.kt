@@ -18,15 +18,39 @@ import com.jcraft.jsch.JSch
 object SshAlgorithmPolicy {
 
     /**
-     * Modern key exchange only. JSch 2.28.8 happens to default to this list, but
-     * pinning it here is the point of this policy: a future library upgrade must
-     * not silently add a weaker group or SHA-1 KEX back into the negotiation.
+     * The post-quantum hybrid KEX.
+     *
+     * It is offered only when the app knows the path has the headroom (Wi-Fi), and
+     * the per-session override in [SshClient.connect] is what decides that. The
+     * global default below keeps it out: its ML-KEM-768 pieces are 1088-byte keys
+     * and ciphertexts, so an OpenSSH server's reply jumps to ~1.4 KB, which a mobile
+     * VPN path silently drops. OpenSSH picks by its own preference, so ranking it
+     * lower changes nothing; it has to be absent unless the path is known to carry
+     * it.
      */
-    private const val KEX =
-        "mlkem768x25519-sha256,curve25519-sha256,curve25519-sha256@libssh.org," +
+    const val POST_QUANTUM_KEX = "mlkem768x25519-sha256"
+
+    /**
+     * Modern classical key exchange only, and small enough to survive a VPN tunnel.
+     *
+     * Pinning the list is the point: a future library upgrade must not silently add a
+     * weaker group or SHA-1 KEX back into the negotiation.
+     */
+    private const val KEX_CLASSICAL =
+        "curve25519-sha256,curve25519-sha256@libssh.org," +
             "ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521," +
             "diffie-hellman-group-exchange-sha256,diffie-hellman-group16-sha512," +
             "diffie-hellman-group18-sha512,diffie-hellman-group14-sha256"
+
+    /**
+     * The KEX list for one session.
+     *
+     * The app's global default stays classical (safe over any mobile VPN path); a
+     * Wi-Fi connection opts into the post-quantum hybrid for that session only, so
+     * changing the policy for one dial cannot race another connection.
+     */
+    fun kex(includePostQuantum: Boolean): String =
+        if (includePostQuantum) "$POST_QUANTUM_KEX,$KEX_CLASSICAL" else KEX_CLASSICAL
 
     /** Modern host keys and public-key signature algorithms; no ssh-rsa/SHA-1. */
     private val KEY_ALGORITHMS = listOf(
@@ -61,7 +85,7 @@ object SshAlgorithmPolicy {
      * secure values.
      */
     fun apply() {
-        JSch.setConfig("kex", KEX)
+        JSch.setConfig("kex", kex(includePostQuantum = false))
         JSch.setConfig("server_host_key", KEY_ALGORITHMS)
         JSch.setConfig("PubkeyAcceptedAlgorithms", KEY_ALGORITHMS)
         JSch.setConfig("cipher.s2c", CIPHERS)

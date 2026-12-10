@@ -3,6 +3,18 @@ package com.sangiorgisrl.screenlink.transfer
 /** Which way a file moves: into the server (upload) or onto the device (download). */
 enum class TransferDirection { Upload, Download }
 
+/**
+ * The direction spelled in a navigation argument. Kept next to the enum, and read
+ * back by a test against [com.sangiorgisrl.screenlink.ui.Routes.files], because a
+ * route that writes `upload` while the parser expects `Upload` silently lands the
+ * user in the wrong half of the copy screen.
+ */
+fun transferDirectionOf(raw: String?): TransferDirection? = when (raw?.trim()?.lowercase()) {
+    "upload" -> TransferDirection.Upload
+    "download" -> TransferDirection.Download
+    else -> null
+}
+
 /** Lifecycle of one file inside the transfer queue. */
 enum class TransferStatus { Queued, Running, Completed, Failed, Cancelled }
 

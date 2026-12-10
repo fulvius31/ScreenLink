@@ -50,16 +50,22 @@ class SshConnectorTest {
         val jsch = JSch()
         var connectSaw: SshConnection? = null
         var connectSawKeys: List<SshKeyCredential>? = null
+        var connectSawSmallMss: Boolean? = null
+        var connectSawPostQuantum: Boolean? = null
         var probeSaw: SshConnection? = null
 
         override fun connect(
             connection: SshConnection,
             keys: List<SshKeyCredential>,
             timeoutMs: Int,
+            smallMss: Boolean,
+            postQuantum: Boolean,
         ): Session {
             trace += "connect"
             connectSaw = connection
             connectSawKeys = keys
+            connectSawSmallMss = smallMss
+            connectSawPostQuantum = postQuantum
             connectFailure?.let { throw JSchException(it) }
             // A real Session object that was never connected: the connector only
             // hands it back and asks the gateway about it, so no socket is involved.
@@ -123,6 +129,17 @@ class SshConnectorTest {
         assertEquals(listOf("connect", "fingerprint"), trace)
         assertEquals(keys, gateway.connectSawKeys, "the credential must be delivered once the pin vouches for the key")
         assertTrue(pins.isEmpty(), "a matching pin must not be rewritten")
+    }
+
+    @Test
+    fun `the connector forwards the transport flags to the gateway`() = runBlocking {
+        val gateway = FakeGateway(live = "SHA256:AAA", legacy = "LEGACY:AAA", trace = trace)
+        connector(
+            gateway,
+            FakeConfirmation(trace, answer = { error("a known host must not be questioned") }),
+        ).connect(connection("SHA256:AAA"), keys, smallMss = true, postQuantum = true)
+        assertEquals(true, gateway.connectSawSmallMss)
+        assertEquals(true, gateway.connectSawPostQuantum)
     }
 
     @Test

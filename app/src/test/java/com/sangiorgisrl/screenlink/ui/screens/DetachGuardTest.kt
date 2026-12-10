@@ -18,8 +18,12 @@ import org.junit.jupiter.api.Test
  * the build would see it.
  *
  * What is pinned:
- *  - both entry points exist and go through the one shared [DetachConfirmation];
- *  - nothing calls the Overview's detach action outside that dialog;
+ *  - both entry points exist and go through the one shared [DetachConfirmation]: the row
+ *    one lives in ScreenSessionBlocks.kt, the GNU Screen surface the Overview and the
+ *    Terminal launcher both draw, so the question cannot exist on one screen and be
+ *    missing from the other;
+ *  - the host screens only HAND the detach action to that surface - neither builds its own
+ *    path to it, which is how an unasked second route would appear;
  *  - the keyboard writes the detach keystroke only from the dialog's confirm button;
  *  - the Detach key is built only inside the GNU Screen gate, so a plain shell tab never
  *    gets a key that would type `C-a d` (beginning-of-line plus a stray "d") into readline;
@@ -46,20 +50,36 @@ class DetachGuardTest {
             .map { it.name }
             .sorted()
         assertEquals(
-            listOf("OverviewScreen.kt", "TerminalKeyboard.kt"),
+            listOf("ScreenSessionBlocks.kt", "TerminalKeyboard.kt"),
             users,
             "detach is reachable from the session row and the keyboard key; each must ask " +
                 "through DetachConfirmation, and a third entry point must be added here on purpose",
         )
         // Each entry point explains what ends and where the way back is, so they cannot
-        // share one body: a keyboard user's terminal ends, an Overview user's does not.
+        // share one body: a keyboard user's terminal ends, a row user's does not.
         assertTrue(source("TerminalKeyboard.kt").contains("detach_confirm_body_terminal"))
-        assertTrue(source("OverviewScreen.kt").contains("detach_confirm_body_overview"))
+        assertTrue(source("ScreenSessionBlocks.kt").contains("detach_confirm_body_overview"))
     }
 
     @Test
-    fun `the overview row cannot detach without asking`() {
-        val overview = source("OverviewScreen.kt")
+    fun `the session row cannot detach without asking`() {
+        // The row is the shared GNU Screen surface, drawn by the Overview and by the
+        // Terminal launcher alike - which is why the guard lives there rather than in
+        // either host: a launcher that forgot to ask would otherwise look identical to the
+        // screen that remembered.
+        val overview = source("ScreenSessionBlocks.kt")
+
+        // The hosts may only hand the action over. A host that grew its own confirmation -
+        // or fired the action itself - is a second path, and this test would no longer be
+        // looking at the one that matters.
+        for (host in listOf("OverviewScreen.kt", "TerminalScreen.kt", "TerminalLaunchPanel.kt")) {
+            val text = source(host)
+            assertTrue(
+                text.contains("onDetachSession") && !text.contains("DetachConfirmation("),
+                "$host must reach detach by handing the action to the shared row, never by " +
+                    "building its own confirmation around it",
+            )
+        }
         // The row hands the session to the dialog instead of firing the action.
         assertTrue(
             overview.contains("onDetach = { sessionToDetach = session }"),
@@ -67,24 +87,24 @@ class DetachGuardTest {
         )
         // The regression shape is the row wiring the action straight through.
         assertTrue(
-            !overview.contains("onDetach = { onDetachSession"),
-            "a session row that calls onDetachSession itself detaches without asking",
+            !overview.contains("onDetach = { onDetach(session) }"),
+            "a session row that calls the action itself detaches without asking",
         )
         // And the action is invoked exactly once, from inside the dialog.
         val dialog = call(overview, "DetachConfirmation(")
-        assertNotNull(dialog, "OverviewScreen has no DetachConfirmation call to hold the action")
-        val calls = occurrences(overview, "onDetachSession(session)")
+        assertNotNull(dialog, "the shared row has no DetachConfirmation call to hold the action")
+        val calls = occurrences(overview, "onDetach(session)")
         assertEquals(1, calls.size, "the detach action must be invoked from the dialog only")
         assertTrue(
             calls.single() in dialog!!.range,
-            "the only onDetachSession(session) call must sit inside the confirmation",
+            "the only call of the action must sit inside the confirmation",
         )
         // The question has to name the row it came from: several sessions can be attached
         // at once and the list re-orders underneath the dialog, so an anonymous "Detach
         // this session?" asks about a session the user can no longer identify.
         assertTrue(
             dialog.text.contains("session.name"),
-            "the Overview confirmation must pass the session it is about to let go of into " +
+            "the row's confirmation must pass the session it is about to let go of into " +
                 "the body - the body has a %1\$s and nothing else to fill it",
         )
     }
@@ -172,9 +192,18 @@ class DetachGuardTest {
             .toList()
             .sorted()
         assertEquals(
-            listOf("OverviewScreen.kt", "OverviewViewModel.kt", "ScreenCommands.kt", "SshClient.kt"),
+            listOf(
+                "OverviewScreen.kt",
+                "OverviewViewModel.kt",
+                "ScreenCommands.kt",
+                "ScreenSessionBlocks.kt",
+                "SshClient.kt",
+                "TerminalLaunchPanel.kt",
+                "TerminalScreen.kt",
+            ),
             names,
-            "detach must stay reachable only through the two guarded call sites; a new file " +
+            "detach must stay reachable only through the guarded row and the guarded keyboard " +
+                "- the Overview and the launcher only hand the action to that row; a new file " +
                 "that can detach has to be shown to ask first, not just listed here",
         )
     }

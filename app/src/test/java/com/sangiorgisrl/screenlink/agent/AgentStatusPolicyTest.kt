@@ -155,6 +155,65 @@ class AgentStatusPolicyTest {
     }
 
     @Test
+    fun `a turn status is read as a failure on the words the harnesses use`() {
+        // The three harnesses spell a failed turn differently, and the notification
+        // title must agree with what the status policy decides for the row.
+        for (status in listOf("failed", "error", "session.execution.failed", "ERROR")) {
+            assertEquals(true, AgentStatusPolicy.isFailureStatus(status), status)
+        }
+        for (status in listOf("idle", "ready", "session.execution.succeeded", "completed")) {
+            assertEquals(false, AgentStatusPolicy.isFailureStatus(status), status)
+        }
+    }
+
+    @Test
+    fun `a side answer leaves the status alone`() {
+        // The harness answers /btw from the session's context and starts no turn,
+        // so the row must not start looking busy - and an errored row must not be
+        // made to look healthy either.
+        for (status in AgentSessionStatus.entries) {
+            assertEquals(
+                status,
+                AgentStatusPolicy.next(
+                    status,
+                    AgentEvent.Aside(
+                        eventId = "aside-1",
+                        at = 1,
+                        question = "is it done yet?",
+                        text = "not yet",
+                    ),
+                    AgentTimeline(),
+                ),
+                status.name,
+            )
+        }
+    }
+
+    @Test
+    fun `reading the background jobs leaves the status alone`() {
+        // What is running on the server is not whether this session is busy: a
+        // turn that has finished can still own background work, and an idle
+        // session reading its job list must not start looking busy.
+        for (status in AgentSessionStatus.entries) {
+            assertEquals(
+                status,
+                AgentStatusPolicy.next(
+                    status,
+                    AgentEvent.BackgroundJobs(
+                        eventId = "jobs-1",
+                        at = 1,
+                        jobs = listOf(
+                            AgentBackgroundJob(id = "job-1", kind = "shell", status = "running"),
+                        ),
+                    ),
+                    AgentTimeline(),
+                ),
+                status.name,
+            )
+        }
+    }
+
+    @Test
     fun `a non-terminal error does not clear an existing error`() {
         assertEquals(
             AgentSessionStatus.ERROR,
@@ -233,6 +292,46 @@ class AgentStatusPolicyTest {
             AgentStatusPolicy.next(
                 AgentSessionStatus.ERROR,
                 AgentEvent.ApprovalResolved(eventId = "r1", at = 3, approvalId = "stale"),
+                timeline,
+            ),
+        )
+    }
+
+    @Test
+    fun `a settled reconnect snapshot returns the row to idle`() {
+        val timeline = AgentTimeline().apply(
+            AgentEvent.AssistantMessage(
+                eventId = "msg_history",
+                at = 3,
+                text = "the answer",
+                history = true,
+            ),
+        )
+        assertEquals(
+            AgentSessionStatus.IDLE,
+            AgentStatusPolicy.next(
+                AgentSessionStatus.CONNECTED,
+                AgentEvent.AssistantMessage(
+                    eventId = "msg_history",
+                    at = 3,
+                    text = "the answer",
+                    history = true,
+                ),
+                timeline,
+            ),
+        )
+        // A snapshot the server is still writing is a running turn.
+        assertEquals(
+            AgentSessionStatus.RUNNING,
+            AgentStatusPolicy.next(
+                AgentSessionStatus.CONNECTED,
+                AgentEvent.AssistantMessage(
+                    eventId = "msg_history",
+                    at = 3,
+                    text = "half",
+                    streaming = true,
+                    history = true,
+                ),
                 timeline,
             ),
         )

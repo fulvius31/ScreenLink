@@ -41,4 +41,13 @@ object NotificationIntents {
 
     /** The "Stop all" action on the agent notification. */
     const val AGENTS_STOP_ALL: Int = 5
+
+    /**
+     * Tap a "this agent finished" notification: open that session's chat.
+     *
+     * One code serves every session because the Intent carries a per-session `data`
+     * URI (`screenlink://agent/<id>`), and unlike extras the data **is** part of
+     * `filterEquals` - so each session still gets its own token.
+     */
+    const val OPEN_AGENT_SESSION: Int = 6
 }

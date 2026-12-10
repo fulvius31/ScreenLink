@@ -73,6 +73,11 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="*/*" />
             </intent-filter>
+
+            <!-- Long-press launcher shortcuts: New server, Terminal, AI agents. -->
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
         </activity>
 
         <service
@@ -94,5 +99,19 @@
             android:name=".transfer.TransferProgressService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <!-- Hands the export file to the share sheet. The staged copy lives in
+             the cache (never a source of truth) and the directory is emptied
+             before every share; only the chooser gets a read grant, and only
+             for the single file being shared. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
     </application>
 </manifest>

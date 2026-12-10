@@ -26,12 +26,15 @@ import java.util.concurrent.atomic.AtomicBoolean
  *
  * @param initialCommand optional GNU Screen command (e.g. `screen -dr name`) sent
  *        to the remote shell as soon as it is observed to be alive.
- * @param onFinished invoked (on the main thread) when the transport closes.
+ * @param onFinished invoked (on the main thread) when the transport closes, with the
+ *   [TransportEnd] that says WHY it closed. The owner decides differently about a
+ *   remote command that finished and a wire that died underneath the session (see
+ *   [com.sangiorgisrl.screenlink.session.TerminalFollow]).
  */
 class SshTermSession(
     private val channel: ChannelShell,
     private val initialCommand: String? = null,
-    private val onFinished: (() -> Unit)? = null,
+    private val onFinished: ((TransportEnd) -> Unit)? = null,
 ) : TermSession(2000) {
 
     companion object {
@@ -82,6 +85,15 @@ class SshTermSession(
     @Volatile
     private var finished = false
 
+    /**
+     * Why this session is ending, set once by whoever ends it and reported by
+     * [onFinished]. It is a separate field from [finished] because the cause is
+     * decided on the thread that noticed the end (the reader, the writer's backpressure
+     * gate, the app's own disconnect) while the teardown always runs once, later.
+     */
+    @Volatile
+    private var endCause = TransportEnd.LinkDied
+
     /** Ensures the channel/session/writer are torn down exactly once. */
     private val cleanupStarted = AtomicBoolean(false)
 
@@ -130,16 +142,33 @@ class SshTermSession(
 
     private fun startReader() {
         val thread = Thread {
+            // Whether the end of the stream came WITH an exit status is what separates
+            // "the remote command finished" from "the wire died", so the loop records
+            // which kind of end it saw rather than reporting one answer for both.
+            var end = TransportEnd.LinkDied
             try {
                 val input = channel.inputStream ?: return@Thread
                 var firstRead = true
                 while (!finished) {
+                    var streamFailed = false
                     val read = try {
                         input.read(readBuffer)
                     } catch (_: java.io.IOException) {
+                        // The stream itself failed: the session or the socket stopped
+                        // underneath the channel. Not the command ending.
+                        streamFailed = true
                         -1
                     }
-                    if (read <= 0) break
+                    if (read <= 0) {
+                        if (!streamFailed) {
+                            // EOF with nothing thrown: the server closed the channel. JSch
+                            // has already been given the exit-status request by then, so the
+                            // pair (exitStatus, exitSignal) answers whether the command
+                            // finished or the session simply went away.
+                            end = TransportEnds.remoteCloseOrDied(channel.exitStatus, channel.exitSignal)
+                        }
+                        break
+                    }
                     if (firstRead) {
                         firstRead = false
                         // First output is evidence the remote login shell is alive -
@@ -155,7 +184,7 @@ class SshTermSession(
             } catch (_: Exception) {
                 // Transport closed.
             } finally {
-                mainHandler.post { onTransportClosed() }
+                mainHandler.post { onTransportClosed(end) }
             }
         }
         thread.isDaemon = true
@@ -163,12 +192,35 @@ class SshTermSession(
         thread.start()
     }
 
-    private fun onTransportClosed() {
+    private fun onTransportClosed(end: TransportEnd) {
+        endTransport(end)
+    }
+
+    /**
+     * End the session once, remembering why, and start the teardown.
+     *
+     * The first caller wins: a reader that hits a broken socket and the app's own
+     * disconnect can race, and the reason the transport stopped is the one that was
+     * noticed first.
+     */
+    private fun endTransport(end: TransportEnd) {
         if (finished) return
         finished = true
-        Log.d(LOG_TAG, "onTransportClosed")
+        endCause = end
+        Log.d(LOG_TAG, "endTransport: $end")
         cleanupTransport()
     }
+
+    /**
+     * End the transport as a dead link, without waiting for the keepalive to notice.
+     *
+     * The owner calls this when the phone's network path moved (Wi-Fi to cellular, a
+     * VPN re-establishing itself): Android keeps a socket on the network it was
+     * created on, so this tunnel cannot follow the phone onto the new one. Reporting
+     * it as [TransportEnd.LinkDied] - rather than as an app-initiated close - is what
+     * lets the owner re-dial instead of calling the tab closed.
+     */
+    fun dropAsDeadLink() = endTransport(TransportEnd.LinkDied)
 
     /** Send the initial (attach/create) command exactly once, off the main thread. */
     private fun sendInitialCommand() {
@@ -235,12 +287,7 @@ class SshTermSession(
     /** A link that stops consuming output for [ENQUEUE_BLOCK_MS] is dead in practice
      *  (the 30s keepalive would confirm within ~60-90s). End the session loudly rather
      *  than silently dropping the user's typing. */
-    private fun closeOnStall() {
-        if (finished) return
-        finished = true
-        Log.w(LOG_TAG, "closeOnStall")
-        cleanupTransport()
-    }
+    private fun closeOnStall() = endTransport(TransportEnd.Stalled)
 
     override fun write(data: ByteArray, offset: Int, count: Int) {
         if (finished || count <= 0) return
@@ -249,12 +296,7 @@ class SshTermSession(
         sendToRemote(copy)
     }
 
-    override fun finishIfRunning() {
-        if (finished) return
-        finished = true
-        Log.d(LOG_TAG, "finishIfRunning")
-        cleanupTransport()
-    }
+    override fun finishIfRunning() = endTransport(TransportEnd.ClosedByApp)
 
     /**
      * Tear down the SSH transport off the main thread, then report completion once.
@@ -270,7 +312,7 @@ class SshTermSession(
             runCatching { channel.disconnect() }
             runCatching { channel.session.disconnect() }
             writer.shutdownNow()
-            mainHandler.post { onFinished?.invoke() }
+            mainHandler.post { onFinished?.invoke(endCause) }
         }.apply {
             isDaemon = true
             name = "screenlink-ssh-cleanup"

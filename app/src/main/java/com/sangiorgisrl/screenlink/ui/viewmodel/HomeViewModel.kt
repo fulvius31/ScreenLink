@@ -5,6 +5,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.sangiorgisrl.screenlink.ScreenLinkApp
 import com.sangiorgisrl.screenlink.data.ConnectionEntity
+import com.sangiorgisrl.screenlink.data.ConnectionRepository
 import com.sangiorgisrl.screenlink.transfer.TransferStore
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -15,9 +16,17 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
-class HomeViewModel(application: Application) : AndroidViewModel(application) {
+class HomeViewModel internal constructor(
+    application: Application,
+    private val repository: ConnectionRepository,
+    transferJobs: StateFlow<List<TransferStore.Job>>,
+) : AndroidViewModel(application) {
 
-    private val repository = (application as ScreenLinkApp).repository
+    constructor(application: Application) : this(
+        application,
+        (application as ScreenLinkApp).repository,
+        (application as ScreenLinkApp).transfers.jobs,
+    )
 
     private val searchQuery = MutableStateFlow("")
 
@@ -57,7 +66,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
      * the `emptyList()` it was given - the card would be missing for a frame over a
      * queue that is really running. See the note on [TransferStore.jobs].
      */
-    val transfers: StateFlow<List<TransferStore.Job>> = (application as ScreenLinkApp).transfers.jobs
+    val transfers: StateFlow<List<TransferStore.Job>> = transferJobs
 
     /**
      * A connection that was just removed, kept (with its key links) so the UI can

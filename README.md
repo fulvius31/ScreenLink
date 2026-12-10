@@ -12,7 +12,7 @@ with Codex, Claude and opencode, and it doubles as my phone's window into them: 
 opening the laptop every time, I fire up ScreenLink to check in on those agents from anywhere
 - the sessions keep running, and so do the agents.
 
-![CI](https://github.com/fulvius31/ScreenLink/actions/workflows/ci.yml/badge.svg) ![Android](https://img.shields.io/badge/Android-8.0%2B-3DDC84) ![Kotlin](https://img.shields.io/badge/Kotlin-2.1.20-7F52FF) ![Compose](https://img.shields.io/badge/Compose-Material%203-4285F4) ![minSdk](https://img.shields.io/badge/minSdk-26-blue) ![Lint](https://img.shields.io/badge/Lint-0%20errors-brightgreen) ![Tests](https://img.shields.io/badge/Tests-1046%20JVM-25C2A0)
+![CI](https://github.com/fulvius31/ScreenLink/actions/workflows/ci.yml/badge.svg) ![Android](https://img.shields.io/badge/Android-8.0%2B-3DDC84) ![Kotlin](https://img.shields.io/badge/Kotlin-2.1.20-7F52FF) ![Compose](https://img.shields.io/badge/Compose-Material%203-4285F4) ![minSdk](https://img.shields.io/badge/minSdk-26-blue) ![Lint](https://img.shields.io/badge/Lint-0%20errors-brightgreen) ![Tests](https://img.shields.io/badge/Tests-1390%20JVM-25C2A0)
 
 ---
 
@@ -20,6 +20,23 @@ opening the laptop every time, I fire up ScreenLink to check in on those agents 
 
 - **Home** - saved connections with search and swipe-to-delete plus **Undo**, and recent
   sessions pinned on top for one-tap starts.
+- **Bottom bar** - the four app-level places (Connections, Terminal, Transfers, AI agents) are
+  one tap away from each other on a **floating Material 3 pill** - rounded, raised, lifted off the
+  bottom edge with the window showing around it - each item carrying a live badge: the
+  terminal tabs with a transport up, the copy queue (the same badge rule the Files screen uses,
+  red when copies failed) and the agent sessions **doing work** (an attached harness sitting idle
+  is not counted: a badge that says "running" when nothing runs is a badge that gets ignored) -
+  red when one is waiting on an approval. The bar has its own short labels, one line each, and it
+  stops at the same 720 dp column the screens use instead of stretching across a tablet. What a
+  badge means is **spoken**: material3 deletes whatever the icon slot claims as soon as an item has
+  a label, so the count rides on the label and TalkBack hears "Copies: 2 failed" rather than
+  "Copies". **The Transfers screen starts copies too**: its **Copy files** button offers *Send to
+  server* and *Copy to device*, opening the browser **on the server that queue last used** rather than
+  asking for the machine again - rather than being a progress list with no way forward. The bar follows the route rather than a stored
+  selection, so a screen it does not own (a transcript, a form, the share browser) never shows it,
+  and on the terminal it gives its slot to the in-app keyboard rather than costing the terminal rows
+  to read. Those four destinations carry **no Up arrow**: they have no parent to go up to, and an
+  arrow there duplicated the bar and promised a hierarchy that does not exist.
 - **Overview** - connects over SSH, verifies the host-key fingerprint
   (trust-on-first-use, loud warning on change), then **create / attach / detach / delete**
   GNU Screen sessions. **Detach** asks first: it is a quiet pause icon whose only visible
@@ -38,6 +55,69 @@ opening the laptop every time, I fire up ScreenLink to check in on those agents 
   the host used to mean. A genuinely changed key still fails the handshake before any password
   or key leaves the phone, and `Forget saved host key` on the connection is the explicit way
   back when the address string stayed the same but the machine behind it did not.
+- **A phone that moves** - switching Wi-Fi to 5G, or a VPN re-establishing itself over the new
+  radio, breaks every tunnel the app holds: Android binds a socket to the network it was
+  created on and never re-tags it, so a connection dialled over the old path - typically the
+  one address that only answers **through the VPN** - cannot follow the phone. It can only be
+  dialled again, so ScreenLink watches the network path and does exactly that. On a change it
+  asks every live tunnel one keepalive: a tunnel that survived the change (two access points
+  on one network, say) is left untouched, and one that did not is ended immediately instead
+  of after the keepalive budget, and its tab is dialled again on the new path - back into the
+  **same** GNU Screen session, which never stopped. A phone with no network at all gets
+  **Waiting for a network** on the tab rather than a dead end, and the tab is dialled when a
+  path returns. Re-dials back off and stop after six; a tunnel refused on the host key or on
+  credentials is never re-dialled, and neither is a session you ended yourself (`exit`, a
+  logout, a detached Screen window) - that would undo what you just did. AI agent sessions
+  follow the same rule, and the harness on the server never notices: its transport is probed,
+  and the app re-attaches to the same running process.
+- **A new path is new evidence** - a tab or an agent session that spent its six re-dials on a path
+  that was not answering gets a **fresh** set when the path changes again: the VPN coming back up
+  over 5G is not another try at the old failure. That budget is never reset for an end that was
+  *answered* - a refused host key or credential, a command that finished, a tab you closed.
+- **A timeout that says where it died** - "timed out reaching 192.0.2.10:22" reads like a wrong
+  address, so ScreenLink adds what it actually knows about the path it dialed over: no VPN tunnel
+  is up (the SYN left over the plain network); a tunnel is up but **not carrying this app** (a
+  per-app VPN list or split tunnelling - the case where a ping from somewhere else works fine);
+  the tunnel is carrying this app and the host still did not answer on that port; this phone
+  **restricts this app's background mobile data** - the setting that explains "Wi-Fi works, another
+  SSH client works, ping works, ScreenLink times out", since a restricted app's packets are dropped
+  rather than refused while it is off screen; or the host **took the connection and then went quiet
+  during the SSH handshake**, which the app resolves by asking that port for its SSH banner, with no
+  credentials involved - fresh for every failed attempt, because the network moved since the last
+  one. A banner arriving after 20 seconds means the server is slow to *start* a session, so
+  ScreenLink waits past that on the next try instead of calling the link dead at 15 seconds while
+  another SSH app, which simply waits longer, connects fine. A banner arriving in under a second
+  means the opposite: the address and server are fine and the stall is in the key exchange that
+  follows - the shape of a tunnel MTU too big for the mobile link, or of a tunnel still
+  re-establishing when the call went out (which is why an automatic re-dial **waits for the VPN to
+  actually carry the app** before dialing a private address, instead of burning attempts over the
+  plain network mid-handover) - and the message names **which network that very attempt left on**,
+  through the tunnel or around it, because those two need opposite fixes, and it says what to do
+  about the first: the tunnel carries the small packets and drops the big ones, so lower the
+  tunnel MTU (1280) or clamp the MSS on the server's tunnel interface. No banner at all means
+  something between the phone and the host is discarding the session outright. When the app cannot
+  tell, it says nothing rather than guessing.
+- **Traffic small enough for the tunnel** - VPN paths built for mobile links silently drop
+  packets above ~1.3 KB, and ScreenLink keeps both the handshake and the data under that line.
+  The key exchange stays in the few-hundred-byte shape every tunnel carries; the post-quantum
+  `mlkem768x25519-sha256` - which OpenSSH picks whenever a client offers it - is therefore not
+  offered today: its 1088-byte pieces turn a 250-byte exchange into 1.3 KB+ and a
+  "the server answered instantly, then the negotiation never finished" stall is what that looks
+  like on a 1400-MTU tunnel. Every long-lived SSH channel then advertises a 768-byte max packet,
+  so terminal output, agent HTTP responses and history pages are segmented below the drop
+  threshold too. The agent's SSH socket goes further and advertises a TCP MSS the tunnel can
+  carry (1024, which the kernel turns into ~984), so the server's TCP never sends a 1.4 KiB
+  segment; its loopback forward also advertises 448-byte SSH packets and an 896-byte channel
+  window, so TCP cannot coalesce several packets into the dropped size. curve25519 keeps the
+  sessions fully encrypted; post-quantum comes back when the path proves it carries the bigger
+  packets. See *Privacy, honestly*.
+- **Network-aware agent SSH** - the app chooses the AI agent's transport from the
+  current network: on Wi-Fi it offers the post-quantum hybrid KEX and normal-sized
+  packets; on mobile data it uses the MSS clamp and small channel packets that
+  survive a VPN tunnel.
+  **Settings > Network-aware SSH** lets you choose **Automatic**, **Always VPN-safe**,
+  or **Never**, and turn post-quantum SSH off entirely. Changes apply to the next
+  connection.
 - **Terminal** - a true VT emulator on an SSH pty with **multiple sessions as tabs**. Each tab
   survives backgrounding and even Activity teardown via a foreground service, the notification
   deep-links back into the live terminal, and leaving the terminal never kills a session.
@@ -67,12 +147,16 @@ opening the laptop every time, I fire up ScreenLink to check in on those agents 
   or closing the app never kills it or the turn in flight: reconnecting re-attaches to the
   same process and the transcript keeps going (deleting the session is what ends it). The
   composer completes **slash commands** - `/help`, `/status`, `/usage`, `/models`, `/model`,
-  `/compact`, `/permissions`, `/review`, `/diff`, `/share`, `/init`, `/exit` - and each one
+  `/compact`, `/permissions`, `/review`, `/diff`, `/share`, `/jobs`, `/background`, `/init`,
+  `/exit` - and each one
   maps to what that harness's protocol really offers: Codex `model/list` and
   `thread/compact/start`, Claude `list_models`, `set_model` and `set_permission_mode`,
   OpenCode `GET /api/model` and `/session/:id/summarize` plus share toggles. A command the protocol cannot
   express says so plainly instead of inventing an answer, and an unknown `/…` is refused
-  rather than sent to the model as a guess. `/models` comes back as a **tappable picker** -
+  rather than sent to the model as a guess. **What a particular server does not have is measured, not
+  version-guessed**: when both spellings of one command's route answer 404, that server stops offering it
+  in the composer (typed, it still explains itself) - so a v2 build whose share routes moved does not go
+  on advertising `/share`. `/models` comes back as a **tappable picker** -
   each row sends `/model <id>` for you, so no model id has to be copied out of a paragraph -
   a **Codex config profile** (`~/.codex/<name>.config.toml`) can be selected when starting a
   Codex session and is applied as the `-c` overrides `codex app-server` accepts, and answers
@@ -87,7 +171,22 @@ opening the laptop every time, I fire up ScreenLink to check in on those agents 
   rename it later; the **workspace folder is browsed on the
   server** with breadcrumbs, using the same file browser as the Files screen. Reconnecting a session
   reloads approvals and forms that were already pending on the server, so a dropped tunnel
-  does not silently park a turn. Claude interactive tools or dialogs this app cannot render
+  does not silently park a turn; on OpenCode it also re-reads the session's newest assistant
+  message, so the part of the answer produced while the app was disconnected is merged back
+  into the transcript instead of leaving a partial row marked as still streaming. Opening the
+  transcript on an already-live session performs the same read, so a turn that finished while
+  the screen was away is repaired without disconnecting first.
+  **Work the harness runs in the background is visible too**:
+  OpenCode keeps shells, subagents and code-mode jobs running after the turn that started them,
+  and ScreenLink shows them - a **Background work** card listing each job with its kind, state
+  and command, background shells appearing as their own live rows (they are reported outside
+  the tool call, on `session.shell.started/ended`), a running tool's `tool.progress` metadata
+  instead of silence, and the inbox events by which a background result reaches the agent.
+  `/jobs` re-reads the list, `/background` moves the blocking tools into background observation,
+  and a running job can be cancelled from the card. A child session's text is never merged into
+  the answer you are reading: every event is attributed to the session that owns it. The job
+  list route is marked *experimental* by OpenCode, so a server that has no such route says so
+  once and hides the card rather than failing the session. Claude interactive tools or dialogs this app cannot render
   are declined fail-closed instead of parking the turn, and OpenCode v2 forms the app cannot
   render are cancelled automatically with a transcript notice. The app never opens a PTY or
   scrapes a terminal for an agent. A foreground service owns the live transport, so the
@@ -203,8 +302,8 @@ Temurin 17.
   -Pscreenlink.releaseStorePassword=... \
   -Pscreenlink.releaseKeyAlias=... \
   -Pscreenlink.releaseKeyPassword=...
-./gradlew :app:testDebugUnitTest            # 1046 JVM tests (7 E2E tests skip unless configured)
-./gradlew :app:lint                         # 0 errors / 0 warnings, all variants
+./gradlew :app:testDebugUnitTest            # 1390 JVM tests (7 E2E tests skip unless configured)
+./gradlew :app:lint                         # 0 errors / 4 pre-existing warnings, all variants
 ./gradlew :app:connectedDebugAndroidTest    # on-device SSH + SFTP + screen lifecycle
 ```
 
@@ -256,6 +355,36 @@ ciphers only, and modern host-key/public-key algorithms only. A server that cann
 negotiate that policy is refused rather than silently downgraded; `ssh-rsa`, SHA-1
 key exchange, AES-CBC and 3DES are not offered.
 
+The policy is kept modern **and small**. `mlkem768x25519-sha256` - the post-quantum hybrid
+key exchange OpenSSH 9.x+ happily picks whenever a client offers it, and which jsch's own
+defaults do - is deliberately **not offered**, because its ML-KEM-768 pieces are 1088-byte
+keys and ciphertexts: offering it turns a ~250-byte key exchange into 1.3 KB+ packets, and
+VPN paths built for mobile links silently drop exactly those. On one real 1400-MTU tunnel
+that was the whole failure: ScreenLink's key-exchange segment (1 388 B) was retransmitted
+until the handshake gave up, while a client that never offered the hybrid algorithm put
+every segment under 700 B and connected over the same tunnel, at the same moment.
+
+The same limit applies to data, not just key exchange. A 1400-MTU tunnel drops the server's
+1.4 KiB TCP segments, and JSch's default channel advertises a 16 KiB max packet - so an
+OpenCode response or history page could stall the agent's SSH session even though the
+handshake had succeeded, and the port forward then disappeared under the app. ScreenLink
+advertises 768 bytes on every long-lived channel (terminal, SFTP, agent), and for the agent
+it also clamps the client's TCP MSS to 1024 before connect: the server then advertises and
+sends segments of ~984 bytes, so no 1.4 KiB segment can be generated at all. The agent's
+loopback forward adds 448-byte SSH packets with an 896-byte channel window as a second guard
+for kernels that coalesce small writes. The choice is per connection and can be
+overridden in **Settings > Network-aware SSH**: Automatic (the default), Always
+VPN-safe, or Never. Post-quantum SSH is offered only on Wi-Fi, where its larger
+handshake fits; mobile data keeps the smaller classical KEX.
+Since the
+server picks the KEX by **its own** preference, ranking the algorithm lower changes
+nothing - it has to be out of the offer. The cost is stated honestly: the global default
+uses curve25519 key agreement rather than post-quantum hybrid. A Wi-Fi agent session opts
+in per session, where the path has been measured to carry the 1.4 KB handshake; mobile
+data keeps the smaller classical KEX. To get PQ back on another path, give it the headroom
+first - clamp the tunnel (server tunnel interface MTU 1400, or an MSS clamp) so 1.5 KB
+handshake packets survive - then offer it there.
+
 Host keys are pinned per connection. Editing a connection's host or port clears the pin
 automatically, and the connection form has an explicit **Forget saved host key** action for
 the case where the address stayed the same but the machine behind it changed (a different
@@ -274,10 +403,13 @@ connect tells you whether the new address is being tried or is simply unreachabl
    terminal just **drag** to read Screen's real server-side history: a status row carries the
    **History** chip and, on the right, **Live** at the prompt or a **Live** pill that drops you
    back to it.
-5. **AI agents** - Home -> **AI agents** (or a connection -> **Open AI agents**). Pick the
+5. **AI agents** - the **AI agents** item in the bottom bar. That tab is the **history**: every
+   session this device has run, on **every server**, newest first, each row carrying a chip naming
+   the machine it ran on, with **Open** (or **Reconnect** when the transport is down), rename and
+   **Delete**. **New session** opens the setup on a screen of its own: pick the
    server, tap **Check server**, choose the workspace (absolute path or `~/project`), an
    optional model and a permission mode, then **Start session** on Codex, Claude Code or
-   OpenCode. Approval cards show the exact command, input, reason and suggested rules; answer
+   OpenCode. A connection's **Start a new AI session** lands there with that server already chosen. Approval cards show the exact command, input, reason and suggested rules; answer
    with **Allow once**, **Allow for session** or **Deny**. Codex and Claude questions render as a
    native form (options, multi-select, "Other" free text, masked secrets); OpenCode v2 forms
    add conditional fields, booleans, numbers, multi-selects and external auth links. Claude
@@ -285,8 +417,12 @@ connect tells you whether the new address is being tried or is simply unreachabl
    parking the turn, and other Claude interactive tools the app cannot render are denied
    fail-closed.
    The transcript and its session row survive leaving the screen. **Reconnect** resumes the
-   harness session where it supports it; **Delete** stops a live remote process and removes the
-   local transcript.
+   harness session where it supports it; on OpenCode it also re-reads the session's newest assistant
+   message, so an answer that completed while the app was disconnected reappears instead of staying a
+   partial row - matched by the **server's own message id**, never by comparing the host's clock with
+   the phone's, which is what used to lose that tail on a machine running a few seconds behind. The
+   same read runs when a transcript is opened on a session that never dropped. **Delete** stops a live
+   remote process and removes the local transcript.
 
 ## Known limits
 
