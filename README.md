@@ -14,6 +14,14 @@ keep running when the app, the network or the phone does not.
 |---|---|
 | <img src="screenshots/04-files-send-to-server.png" width="232" alt="File copies: Send to server with the remote folder listing"><br>Direction in one tap, the destination browsed by breadcrumb, nothing sent until **Send files**. | <img src="screenshots/05-add-ssh-key.png" width="232" alt="Add SSH key: PEM paste field with an optional passphrase"><br>A PEM pasted in with an optional passphrase; Keystore-encrypted and kept out of backups. |
 
+| AI agents | New agent session |
+|---|---|
+| <img src="screenshots/06-agents-history.png" width="232" alt="AI agents: session history with per-server chips"><br>Every session this device has run, newest first, each row naming its server and harness. | <img src="screenshots/07-new-agent-session.png" width="232" alt="New agent session: server checked, Codex, Claude Code and OpenCode detected"><br>The server checked: each harness reports **Installed** with its version and sign-in state. |
+
+| Approval card | Structured form |
+|---|---|
+| <img src="screenshots/08-agent-approval-card.png" width="232" alt="Agent transcript with an approval card"><br>The agent streams into the transcript; a command waits in an **approval card** — allow once, for the session, or deny. | <img src="screenshots/09-agent-structured-form.png" width="232" alt="Agent transcript with a structured question form"><br>A structured question renders natively: options, an **Other answer**, and Send answers. |
+
 > **Built with — and for — local LLMs.** ScreenLink was built using my local models together
 > with Codex, Claude and opencode, and it doubles as my phone's window into them: instead of
 > opening the laptop every time, I fire up ScreenLink to check in on those agents from anywhere
