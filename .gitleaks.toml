@@ -10,10 +10,13 @@
 #     test_rsa_pass       RSA, passphrase "pass123" - written in KeyValidationTest.kt
 #     test_rsa_pkcs1_enc  RSA, passphrase "keypass" - written in KeyValidationTest.kt
 #
-#   KeyValidationTest.kt, ConnectionRepositoryTest.kt, RoomKeystoreFunctionalTest.kt
-#     one-line stubs used to test rejection paths and persistence, e.g.
-#     "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----"
-#     The body is literally "abc" / "no". No key material at all.
+#   KeyValidationTest.kt, ConnectionRepositoryTest.kt, RoomKeystoreFunctionalTest.kt,
+#   SshKeyGeneratorTest.kt, FormStateRedactionTest.kt, ConnectionExporterTest.kt,
+#   KeyFormViewModelTest.kt
+#     one-line stubs and header literals used to test rejection paths, persistence,
+#     export and redaction, e.g. "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END ..."
+#     where the body is literally "abc" / "no" / "secret" / "FAKE" / "OLD". No key
+#     material at all.
 #
 # A passphrase published in the same repository protects nothing, none of these keys is
 # authorized on any host this project uses, and the androidTest copies never reach users
@@ -25,14 +28,17 @@
 # caught. If a test ever needs a realistic key, generate it at runtime instead of adding a
 # line here - BouncyCastle is already a dependency.
 #
-# keystore/sideload.p12 is deliberately NOT listed. It is a throwaway sideload signature
-# (password in app/build.gradle.kts, digest pinned in the release workflow) and a binary
-# PKCS#12 does not match the private-key rules anyway.
+#   keystore/sideload.p12
+#     the one deliberate signing-material exception: a throwaway sideload key whose
+#     password is published in app/build.gradle.kts and whose digest is pinned in the
+#     release workflow. Default gitleaks rules do not match a binary PKCS#12 anyway;
+#     the entry is belt-and-braces so no scanner (including the corporate one below)
+#     ever alerts on a file whose sensitivity is reviewed and accepted.
 #
 # Only the top-level [allowlist] section is read by the corporate scanner; [[rules]] and
 # [rules.allowlist] written here would be ignored.
 [allowlist]
-  description = "Throwaway SSH key fixtures and PEM stubs used by the tests"
+  description = "Throwaway SSH key fixtures, PEM stubs and the sideload keystore - all reviewed"
   paths = [
     '''app/src/test/resources/keys/test_ed25519$''',
     '''app/src/test/resources/keys/test_rsa_pass$''',
@@ -42,4 +48,9 @@
     '''app/src/test/java/com/sangiorgisrl/screenlink/ssh/KeyValidationTest\.kt$''',
     '''app/src/test/java/com/sangiorgisrl/screenlink/data/ConnectionRepositoryTest\.kt$''',
     '''app/src/androidTest/java/com/sangiorgisrl/screenlink/data/RoomKeystoreFunctionalTest\.kt$''',
+    '''app/src/test/java/com/sangiorgisrl/screenlink/ssh/SshKeyGeneratorTest\.kt$''',
+    '''app/src/test/java/com/sangiorgisrl/screenlink/ui/viewmodel/FormStateRedactionTest\.kt$''',
+    '''app/src/test/java/com/sangiorgisrl/screenlink/export/ConnectionExporterTest\.kt$''',
+    '''app/src/test/java/com/sangiorgisrl/screenlink/ui/viewmodel/KeyFormViewModelTest\.kt$''',
+    '''keystore/sideload\.p12$''',
   ]
