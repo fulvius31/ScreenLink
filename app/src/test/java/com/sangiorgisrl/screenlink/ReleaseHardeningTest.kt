@@ -229,8 +229,21 @@ class ReleaseHardeningTest {
                 "CI must install the build-tools used by the release checks",
             )
         }
-        assertTrue(release.contains("build-tools/36.0.0/apksigner"))
         assertTrue(release.contains("build-tools/36.0.0/aapt"))
+        // No signing key is checked in any more: each runner signs with AGP's own
+        // debug key, so there is no fixed certificate digest to pin. Guard the new
+        // invariant - a workflow that pins a digest or names a .p12 would mean a
+        // checked-in key is creeping back in.
+        for (workflow in listOf(ci, release)) {
+            assertFalse(
+                workflow.contains(".p12"),
+                "no workflow may name a checked-in keystore",
+            )
+            assertFalse(
+                workflow.contains("verify --print-certs"),
+                "there is no fixed certificate digest to pin any more",
+            )
+        }
     }
 
     @Test
