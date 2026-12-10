@@ -581,6 +581,135 @@ class AgentHarnessEndToEndTest {
         }
     }
 
+    @Test
+    fun `codex clear starts a replacement thread`(): Unit = runBlocking {
+        val harnessEvents = CopyOnWriteArrayList<AgentEvent>()
+        val ssh = SshClient()
+        val session = connectSession()
+        val adapter = CodexAppServerAdapter(
+            ssh,
+            session,
+            agent(AgentHarness.CODEX),
+            AgentEventSink(capacity = 1024, tag = "codex-clear-e2e"),
+        )
+        val collector = launch {
+            adapter.events.collect { harnessEvents += it }
+        }
+        try {
+            withTimeout(60_000) {
+                adapter.connect()
+                awaitEvent(harnessEvents, "Codex session start") {
+                    it is AgentEvent.SessionStarted && it.remoteSessionId == "thread_mock"
+                }
+                // `sessionStartSource: "clear"` is the app-server's own marker
+                // for a cleared conversation; the mock answers with a new id.
+                adapter.runCommand("clear", "")
+                awaitEvent(harnessEvents, "Codex replacement thread") {
+                    it is AgentEvent.SessionStarted && it.remoteSessionId == "thread_mock_cleared"
+                }
+                assertEquals("thread_mock_cleared", adapter.remoteSessionId)
+            }
+        } finally {
+            runCatching { adapter.terminateRemote() }
+            adapter.close()
+            collector.cancel()
+            session.disconnect()
+        }
+    }
+
+    @Test
+    fun `claude clear is forwarded and answered with conversation_reset`(): Unit = runBlocking {
+        File(claudeState).delete()
+        val harnessEvents = CopyOnWriteArrayList<AgentEvent>()
+        val ssh = SshClient()
+        val session = connectSession()
+        val adapter = ClaudeStreamJsonAdapter(
+            ssh,
+            session,
+            agent(AgentHarness.CLAUDE),
+            AgentEventSink(capacity = 1024, tag = "claude-clear-e2e"),
+        )
+        val collector = launch {
+            adapter.events.collect { harnessEvents += it }
+        }
+        try {
+            withTimeout(60_000) {
+                adapter.connect()
+                adapter.sendPrompt("hello")
+                awaitEvent(harnessEvents, "Claude session start") {
+                    it is AgentEvent.SessionStarted && it.remoteSessionId == "session_mock"
+                }
+                // /clear is a prompt line to Claude's own input processor; the
+                // CLI retires the session id and announces the reset itself.
+                adapter.sendPrompt("/clear")
+                awaitEvent(harnessEvents, "Claude conversation reset notice") {
+                    it is AgentEvent.Status && it.kind == AgentStatusKind.SLASH_CLEARED
+                }
+                awaitEvent(harnessEvents, "Claude rotated session id") {
+                    it is AgentEvent.SessionStarted &&
+                        it.remoteSessionId == "session_mock_cleared"
+                }
+                val clearState = awaitState(claudeState) { state ->
+                    state.optJSONArray("clears")?.length()?.let { it > 0 } == true
+                }
+                assertNotNull(clearState)
+            }
+        } finally {
+            runCatching { adapter.terminateRemote() }
+            adapter.close()
+            collector.cancel()
+            session.disconnect()
+        }
+    }
+
+    @Test
+    fun `opencode clear creates a replacement session and follows its stream`(): Unit = runBlocking {
+        File(openCodeState).delete()
+        val harnessEvents = CopyOnWriteArrayList<AgentEvent>()
+        val ssh = SshClient()
+        val session = connectSession()
+        val adapter = OpenCodeAdapter(
+            ssh,
+            session,
+            agent(AgentHarness.OPENCODE),
+            AgentEventSink(capacity = 1024, tag = "opencode-clear-e2e"),
+        )
+        val collector = launch {
+            adapter.events.collect { harnessEvents += it }
+        }
+        try {
+            withTimeout(90_000) {
+                adapter.connect()
+                awaitEvent(harnessEvents, "OpenCode session start") {
+                    it is AgentEvent.SessionStarted && it.remoteSessionId == "ses_mock"
+                }
+                // The TUI's /clear is /new: POST /api/session starts the
+                // replacement, and the SSE filter must follow the new id.
+                adapter.runCommand("clear", "")
+                awaitEvent(harnessEvents, "OpenCode replacement session") {
+                    it is AgentEvent.SessionStarted &&
+                        it.remoteSessionId == "ses_mock_clear_2"
+                }
+                assertEquals("ses_mock_clear_2", adapter.remoteSessionId)
+                val createState = awaitState(openCodeState) { state ->
+                    state.optJSONArray("session_creates")?.length() == 2
+                }
+                assertNotNull(createState)
+
+                adapter.sendPrompt("after clear")
+                awaitEvent(harnessEvents, "OpenCode answer in the replacement session") {
+                    it is AgentEvent.AssistantDelta &&
+                        it.text.contains("Hello from OpenCode mock")
+                }
+            }
+        } finally {
+            runCatching { adapter.terminateRemote() }
+            adapter.close()
+            collector.cancel()
+            session.disconnect()
+        }
+    }
+
     private fun agent(
         harness: AgentHarness,
         remoteSessionId: String? = null,

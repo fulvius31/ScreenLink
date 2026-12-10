@@ -59,6 +59,30 @@ class CodexAppServerProtocolTest {
     }
 
     @Test
+    fun `thread start marks a cleared conversation only when asked`() {
+        val clear = JSONObject(
+            CodexAppServerProtocol.threadStartRequest(
+                id = 2,
+                model = null,
+                workspace = "/srv/app",
+                permissionMode = AgentPermissionMode.ASK,
+                sessionStartSource = "clear",
+            )
+        ).getJSONObject("params")
+        assertEquals("clear", clear.getString("sessionStartSource"))
+
+        val ordinary = JSONObject(
+            CodexAppServerProtocol.threadStartRequest(
+                id = 3,
+                model = null,
+                workspace = "/srv/app",
+                permissionMode = AgentPermissionMode.ASK,
+            )
+        ).getJSONObject("params")
+        assertFalse(ordinary.has("sessionStartSource"))
+    }
+
+    @Test
     fun `turn start carries the model and effort overrides only when set`() {
         val withOverrides = JSONObject(
             CodexAppServerProtocol.turnStartRequest(

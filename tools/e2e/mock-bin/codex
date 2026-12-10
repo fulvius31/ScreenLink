@@ -38,12 +38,16 @@ def main():
         elif method == "initialized":
             pass
         elif method == "thread/start":
+            # A clear is a replacement thread, not a deletion: app-server is told
+            # why through `sessionStartSource` and answers with a new thread id.
+            thread_id = "thread_mock_cleared" \
+                if params.get("sessionStartSource") == "clear" else "thread_mock"
             send({"id": rid, "result": {"thread": {
-                "id": "thread_mock", "model": "mock-model", "cwd": params.get("cwd"),
+                "id": thread_id, "model": "mock-model", "cwd": params.get("cwd"),
                 "status": {"type": "idle"},
             }}})
             send({"method": "thread/started", "params": {"thread": {
-                "id": "thread_mock", "model": "mock-model",
+                "id": thread_id, "model": "mock-model",
             }}})
         elif method == "thread/resume":
             thread_id = params.get("threadId") or "thread_mock"

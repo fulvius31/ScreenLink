@@ -854,6 +854,7 @@
     <string name="agent_slash_unsupported">%1$s is not available over this harness\'s machine protocol.</string>
     <string name="agent_slash_unsupported_short">not available here</string>
     <string name="agent_slash_model_switched">Model switched to %1$s</string>
+    <string name="agent_slash_cleared">Conversation cleared; the next prompt starts fresh.</string>
     <string name="agent_slash_mode_switched">Permission mode switched to %1$s</string>
     <string name="agent_slash_share_link">Share link: %1$s</string>
     <string name="agent_slash_diff_count">OpenCode reported %1$s changed file(s) for this session</string>
@@ -898,7 +899,7 @@
     <string name="agent_cmd_share">Create a share link for this session</string>
     <string name="agent_cmd_unshare">Remove the share link</string>
     <string name="agent_cmd_init">Generate CLAUDE.md for this project</string>
-    <string name="agent_cmd_clear">Clear the conversation (start a new session instead)</string>
+    <string name="agent_cmd_clear">Clear the conversation context; the next prompt starts fresh</string>
     <string name="agent_cmd_new">Start a new conversation (create a session from the Agents screen)</string>
     <string name="agent_cmd_undo">Undo the last change</string>
     <string name="agent_cmd_mcp">Manage MCP servers</string>

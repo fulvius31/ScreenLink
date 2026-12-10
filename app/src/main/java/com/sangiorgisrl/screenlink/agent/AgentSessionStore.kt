@@ -489,6 +489,13 @@ class AgentSessionStore(
                         }
                     }
                 )
+                if (command.name == "clear") {
+                    // A cleared conversation retires its approval requests; their
+                    // cards can no longer be answered. The confirmation itself is
+                    // the harness's own (Claude emits `conversation_reset`), so
+                    // this app does not claim the reset before it happens.
+                    clearPendingApprovals(sessionId)
+                }
             }
             SlashAction.REMOTE -> {
                 val handle = live[sessionId] ?: throw AgentException(noLiveMessage())
@@ -558,6 +565,28 @@ class AgentSessionStore(
                     return SlashOutcome.HANDLED
                 }
                 handle.runCommand(command.name, invocation.args)
+                if (command.name == "clear") {
+                    // Codex and OpenCode answered with a replacement session (the
+                    // adapter emitted SessionStarted, which the metadata reducer
+                    // has already adopted). Old approvals died with the old
+                    // conversation, and the transcript gets one localized notice.
+                    clearPendingApprovals(sessionId)
+                    if (session.harness == AgentHarness.OPENCODE &&
+                        session.thinkingEffort != AgentThinkingEffort.DEFAULT
+                    ) {
+                        // The replacement session is created with the plain model
+                        // ref, so the effort variant is gone; the stored level must
+                        // not keep claiming a setting the session no longer runs.
+                        setThinkingEffort(sessionId, AgentThinkingEffort.DEFAULT)
+                    }
+                    appendEvent(
+                        sessionId,
+                        AgentEvent.Status(
+                            text = appContext.getString(R.string.agent_slash_cleared),
+                            kind = AgentStatusKind.SLASH_CLEARED,
+                        ),
+                    )
+                }
                 // The adapter proved the harness accepted the change, so the
                 // metadata (used for reconnect and the details row) follows.
                 if (command.name == "model" && invocation.args.isNotBlank()) {

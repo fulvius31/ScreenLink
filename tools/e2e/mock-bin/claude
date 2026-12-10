@@ -37,7 +37,7 @@ def response(request_id, response):
         },
     }
 
-def final_frames(text):
+def final_frames(text, session_id="session_mock"):
     send({"type": "stream_event", "event": {"type": "message_start"}})
     send({"type": "stream_event", "event": {
         "type": "content_block_delta", "index": 0,
@@ -47,10 +47,10 @@ def final_frames(text):
         "role": "assistant",
         "content": [{"type": "text", "text": text}],
         "model": "mock-model",
-        "session_id": "session_mock",
+        "session_id": session_id,
     }})
     send({"type": "result", "subtype": "success", "is_error": False,
-          "session_id": "session_mock", "result": text,
+          "session_id": session_id, "result": text,
           "usage": {"input_tokens": 10, "output_tokens": 5}})
 
 def main():
@@ -65,6 +65,7 @@ def main():
         return 1
     reset_state()
     pending_control = None
+    session_id = "session_mock"
     for raw in sys.stdin:
         raw = raw.strip()
         if not raw:
@@ -135,18 +136,31 @@ def main():
             if resp.get("request_id") == pending_control:
                 record("control_responses", resp.get("response") or {})
                 pending_control = None
-                final_frames("Hello from Claude mock")
+                final_frames("Hello from Claude mock", session_id)
         elif mtype == "user":
             record("prompts", msg)
-            send({"type": "system", "subtype": "init", "session_id": "session_mock",
-                  "model": "mock-model", "cwd": "/srv/mock-project", "tools": ["Bash", "AskUserQuestion"]})
-            send({"type": "user", "message": msg.get("message"),
-                  "session_id": "session_mock", "parent_tool_use_id": None, "isReplay": True})
             text = ""
             content = (msg.get("message") or {}).get("content") or []
             for block in content:
                 if isinstance(block, dict) and block.get("type") == "text":
                     text += block.get("text") or ""
+            if text.strip() == "/clear":
+                # The SDK dispatches /clear as a prompt line. The CLI retires the
+                # old session id with a conversation_reset frame, then re-inits
+                # with a new one; both ids get real transcript files on disk.
+                record("clears", msg)
+                send({"type": "conversation_reset", "session_id": session_id,
+                      "new_conversation_id": "conv_mock_cleared",
+                      "trigger": "clear"})
+                session_id = "session_mock_cleared"
+                send({"type": "system", "subtype": "init", "session_id": session_id,
+                      "model": "mock-model", "cwd": "/srv/mock-project",
+                      "tools": ["Bash", "AskUserQuestion"]})
+                continue
+            send({"type": "system", "subtype": "init", "session_id": session_id,
+                  "model": "mock-model", "cwd": "/srv/mock-project", "tools": ["Bash", "AskUserQuestion"]})
+            send({"type": "user", "message": msg.get("message"),
+                  "session_id": session_id, "parent_tool_use_id": None, "isReplay": True})
             if "question" in text.lower():
                 send({"type": "control_request", "request_id": "q-1", "request": {
                     "subtype": "can_use_tool",
@@ -180,7 +194,7 @@ def main():
                 }})
                 pending_control = "perm-1"
             else:
-                final_frames("Hello from Claude mock")
+                final_frames("Hello from Claude mock", session_id)
     return 0
 
 if __name__ == "__main__":

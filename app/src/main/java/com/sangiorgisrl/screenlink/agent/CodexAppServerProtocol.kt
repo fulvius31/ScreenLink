@@ -67,6 +67,12 @@ object CodexAppServerProtocol {
         model: String?,
         workspace: String,
         permissionMode: AgentPermissionMode,
+        /**
+         * `sessionStartSource: "clear"` tells app-server this thread replaces a
+         * cleared conversation (SessionStart hooks see `source: "clear"`), which
+         * is exactly `/clear`. Omitted for an ordinary startup.
+         */
+        sessionStartSource: String? = null,
     ): String = JSONObject().apply {
         put("id", id)
         put("method", "thread/start")
@@ -78,6 +84,7 @@ object CodexAppServerProtocol {
             // for a weaker policy than the selected mode.
             put("approvalPolicy", approvalPolicy(permissionMode))
             put("sandbox", sandboxMode(permissionMode))
+            if (!sessionStartSource.isNullOrBlank()) put("sessionStartSource", sessionStartSource)
         })
     }.toString()
 

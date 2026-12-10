@@ -19,10 +19,12 @@ in its own GNU Screen session on the server**, so a dropped SSH tunnel, a phone 
 or closing the app never kills it or the turn in flight: reconnecting re-attaches to the
 same process and the transcript keeps going (deleting the session is what ends it). The
 composer completes **slash commands** - `/help`, `/status`, `/usage`, `/models`, `/model`,
-`/compact`, `/permissions`, `/review`, `/diff`, `/share`, `/jobs`, `/background`, `/init`,
-`/exit` - and each one maps to what that harness's protocol really offers: Codex `model/list` and
-`thread/compact/start`, Claude `list_models`, `set_model` and `set_permission_mode`,
-OpenCode `GET /api/model` and `/session/:id/summarize` plus share toggles. A command the protocol cannot
+`/compact`, `/clear`, `/permissions`, `/review`, `/diff`, `/share`, `/jobs`, `/background`,
+`/init`, `/exit` - and each one maps to what that harness's protocol really offers: Codex
+`model/list`, `thread/compact/start` and `thread/start` with `sessionStartSource: "clear"`,
+Claude `list_models`, `set_model` and `set_permission_mode` (its own processor runs `/clear`
+and answers with `conversation_reset`), OpenCode `GET /api/model`, `/session/:id/summarize`,
+share toggles and a replacement `POST /api/session` for `/clear`. A command the protocol cannot
 express says so plainly instead of inventing an answer, and an unknown `/…` is refused
 rather than sent to the model as a guess. **What a particular server does not have is measured, not
 version-guessed**: when both spellings of one command's route answer 404, that server stops offering it

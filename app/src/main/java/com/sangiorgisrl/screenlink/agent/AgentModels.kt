@@ -438,6 +438,7 @@ enum class AgentStatusKind(@StringRes val textRes: Int) {
     SLASH_UNSUPPORTED(R.string.agent_slash_unsupported),
     SLASH_MODEL_SWITCHED(R.string.agent_slash_model_switched),
     SLASH_EFFORT_SWITCHED(R.string.agent_slash_effort_switched),
+    SLASH_CLEARED(R.string.agent_slash_cleared),
     SLASH_MODE_SWITCHED(R.string.agent_slash_mode_switched),
     SLASH_SHARE_LINK(R.string.agent_slash_share_link),
     SLASH_DIFF_COUNT(R.string.agent_slash_diff_count),

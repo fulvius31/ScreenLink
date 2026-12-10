@@ -852,6 +852,7 @@
     <string name="agent_slash_unsupported">%1$s no está disponible en el protocolo de máquina de este agente.</string>
     <string name="agent_slash_unsupported_short">no disponible aquí</string>
     <string name="agent_slash_model_switched">Modelo cambiado a %1$s</string>
+    <string name="agent_slash_cleared">Conversación borrada; el próximo mensaje empieza de cero.</string>
     <string name="agent_slash_mode_switched">Modo de permisos cambiado a %1$s</string>
     <string name="agent_slash_share_link">Enlace para compartir: %1$s</string>
     <string name="agent_slash_diff_count">OpenCode ha registrado %1$s archivo(s) modificados en esta sesión</string>
@@ -896,7 +897,7 @@
     <string name="agent_cmd_share">Crea un enlace para compartir esta sesión</string>
     <string name="agent_cmd_unshare">Elimina el enlace para compartir</string>
     <string name="agent_cmd_init">Genera CLAUDE.md para este proyecto</string>
-    <string name="agent_cmd_clear">Borra la conversación (crea una sesión nueva en su lugar)</string>
+    <string name="agent_cmd_clear">Borra el contexto de la conversación; el próximo mensaje empieza de cero</string>
     <string name="agent_cmd_new">Inicia una conversación nueva (crea una sesión desde Agentes)</string>
     <string name="agent_cmd_undo">Deshace el último cambio</string>
     <string name="agent_cmd_mcp">Gestiona servidores MCP</string>

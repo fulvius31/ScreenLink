@@ -501,4 +501,35 @@ class ClaudeStreamJsonProtocolTest {
         assertEquals(10L, finished.usage!!.contextTokens)
         assertNull(finished.usage!!.contextWindow)
     }
+
+    @Test
+    fun `conversation reset announces the clear and rotates the session id`() {
+        val state = ClaudeStreamJsonProtocol.State()
+        parse(
+            """{"type":"system","subtype":"init","session_id":"session-a","model":"m"}""",
+            state,
+        )
+        val reset = parse(
+            """
+            {"type":"conversation_reset","session_id":"session-a",
+             "new_conversation_id":"conv-b","trigger":"clear"}
+            """.trimIndent(),
+            state,
+        )
+        assertEquals(
+            listOf(AgentStatusKind.SLASH_CLEARED),
+            reset.filterIsInstance<AgentEvent.Status>().map { it.kind },
+        )
+        // The old id rides the reset frame; the replacement arrives on the next
+        // init, and the adapter must adopt it or later prompts go to a dead session.
+        val next = parse(
+            """{"type":"system","subtype":"init","session_id":"session-b","model":"m"}""",
+            state,
+        )
+        assertEquals(
+            "session-b",
+            (next.single() as AgentEvent.SessionStarted).remoteSessionId,
+        )
+        assertEquals("session-b", state.sessionId)
+    }
 }

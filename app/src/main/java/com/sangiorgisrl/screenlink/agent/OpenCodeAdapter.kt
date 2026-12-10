@@ -55,6 +55,8 @@ class OpenCodeAdapter(
     @Volatile private var client: OpenCodeHttpClient? = null
     @Volatile private var version: OpenCodeApiVersion? = null
     @Volatile private var sessionId: String? = agent.remoteSessionId
+    /** The resolved remote directory, kept so `/clear` can create its replacement. */
+    @Volatile private var remoteWorkspace: String? = null
     @Volatile private var connected = false
     /** Updated by `/model`; v1 carries it on each prompt, v2 switches the session. */
     @Volatile private var currentModel: String? = agent.model
@@ -127,6 +129,7 @@ class OpenCodeAdapter(
             )
         }
         val workspace = resolved.stdout.trim()
+        remoteWorkspace = workspace
         val remote = AgentBinaryResolver.resolveOrThrow(ssh, sshSession, agent.harness)
         val started = OpenCodeServerProcess(
             ssh,
@@ -685,6 +688,42 @@ class OpenCodeAdapter(
                     )
                 http.request("POST", path, null)
                 refreshJobs(http, apiVersion, id, announceEmpty = true)
+            }
+            "clear" -> {
+                // The TUI makes /clear an alias of /new, and the machine
+                // equivalent is a replacement session on the same server: v2
+                // creates it with POST /api/session, v1 with POST /session. The
+                // old session is left on disk, not deleted; ScreenLink simply
+                // stops listening to it, because the SSE filter follows sessionId.
+                val dir = remoteWorkspace
+                    ?: throw AgentException("OpenCode workspace is not resolved")
+                val response = http.request(
+                    "POST",
+                    OpenCodeProtocol.createSessionPath(apiVersion),
+                    OpenCodeProtocol.createSessionBody(
+                        apiVersion,
+                        title = agent.title,
+                        workspace = dir,
+                        permissionMode = agent.permissionMode,
+                        model = currentModel ?: agent.model,
+                    ),
+                )
+                val opened = OpenCodeProtocol.sessionIdFromCreateResponse(apiVersion, response)
+                    ?: throw AgentException("OpenCode did not return a session id")
+                sessionId = opened
+                // The old session's pending forms and per-turn token state
+                // belong to the conversation that just ended.
+                pendingForms.clear()
+                turnUsage.reset()
+                lastHistorySnapshot = null
+                sink.offer(
+                    AgentEvent.SessionStarted(
+                        remoteSessionId = opened,
+                        model = OpenCodeProtocol.sessionModelFromResponse(apiVersion, response)
+                            ?: currentModel
+                            ?: agent.model,
+                    )
+                )
             }
             else -> throw AgentException("OpenCode does not support the /$name command")
         }

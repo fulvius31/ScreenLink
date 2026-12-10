@@ -83,6 +83,9 @@ class SlashCommandsTest {
         // real app-server call rather than forwarded text.
         assertEquals(SlashAction.REMOTE, SlashCommands.resolve(harness, "effort")?.action)
         assertEquals(SlashAction.REMOTE, SlashCommands.resolve(harness, "review")?.action)
+        // thread/start accepts `sessionStartSource: "clear"`, which starts a
+        // replacement thread with empty history.
+        assertEquals(SlashAction.REMOTE, SlashCommands.resolve(harness, "clear")?.action)
         // The app-server has no diff, share or permission-mode call.
         assertEquals(SlashAction.UNSUPPORTED, SlashCommands.resolve(harness, "diff")?.action)
         assertNull(SlashCommands.resolve(harness, "share"))
@@ -105,6 +108,9 @@ class SlashCommandsTest {
         // Claude Code implements /effort in its own input processor the way it
         // does /compact, so the raw line is the machine instruction.
         assertEquals(SlashAction.FORWARD, SlashCommands.resolve(harness, "effort")?.action)
+        // /clear is dispatchable through the SDK (Claude Code 2.1.117+) as a
+        // prompt line; the CLI answers with `conversation_reset`.
+        assertEquals(SlashAction.FORWARD, SlashCommands.resolve(harness, "clear")?.action)
         assertNull(SlashCommands.resolve(harness, "review"))
         assertNull(SlashCommands.resolve(harness, "share"))
         assertNull(SlashCommands.resolve(harness, "diff"))
@@ -126,6 +132,9 @@ class SlashCommandsTest {
         // /effort is a real protocol call. The adapter refuses a level the
         // model does not offer; it never lands in routeMisses.
         assertEquals(SlashAction.REMOTE, SlashCommands.resolve(harness, "effort")?.action)
+        // The TUI's /clear is an alias of /new; the machine equivalent is a
+        // replacement session through POST /api/session (v2) or /session (v1).
+        assertEquals(SlashAction.REMOTE, SlashCommands.resolve(harness, "clear")?.action)
     }
 
     @Test
@@ -195,11 +204,11 @@ class SlashCommandsTest {
         val codex = SlashCommands.forHarness(AgentHarness.CODEX)
         assertEquals(
             SlashAction.UNSUPPORTED,
-            codex.first { it.name == "clear" }.action,
+            codex.first { it.name == "mcp" }.action,
         )
         assertEquals(
             SlashAction.UNSUPPORTED,
-            codex.first { it.name == "mcp" }.action,
+            codex.first { it.name == "permissions" }.action,
         )
         // A command this CLI does not have at all is absent, not unsupported.
         assertTrue(codex.none { it.name == "share" })
@@ -209,11 +218,12 @@ class SlashCommandsTest {
     fun `autocomplete hides commands this harness cannot run`() {
         val claude = SlashCommands.autocomplete(AgentHarness.CLAUDE, "/")
         assertTrue(claude.any { it.name == "permissions" })
-        assertTrue(claude.none { it.name == "clear" })
+        assertTrue(claude.any { it.name == "clear" })
         assertTrue(claude.none { it.name == "mcp" })
 
         val openCode = SlashCommands.autocomplete(AgentHarness.OPENCODE, "/")
         assertTrue(openCode.any { it.name == "share" })
+        assertTrue(openCode.any { it.name == "clear" })
         assertTrue(openCode.none { it.name == "init" })
     }
 

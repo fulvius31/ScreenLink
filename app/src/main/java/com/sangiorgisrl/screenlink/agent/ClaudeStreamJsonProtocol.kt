@@ -268,6 +268,19 @@ object ClaudeStreamJsonProtocol {
                 )
             }
             "control_response", "keep_alive" -> emptyList()
+            "conversation_reset" -> {
+                // Emitted when Claude resets mid-stream, e.g. a forwarded /clear.
+                // The old session id rides this frame and the replacement arrives
+                // in the next system/init; `trigger` is informational and absent
+                // on older CLIs, but every reset frame means the context was
+                // discarded, so it is always safe to announce.
+                listOf(
+                    AgentEvent.Status(
+                        text = "Claude cleared the conversation",
+                        kind = AgentStatusKind.SLASH_CLEARED,
+                    )
+                )
+            }
             else -> emptyList()
         }
     }

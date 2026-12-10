@@ -129,6 +129,8 @@ SSE_CLIENTS = []
 def default_state():
     return {
         "sessions": {SESSION_ID: {"id": SESSION_ID, "model": {"providerID": "mock", "id": "mock"}}},
+        "current_session": SESSION_ID,
+        "session_creates": [],
         "pending_permissions": [PENDING_PERMISSION],
         "pending_forms": [FORM_HYDRATED, FORM_RECONNECT],
         "live_emitted": False,
@@ -208,6 +210,42 @@ def session_model():
         return session.get("model") or {"providerID": "mock", "id": "mock"}
 
 
+def current_session_id():
+    with STATE_LOCK:
+        return load_state_unlocked().get("current_session") or SESSION_ID
+
+
+def create_session(payload):
+    """Rotate the current session, as POST /api/session does on a real server."""
+    def apply(state):
+        creates = state.setdefault("session_creates", [])
+        creates.append(payload)
+        # The first session keeps the id the rest of this mock is written
+        # against, so a plain connect still reads `ses_mock`; every later
+        # create is the replacement a /clear gets.
+        new_id = SESSION_ID if len(creates) == 1 else f"ses_mock_clear_{len(creates)}"
+        state["current_session"] = new_id
+        state.setdefault("sessions", {})[new_id] = {
+            "id": new_id,
+            "model": payload.get("model") or {"providerID": "mock", "id": "mock"},
+        }
+        return new_id
+
+    return mutate(apply)
+
+
+def normalize_session_path(path):
+    """Map a rotated id back onto the canonical routes this mock implements."""
+    for prefix in ("/api/session/", "/session/"):
+        if path.startswith(prefix):
+            rest = path[len(prefix):]
+            if rest:
+                session_id, _, suffix = rest.partition("/")
+                if session_id != SESSION_ID:
+                    return prefix + SESSION_ID + ("/" + suffix if suffix else "")
+    return path
+
+
 def sse_write(wfile, event):
     payload = ("data: " + json.dumps(event) + "\n\n").encode("utf-8")
     with SSE_LOCK:
@@ -254,6 +292,7 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             return
         path = self.path.split("?")[0]
+        path = normalize_session_path(path)
         if path == "/api/info":
             self.send_json({"data": {"version": "mock"}})
         elif path == "/session":
@@ -271,7 +310,7 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.flush()
         elif path == "/api/session/ses_mock":
             self.send_json({"data": {
-                "id": SESSION_ID,
+                "id": current_session_id(),
                 "model": session_model(),
             }})
         elif path == "/api/session/ses_mock/permission":
@@ -391,23 +430,25 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             payload = {}
         path = self.path.split("?")[0]
+        path = normalize_session_path(path)
         if path == "/api/session":
-            self.send_json({"data": {"id": SESSION_ID}})
+            self.send_json({"data": {"id": create_session(payload)}})
         elif path == "/api/session/ses_mock/model":
             record("model_switches", payload)
             self.send_json({})
         elif path == "/api/session/ses_mock/prompt":
             record("prompts", payload)
+            live_id = current_session_id()
             sse_broadcast({"type": "session.execution.started",
-                           "data": {"sessionID": SESSION_ID}})
+                           "data": {"sessionID": live_id}})
             sse_broadcast({"type": "session.text.delta",
-                           "data": {"sessionID": SESSION_ID,
+                           "data": {"sessionID": live_id,
                                     "delta": "Hello from OpenCode mock"}})
             sse_broadcast({"type": "session.text.ended",
-                           "data": {"sessionID": SESSION_ID,
+                           "data": {"sessionID": live_id,
                                     "text": "Hello from OpenCode mock"}})
             sse_broadcast({"type": "session.execution.succeeded",
-                           "data": {"sessionID": SESSION_ID}})
+                           "data": {"sessionID": live_id}})
             self.send_json({})
         elif path.startswith("/api/session/ses_mock/form/") and path.endswith("/reply"):
             form_id = path.split("/")[-2]

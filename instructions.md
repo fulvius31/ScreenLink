@@ -48,7 +48,7 @@ JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 ./gradlew \
   :app:testDebugUnitTest :app:lint :app:assembleRelease :app:assembleDebug
 ```
 
-The normal gate runs 1391 JVM tests and skips 7 opt-in E2E tests unless the E2E environment is
+The normal gate runs 1396 JVM tests and skips 10 opt-in E2E tests unless the E2E environment is
 configured. Keep the README badge and the test-count line in `docs/building.md` in sync if the
 count changes.
 
@@ -184,6 +184,13 @@ they cannot disagree.
   the terminal" - a headless ScreenLink session has no terminal to free - so it is `UNSUPPORTED`
   rather than forwarded to something that cannot act on it. Codex knows neither word, so it is
   not offered either.
+- `/clear` is a real call on all three: Codex `thread/start` with `sessionStartSource: "clear"`
+  (a replacement thread, refused while a turn is in flight because that turn belongs to the old
+  one), OpenCode `POST /api/session` (v2) or `/session` (v1) - the TUI's `/clear` is an alias of
+  `/new` - and Claude `FORWARD`, because its SDK dispatches `/clear` as a prompt line and answers
+  with a `conversation_reset` frame that rotates the session id. The store resolves approval cards
+  that belonged to the retired conversation; only Codex/OpenCode get a ScreenLink "cleared" notice
+  because only they answer synchronously - Claude's own reset frame is the confirmation.
 
 ### OpenCode HTTP rules
 
@@ -895,9 +902,9 @@ a terminal result; the E2E suite does not require successful model authenticatio
 
 ## Last verified gate
 
-On 2026-12-05:
+On 2026-12-10:
 
-- 1246 JVM tests, 0 failures, 7 skipped opt-in E2E tests.
+- 1396 JVM tests, 0 failures, 10 skipped opt-in E2E tests.
 - Lint: 0 errors, 3 pre-existing `PluralsCandidate` advisories in `strings.xml` (no new advisories).
 - Debug and release APKs built.
 - The network-follow fix (Wi-Fi/5G and VPN handovers) is covered by `NetworkPathTest`,
@@ -905,8 +912,9 @@ On 2026-12-05:
   the handover itself (Android re-binding a socket, a VPN re-establishing its route, a per-app VPN
   list excluding this app) is only observable on a device, so a phone walk is the remaining manual
   check.
-- Local E2E with mocks: green in this pass (4/4), now including `/compact` and `/btw` against
-  the OpenCode mock. The Codex disconnect/re-attach test had failed
+- Local E2E with mocks: green in this pass (7/7), now including `/compact`, `/btw` and `/clear`
+  against the OpenCode mock, `/clear` against the Codex mock, and a forwarded `/clear` answered
+  with `conversation_reset` by the Claude mock. The Codex disconnect/re-attach test had failed
   roughly a third of the time before the leftover pipe reader was fixed (`attachPipes` generation
   handshake); it passed 8/8 in the 2026-12-02 pass. The `--real` harness smoke suite was not
   re-run in this pass.
@@ -928,6 +936,16 @@ On 2026-12-05:
   plus a child session's text that must not leak. JVM coverage: `OpenCodeBackgroundTest`, timeline
   snapshot/sanitisation, codec round-trip, status-policy neutrality, the command matrix, and four
   new assertions inside the OpenCode E2E test (which ran 4/4, not skipped).
+- Added in this pass: **`/clear` is available on all three harnesses**, mapped to what each
+  machine protocol can express: Codex `thread/start` with `sessionStartSource: "clear"` (refused
+  while a turn is in flight, because that turn belongs to the retired thread), OpenCode
+  `POST /api/session` (v2) / `/session` (v1) as the TUI's `/clear` = `/new`, and Claude
+  `FORWARD` as a prompt line whose `conversation_reset` frame rotates the session id. The store
+  resolves approvals that belonged to the cleared conversation; Codex/OpenCode answer
+  synchronously and get a localized notice, while Claude's own reset frame is the confirmation.
+  JVM coverage: the command matrix, autocomplete visibility, `threadStartRequest`'s optional
+  `sessionStartSource`, the `conversation_reset` parser (notice + rotated id), and three new
+  mock E2E tests (7/7 green locally, none skipped).
 - Added in this pass, first half: a **Material 3 bottom navigation bar** for the four app-level
   screens with live badges, and Home's permanent "AI agents" card removed in favour of it.
   JVM coverage: `AppBottomBarTest` (route-to-item mapping including the transcript sharing the

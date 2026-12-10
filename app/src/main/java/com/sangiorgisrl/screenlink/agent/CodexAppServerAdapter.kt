@@ -397,6 +397,48 @@ class CodexAppServerAdapter(
                     throw AgentException("Codex could not start the review: ${errorText(response)}")
                 }
             }
+            "clear" -> {
+                // A replacement thread, not a deletion: app-server starts a fresh
+                // conversation with the same workspace and policy, and the
+                // `sessionStartSource: "clear"` marker tells SessionStart hooks
+                // why. A turn in flight belongs to the old thread; clearing under
+                // it would strand its events, so refuse until it is stopped.
+                val snapshot = turns.snapshot()
+                if (snapshot.active) {
+                    throw AgentException("Codex is running a turn; use /stop before /clear")
+                }
+                val requestId = ids.next()
+                val response = request(
+                    CodexAppServerProtocol.threadStartRequest(
+                        requestId,
+                        currentModel,
+                        resolveWorkspace(),
+                        agent.permissionMode,
+                        sessionStartSource = "clear",
+                    ),
+                    requestId.toString(),
+                    REQUEST_TIMEOUT_MS,
+                )
+                if (response.has("error")) {
+                    throw AgentException("Codex could not clear the conversation: ${errorText(response)}")
+                }
+                val opened = CodexAppServerProtocol.threadIdFromResult(response)
+                    ?: throw AgentException("Codex did not return a thread id")
+                threadId = opened
+                turns.reset()
+                // Approvals belonged to the old thread and can no longer be
+                // answered; the store resolves their cards when /clear runs.
+                approvalWireIds.clear()
+                approvalMethods.clear()
+                approvalParams.clear()
+                sink.offer(
+                    AgentEvent.SessionStarted(
+                        remoteSessionId = opened,
+                        model = CodexAppServerProtocol.modelFromThreadResult(response)
+                            ?: currentModel,
+                    )
+                )
+            }
             else -> throw AgentException("Codex does not support the /$name command")
         }
     }

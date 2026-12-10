@@ -49,8 +49,8 @@ object SlashCommands {
     private const val MAX_COMMAND_CHARS = 64
 
     /**
-     * Measured sizes: the OpenCode set ScreenLink can run is 14 commands, Codex's
-     * is 9, so 16 keeps a bare `/` complete for every harness here while still
+     * Measured sizes: the OpenCode set ScreenLink can run is 15 commands, Codex's
+     * is 10, so 16 keeps a bare `/` complete for every harness here while still
      * bounding what one keystroke can render.
      */
     private const val MAX_AUTOCOMPLETE = 16
@@ -254,7 +254,19 @@ object SlashCommands {
             name = "clear",
             aliases = emptySet(),
             descriptionRes = R.string.agent_cmd_clear,
-            actions = all(SlashAction.UNSUPPORTED),
+            actions = mapOf(
+                // Codex app-server: thread/start accepts `sessionStartSource:
+                // "clear"` for exactly this case, and the replacement thread
+                // starts with empty history.
+                AgentHarness.CODEX to SlashAction.REMOTE,
+                // Claude's own input processor implements /clear in stream-json
+                // mode (v2.1.117+): it resets the conversation and starts a new
+                // session id, which the protocol parser already reports.
+                AgentHarness.CLAUDE to SlashAction.FORWARD,
+                // OpenCode's TUI makes /clear an alias of /new; the v2 server
+                // creates the replacement session through POST /api/session.
+                AgentHarness.OPENCODE to SlashAction.REMOTE,
+            ),
         ),
         Spec(
             name = "new",
