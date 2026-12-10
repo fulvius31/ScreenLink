@@ -48,7 +48,7 @@ JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 ./gradlew \
   :app:testDebugUnitTest :app:lint :app:assembleRelease :app:assembleDebug
 ```
 
-The normal gate runs 1390 JVM tests and skips 7 opt-in E2E tests unless the E2E environment is
+The normal gate runs 1391 JVM tests and skips 7 opt-in E2E tests unless the E2E environment is
 configured. Keep the README badge and the test-count line in `docs/building.md` in sync if the
 count changes.
 
