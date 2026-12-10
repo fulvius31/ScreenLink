@@ -54,6 +54,12 @@ def final_frames(text):
           "usage": {"input_tokens": 10, "output_tokens": 5}})
 
 def main():
+    if "--version" in sys.argv:
+        print("2.1.289 (Claude Code)")
+        return 0
+    if "auth" in sys.argv and "status" in sys.argv:
+        print('{"authMethod": "claude.ai"}')
+        return 0
     if "-p" not in sys.argv:
         print("mock claude only supports -p stream-json", file=sys.stderr)
         return 1

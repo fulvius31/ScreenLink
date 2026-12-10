@@ -528,6 +528,12 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
+    if len(sys.argv) >= 2 and sys.argv[1] == "--version":
+        print("1.4.2")
+        return 0
+    if len(sys.argv) >= 2 and sys.argv[1] == "serve" and "--help" in sys.argv:
+        print("Usage: opencode serve [--port N]")
+        return 0
     if len(sys.argv) < 2 or sys.argv[1] != "serve":
         print("mock opencode only supports serve", file=sys.stderr)
         return 1

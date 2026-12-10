@@ -97,3 +97,7 @@ be pointed at an existing test server without this script.
 
 The mock state files are written under `SCREENLINK_E2E_STATE_DIR`; the tests
 inspect them to prove the exact payloads sent back over SSH.
+
+The mocks also answer the probes the app's **Check server** runs: `--version`,
+`login status` / `auth status`, and `opencode serve --help`, so harness
+detection can be exercised against them as well as the protocol paths.
