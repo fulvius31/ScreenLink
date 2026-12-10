@@ -7,7 +7,8 @@ agent transports, SSH layer, transfer code, or release configuration.
 
 Read, in order:
 
-1. `README.md` - product behavior, architecture, privacy promises, build and verification.
+1. `README.md` - the product front door; `docs/` - behavior, architecture, privacy promises,
+   build and verification, in detail.
 2. `app/src/main/java/com/sangiorgisrl/screenlink/agent/` - the native harness adapters and
    normalized event/timeline model.
 3. `app/src/main/java/com/sangiorgisrl/screenlink/session/AgentSessionService.kt` - the
@@ -47,8 +48,9 @@ JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 ./gradlew \
   :app:testDebugUnitTest :app:lint :app:assembleRelease :app:assembleDebug
 ```
 
-The normal gate runs 1246 JVM tests and skips 7 opt-in E2E tests unless the E2E environment is
-configured. Keep the README badge and test-count line in sync if the count changes.
+The normal gate runs 1390 JVM tests and skips 7 opt-in E2E tests unless the E2E environment is
+configured. Keep the README badge and the test-count line in `docs/building.md` in sync if the
+count changes.
 
 ## Native agent harnesses
 
