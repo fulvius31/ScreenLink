@@ -310,15 +310,15 @@ Temurin 17.
 CI ([`ci.yml`](.github/workflows/ci.yml)) runs that same gate on every push and pull request;
 the emulator suite stays a local step. Pushing a `v*` tag that matches `versionName` publishes
 the **debug APK** to a [release](https://github.com/fulvius31/ScreenLink/releases). That asset
-is intentionally debuggable and signed with the checked-in public sideload key, so it is for
-sideloading/community distribution only: a Play upload needs a private release key and a
-release build.
+is intentionally debuggable and for sideloading/community distribution only: a Play upload
+needs a private release key and a release build.
 
 ([`release.yml`](.github/workflows/release.yml)) - debuggable on purpose for sideload testing,
-because an unsigned release APK cannot be installed. It is signed with a throwaway key checked
-into `keystore/`, so a new release installs over the one already on the phone and keeps your
-pinned host keys. **That debug key is public and is not a production identity.** For real
-distribution, build a release APK signed with the private keystore described above.
+because an unsigned release APK cannot be installed. It is signed with a throwaway debug key
+generated on the build runner, so **no two releases share a signature**: installing one over
+an existing install needs an uninstall first, which discards the saved connections, pinned
+host keys and SSH keys. For real distribution, build a release APK signed with the private
+keystore described above.
 
 ### Local end-to-end test (SSH + mock harnesses)
 

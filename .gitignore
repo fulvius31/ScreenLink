@@ -58,12 +58,6 @@ service-account*.json
 play-sa*.json
 play-service-account*.json
 
-# The single deliberate exception: keystore/sideload.p12 signs the debug APK this project
-# publishes, and its only job is a signature that never changes, so a new release installs
-# over the old one instead of demanding an uninstall (which would cost the pinned host keys
-# and saved connections). It is a throwaway key, public by design, and signs nothing else -
-# every real signing key still matches the rules above.
-!keystore/sideload.p12
 google-services.json
 
 # Internal working notes. They stay on disk and keep being written to, but they

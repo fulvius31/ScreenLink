@@ -28,17 +28,10 @@
 # caught. If a test ever needs a realistic key, generate it at runtime instead of adding a
 # line here - BouncyCastle is already a dependency.
 #
-#   keystore/sideload.p12
-#     the one deliberate signing-material exception: a throwaway sideload key whose
-#     password is published in app/build.gradle.kts and whose digest is pinned in the
-#     release workflow. Default gitleaks rules do not match a binary PKCS#12 anyway;
-#     the entry is belt-and-braces so no scanner (including the corporate one below)
-#     ever alerts on a file whose sensitivity is reviewed and accepted.
-#
 # Only the top-level [allowlist] section is read by the corporate scanner; [[rules]] and
 # [rules.allowlist] written here would be ignored.
 [allowlist]
-  description = "Throwaway SSH key fixtures, PEM stubs and the sideload keystore - all reviewed"
+  description = "Throwaway SSH key fixtures and PEM stubs - all reviewed"
   paths = [
     '''app/src/test/resources/keys/test_ed25519$''',
     '''app/src/test/resources/keys/test_rsa_pass$''',
@@ -52,5 +45,4 @@
     '''app/src/test/java/com/sangiorgisrl/screenlink/ui/viewmodel/FormStateRedactionTest\.kt$''',
     '''app/src/test/java/com/sangiorgisrl/screenlink/export/ConnectionExporterTest\.kt$''',
     '''app/src/test/java/com/sangiorgisrl/screenlink/ui/viewmodel/KeyFormViewModelTest\.kt$''',
-    '''keystore/sideload\.p12$''',
   ]

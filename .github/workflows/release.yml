@@ -11,17 +11,14 @@
 # into a human approval. Protect v* tag pushes as well (Settings -> Rules). The ancestry
 # check below only catches honest mistakes.
 #
-# SIGNING - and why no job reads a secret. Gradle signs the debug APK with
-# keystore/sideload.p12, checked into this repository on purpose: its only job is a
-# signature that never changes, so a new release installs over the one already on the
-# phone and keeps the pinned host keys and saved connections. AGP's own debug key is
-# generated fresh per machine and per runner, which would turn every upgrade into an
-# uninstall. The key is throwaway and public by design - it attests nothing about who
-# built an APK, so take APKs only from this repository's releases - and it signs nothing
-# else; a Play upload needs its own key, and -Pscreenlink.sideloadKeystore=... overrides
-# it in Gradle without touching this file. The build job pins the certificate digest
-# below, so a swapped keystore or a silent fallback to AGP's debug key fails the run
-# instead of stranding every install that is already out there.
+# SIGNING - and why no job reads a secret. The debug APK is signed with AGP's
+# auto-generated debug key, created fresh on whichever runner builds it. Nothing is
+# checked in, so no job can touch a signing secret - and no two machines or runs
+# share a signature: an APK published here will not install over a debug build made
+# elsewhere, or over an earlier release, without an uninstall first, which discards
+# the app's saved connections, pinned host keys and SSH keys. The key attests
+# nothing about who built an APK, so take APKs only from this repository's
+# releases; a Play upload needs its own private key.
 #
 # What is being shipped, stated plainly: a debuggable, unminified build (`run-as` works,
 # app data is readable on a rooted device). No minified build is published or built in CI
@@ -103,25 +100,6 @@ jobs:
 
       - name: Build the debug APK
         run: ./gradlew --no-daemon :app:assembleDebug
-
-      # The checked-in key exists so the signature never moves. Pin its digest: a replaced
-      # keystore, or a signing config that silently fell back to AGP's per-runner debug
-      # key, fails here rather than stranding the installs people already have. Rotate the
-      # pin deliberately, in the same commit as the new key.
-      - name: The APK carries the sideload key everyone expects
-        run: |
-          set -euo pipefail
-          apksigner="$ANDROID_HOME/build-tools/36.0.0/apksigner"
-          apk=app/build/outputs/apk/debug/app-debug.apk
-          # sed, not grep -q: sed reads the whole stream, so no SIGPIPE under pipefail.
-          cert=$("$apksigner" verify --print-certs "$apk" |
-            sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
-          expected=cf4df1286de1faade5401f6b122a750c62cad140a11fdeacb8a07c193a9c8ec1
-          if [ "$cert" != "$expected" ]; then
-            echo "::error::app-debug.apk is signed with \"$cert\", not the checked-in sideload key (\"$expected\"). Restore the signing config, or update this pin on purpose."
-            exit 1
-          fi
-          echo "signed with the sideload key: $cert"
 
       - name: The built APK is the version the tag says
         run: |
@@ -205,7 +183,7 @@ jobs:
             echo
             echo "**Debug build**: debuggable and unminified - the variant the tests run against. No minified release build is published or built in CI: an unsigned release APK cannot be installed, and \`./gradlew :app:assembleRelease\` stays a local step."
             echo
-            echo "Signed with the sideload key checked into \`keystore/\` on purpose, so this installs straight over an earlier install and keeps the pinned host keys and saved connections. That key is public by design and attests nothing about who built the APK - take it only from this repository's releases."
+            echo "Signed with a throwaway debug key generated on the build runner. It attests nothing about who built the APK - take it only from this repository's releases - and no other build shares it: installing this over a differently signed install (an earlier release, or a locally built APK) needs an uninstall first, which discards the saved connections, pinned host keys and SSH keys."
             echo
             echo "Copy it to the device and open it (allow installs from unknown sources), or \`adb install -r\`. Advanced dictation needs a Pixel with a locked bootloader; every other device falls back to its own recognizer automatically."
           } > "$RUNNER_TEMP/notes.md"

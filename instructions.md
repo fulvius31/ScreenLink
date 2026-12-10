@@ -860,8 +860,9 @@ a terminal result; the E2E suite does not require successful model authenticatio
 
 ## Release and repository rules
 
-- Debug builds use the checked-in sideload key by design. Release builds are unsigned unless
-  private signing properties are supplied. Never commit a private release keystore.
+- Debug builds use AGP's auto-generated per-machine debug key; no signing key is checked in.
+  Release builds are unsigned unless private signing properties are supplied. Never commit a
+  private release keystore.
 - CI must remain green without the opt-in E2E environment. Do not make CI depend on a local
   sshd, a developer's keys or a signed-in harness.
 - Commit only when the user explicitly asks. When committing:

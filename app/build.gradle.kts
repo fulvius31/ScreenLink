@@ -11,9 +11,8 @@ ksp {
     arg("room.schemaLocation", "$projectDir/schemas")
 }
 
-// A release build is only signed when the caller supplies a private keystore.
-// The checked-in sideload key remains debug-only; without these properties the
-// release artifact is intentionally left unsigned.
+// A release build is only signed when the caller supplies a private keystore;
+// without these properties the release artifact is intentionally left unsigned.
 val releaseKeystorePath = providers.gradleProperty("screenlink.releaseKeystore")
 val releaseStorePassword = providers.gradleProperty("screenlink.releaseStorePassword")
 val releaseKeyAlias = providers.gradleProperty("screenlink.releaseKeyAlias")
@@ -38,29 +37,6 @@ android {
     }
 
     signingConfigs {
-        // The key for the debug APK is checked in, on purpose. AGP's own debug key is
-        // generated fresh per machine - and per CI runner - so two builds of the same app
-        // carry different signatures: the next release then refuses to install over the
-        // one already on the phone (INSTALL_FAILED_UPDATE_INCOMPATIBLE), and uninstalling
-        // throws away the pinned host keys, the saved connections and the
-        // Keystore-encrypted SSH keys. One constant key removes that trap.
-        //
-        // It is a throwaway sideload key, public by design: it proves nothing about who
-        // built an APK, it signs nothing else, and it must never be the key behind a Play
-        // upload. For a private one, override without touching this file:
-        //   -Pscreenlink.sideloadKeystore=/path/to/ks -Pscreenlink.sideloadPassword=...
-        create("sideload") {
-            // Root-relative: the keystore lives beside the VCS metadata, not inside :app.
-            storeFile = rootProject.file(
-                providers.gradleProperty("screenlink.sideloadKeystore")
-                    .getOrElse("keystore/sideload.p12")
-            )
-            storePassword = providers.gradleProperty("screenlink.sideloadPassword")
-                .getOrElse("screenlink")
-            keyAlias = "screenlink"
-            keyPassword = storePassword
-        }
-
         // Optional private release signing. No key is checked in for this config.
         if (releaseKeystorePath.isPresent) {
             create("release") {
@@ -74,8 +50,12 @@ android {
 
     buildTypes {
         debug {
-            // Not AGP's per-machine debug key - see signingConfigs above.
-            signingConfig = signingConfigs.getByName("sideload")
+            // AGP's default per-machine debug key signs the debug build; nothing is
+            // checked in. Consequence: an APK built elsewhere - another machine or a
+            // CI runner - carries a different signature and will not install over
+            // this one (INSTALL_FAILED_UPDATE_INCOMPATIBLE), and uninstalling first
+            // discards the saved connections, pinned host keys and Keystore-encrypted
+            // SSH keys.
         }
         release {
             // R8 runs on release: dead code (including anything the vendored terminal
