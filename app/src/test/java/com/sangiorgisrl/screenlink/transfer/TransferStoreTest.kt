@@ -23,6 +23,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.yield
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
@@ -81,6 +82,7 @@ class TransferStoreTest {
         override fun observeAll(): Flow<List<SshKeyEntity>> = MutableStateFlow(emptyList())
         override suspend fun getById(id: Long): SshKeyEntity? = null
         override suspend fun insert(key: SshKeyEntity): Long = key.id
+        override suspend fun update(key: SshKeyEntity): Int = 0
         override suspend fun delete(key: SshKeyEntity) = Unit
         override suspend fun getKeysForConnection(connectionId: Long): List<SshKeyEntity> = emptyList()
         override suspend fun getKeyIdsForConnection(connectionId: Long): List<Long> = emptyList()
@@ -103,6 +105,12 @@ class TransferStoreTest {
         val discarded = mutableListOf<String>()
         /** Read grants the queue handed back. */
         val released = mutableListOf<String>()
+        /** Write grants for device folders the queue handed back. */
+        val releasedWrite = mutableListOf<String>()
+        /** App-owned staged share copies the queue deleted. */
+        val deletedStaged = mutableListOf<String>()
+        /** Picks the fake document names, so a sink's URI is predictable in a test. */
+        private var nextDoc = 0
 
         override fun describe(uri: String): LocalItem? {
             val bytes = contents[uri] ?: return null
@@ -123,12 +131,22 @@ class TransferStoreTest {
                 override val targetName: String = name
                 /** Mirrors the real gateway: only what THIS sink created may be deleted. */
                 private var created = false
+                /** The document this sink wrote, 0 while it has not written one. */
+                private var doc = 0
                 override fun open(): OutputStream {
                     val buffer = ByteArrayOutputStream()
                     written[key] = buffer
                     created = true
+                    doc = ++nextDoc
                     return buffer
                 }
+
+                /**
+                 * Mirrors the real gateway: the document it created, and nothing once
+                 * [discard] deleted it. A row that keeps pointing at a deleted document
+                 * is a row that offers to open a file that is not there.
+                 */
+                override fun localUri(): String? = if (created) "content://docs/doc$doc" else null
 
                 override fun discard() {
                     if (!created) return
@@ -144,6 +162,14 @@ class TransferStoreTest {
 
         override fun releaseReadGrant(uri: String) {
             released += uri
+        }
+
+        override fun releaseWriteGrant(uri: String) {
+            releasedWrite += uri
+        }
+
+        override fun deleteStaged(uri: String) {
+            deletedStaged += uri
         }
     }
 
@@ -175,6 +201,14 @@ class TransferStoreTest {
         var failStreamDeadLink = 0
         /** A server that will not answer "is this name taken?" (the honest failure). */
         var refusesStat = false
+        /** Simulate a remote that reports a body but returns zero bytes for download. */
+        var skipDownloadPayload = false
+        /** Simulate an upload transport that succeeds without consuming bytes. */
+        var skipUploadPayload = false
+        /** Force stat to be unavailable (null remoteSize). */
+        var hideRemoteSize = false
+        /** Override the size stat reports for a path. */
+        val sizeOverrides = LinkedHashMap<String, Long>()
 
         fun addDir(path: String, vararg names: String) {
             dirs[path] = names.map { RemoteEntry(name = it, path = "$path/$it", isDirectory = false) }
@@ -253,8 +287,19 @@ class TransferStoreTest {
             fs.madeDirs += path
         }
 
+        override fun remoteSize(path: String): Long? {
+            if (fs.hideRemoteSize) return null
+            fs.sizeOverrides[path]?.let { return it }
+            return fs.uploads[path]?.size?.toLong()
+                ?: fs.files[path]?.size?.toLong()
+        }
+
         override fun upload(source: LocalSource, remotePath: String, progress: ProgressListener) {
             failIfAny(remotePath)
+            if (fs.skipUploadPayload) {
+                fs.uploads[remotePath] = ByteArray(0)
+                return
+            }
             try {
                 source.open().use { raw ->
                     val counting = CountingInputStream(raw, progress)
@@ -270,7 +315,13 @@ class TransferStoreTest {
                     fs.uploads[remotePath] = out.toByteArray()
                 }
             } catch (e: TransferCancelledException) {
+                delete(remotePath)
                 throw jschWrap(e)
+            } catch (e: Exception) {
+                // The real transport cleans up its own temporary upload. The fake
+                // writes directly, so it removes the path it started.
+                delete(remotePath)
+                throw e
             }
         }
 
@@ -280,6 +331,7 @@ class TransferStoreTest {
                 ?: throw SftpException(ChannelSftp.SSH_FX_NO_SUCH_FILE, "no such file")
             try {
                 sink.open().use { raw ->
+                    if (fs.skipDownloadPayload) return
                     val counting = CountingOutputStream(raw, progress)
                     var offset = 0
                     while (offset < bytes.size) {
@@ -311,6 +363,15 @@ class TransferStoreTest {
         var opens = 0
         /** Every session the queue dialled, in order (so a test can kill one). */
         val transports = mutableListOf<FakeTransport>()
+
+        /** The host each handshake was for, in the order the queue dialled it. */
+        val hostsOpened = mutableListOf<String>()
+
+        /**
+         * The host handshake n is expected to dial. It is "lab.example" for every
+         * test but the one that edits the profile while a batch is still running.
+         */
+        var expectedHostAtOpen: (Int) -> String = { "lab.example" }
         /**
          * What the row was showing at each handshake: its `note` is how a test can
          * tell a silent reconnect (nothing shown) from a retry after a failed copy
@@ -376,7 +437,12 @@ class TransferStoreTest {
                 ): TransferTransport {
                     // The queue must hand over the decrypted credentials of the picked row.
                     assertEquals("hunter2", connection.password)
-                    assertEquals("lab.example", connection.host)
+                    hostsOpened += connection.host
+                    assertEquals(
+                        expectedHostAtOpen(hostsOpened.size),
+                        connection.host,
+                        "handshake ${hostsOpened.size} must dial the profile as it is now",
+                    )
                     opens += 1
                     // Snapshot the row this handshake is FOR before dialling: its note
                     // tells a test whether the queue reconnected on its own (nothing
@@ -540,6 +606,24 @@ class TransferStoreTest {
     }
 
     @Test
+    fun `a finished download row remembers the document it wrote`() = transfer() { ctx, scope ->
+        val store = ctx.store(scope)
+        ctx.fs.files["$REMOTE_DIR/plan.pdf"] = ByteArray(500)
+
+        store.enqueueDownload(CONNECTION_ID, "Lab server", DEVICE_DIR, listOf(
+            RemoteEntry(name = "plan.pdf", path = "$REMOTE_DIR/plan.pdf", isDirectory = false, sizeBytes = 500L),
+        ))
+
+        ctx.settle()
+
+        val job = ctx.job(store, "g1-1")
+        assertEquals(TransferStatus.Completed, job.status)
+        // "Done" plus a name is half a copy: the row has to carry the document the
+        // sink created, or the screen has nothing to hand the user's viewer app.
+        assertEquals("content://docs/doc1", job.localUri)
+    }
+
+    @Test
     fun `a download never replaces a file already in the device folder`() = transfer() { ctx, scope ->
         val store = ctx.store(scope)
         ctx.fs.files["$REMOTE_DIR/plan.pdf"] = ByteArray(500)
@@ -572,6 +656,97 @@ class TransferStoreTest {
         // The user is told what is missing, in words they can act on.
         assertEquals(UiText.Resource(R.string.files_snack_no_folder), job.error)
         assertTrue(ctx.local.written.isEmpty())
+    }
+
+    @Test
+    fun `a known-size download that writes no bytes fails instead of completing`() = transfer() { ctx, scope ->
+        val store = ctx.store(scope)
+        ctx.fs.files["$REMOTE_DIR/plan.pdf"] = ByteArray(500)
+        ctx.fs.skipDownloadPayload = true
+
+        store.enqueueDownload(CONNECTION_ID, "Lab server", DEVICE_DIR, listOf(
+            RemoteEntry(name = "plan.pdf", path = "$REMOTE_DIR/plan.pdf", isDirectory = false, sizeBytes = 500L),
+        ))
+
+        ctx.settle()
+
+        val job = ctx.job(store, "g1-1")
+        assertEquals(TransferStatus.Failed, job.status)
+        assertTrue(ctx.local.discarded.contains("$DEVICE_DIR/plan.pdf"))
+    }
+
+    @Test
+    fun `an upload whose transport writes no bytes fails and removes the committed target`() = transfer() { ctx, scope ->
+        val store = ctx.store(scope)
+        ctx.local.contents["file://notes.txt"] = ByteArray(500)
+        ctx.fs.addDir(REMOTE_DIR)
+        ctx.fs.skipUploadPayload = true
+
+        store.enqueueUpload(CONNECTION_ID, "Lab server", REMOTE_DIR, listOf(
+            LocalItem(uri = "file://notes.txt", name = "notes.txt", sizeBytes = 500L),
+        ))
+
+        ctx.settle()
+
+        val job = ctx.job(store, "g1-1")
+        assertEquals(TransferStatus.Failed, job.status)
+        assertTrue(ctx.fs.deleted.contains("$REMOTE_DIR/notes.txt"))
+        assertTrue(!ctx.fs.uploads.containsKey("$REMOTE_DIR/notes.txt"))
+    }
+
+    @Test
+    fun `an upload whose remote stat disagrees fails and removes the bad destination`() = transfer() { ctx, scope ->
+        val store = ctx.store(scope)
+        ctx.local.contents["file://notes.txt"] = ByteArray(500)
+        ctx.fs.addDir(REMOTE_DIR)
+        ctx.fs.sizeOverrides["$REMOTE_DIR/notes.txt"] = 499L
+
+        store.enqueueUpload(CONNECTION_ID, "Lab server", REMOTE_DIR, listOf(
+            LocalItem(uri = "file://notes.txt", name = "notes.txt", sizeBytes = 500L),
+        ))
+
+        ctx.settle()
+
+        val job = ctx.job(store, "g1-1")
+        assertEquals(TransferStatus.Failed, job.status)
+        assertTrue(ctx.fs.deleted.contains("$REMOTE_DIR/notes.txt"))
+    }
+
+    @Test
+    fun `an unknown-size download without a remote stat fails closed`() = transfer() { ctx, scope ->
+        val store = ctx.store(scope)
+        ctx.fs.files["$REMOTE_DIR/empty.bin"] = ByteArray(0)
+        ctx.fs.hideRemoteSize = true
+
+        store.enqueueDownload(CONNECTION_ID, "Lab server", DEVICE_DIR, listOf(
+            RemoteEntry(name = "empty.bin", path = "$REMOTE_DIR/empty.bin", isDirectory = false, sizeBytes = 0L),
+        ))
+
+        ctx.settle()
+
+        val job = ctx.job(store, "g1-1")
+        assertEquals(TransferStatus.Failed, job.status)
+        assertEquals("", job.localUri)
+        assertTrue(ctx.local.discarded.contains("$DEVICE_DIR/empty.bin"))
+    }
+
+    @Test
+    fun `a stale listing size is replaced by the fresh remote stat`() = transfer() { ctx, scope ->
+        val store = ctx.store(scope)
+        // Listing said 500, the file is now 700 bytes; fresh stat must win.
+        ctx.fs.files["$REMOTE_DIR/plan.pdf"] = ByteArray(700) { 9 }
+
+        store.enqueueDownload(CONNECTION_ID, "Lab server", DEVICE_DIR, listOf(
+            RemoteEntry(name = "plan.pdf", path = "$REMOTE_DIR/plan.pdf", isDirectory = false, sizeBytes = 500L),
+        ))
+
+        ctx.settle()
+
+        val job = ctx.job(store, "g1-1")
+        assertEquals(TransferStatus.Completed, job.status)
+        assertEquals(700L, job.totalBytes)
+        assertEquals(700L, job.transferredBytes)
+        assertEquals(700, ctx.local.written.getValue("$DEVICE_DIR/plan.pdf").size())
     }
 
     // --- progress -------------------------------------------------------------
@@ -917,6 +1092,60 @@ class TransferStoreTest {
     }
 
     @Test
+    fun `a host edited while a batch runs is dialled on the next handshake`() = transfer() { ctx, scope ->
+        // A queue can run for minutes. A profile edited in that window - the ordinary
+        // "the server got a new address" edit, which also clears the pinned host key -
+        // must not leave the batch dialling the address it snapshotted when it started:
+        // at best that address is now unreachable, at worst the batch still enforces a
+        // pin the saved row no longer carries, and every copy fails until the app is
+        // restarted.
+        val store = ctx.store(scope)
+        ctx.local.contents["file://a.txt"] = ByteArray(10)
+        ctx.local.contents["file://b.txt"] = ByteArray(10)
+        ctx.fs.addDir(REMOTE_DIR)
+        ctx.expectedHostAtOpen = { n -> if (n == 1) "lab.example" else "lab-new.example" }
+
+        var edited = false
+        ctx.onChunk = {
+            // Kill the link the moment a file lands, so the batch has to handshake
+            // again for the next one, and move the endpoint exactly once, in the
+            // middle of the batch.
+            ctx.transports.last().alive = false
+            if (!edited) {
+                edited = true
+                runBlocking {
+                    ctx.repository.save(
+                        id = CONNECTION_ID,
+                        displayName = "Lab server",
+                        username = "ops",
+                        host = "lab-new.example",
+                        port = 22,
+                        passwordPlain = "hunter2",
+                        screenSessionName = null,
+                    )
+                }
+            }
+        }
+
+        store.enqueueUpload(CONNECTION_ID, "Lab server", REMOTE_DIR, listOf(
+            LocalItem(uri = "file://a.txt", name = "a.txt", sizeBytes = 10L),
+            LocalItem(uri = "file://b.txt", name = "b.txt", sizeBytes = 10L),
+        ))
+
+        ctx.settle()
+
+        assertEquals(2, ctx.opens, "the stale link must have forced exactly one new handshake")
+        assertEquals(
+            listOf("lab.example", "lab-new.example"),
+            ctx.hostsOpened,
+            "the handshake after the edit must dial the new address",
+        )
+        store.jobs.value.forEach { job ->
+            assertEquals(TransferStatus.Completed, job.status, "copy ${job.id} failed")
+        }
+    }
+
+    @Test
     fun `a deleted connection fails the batch without dialling out`() = transfer(withConnection = false) { ctx, scope ->
         val store = ctx.store(scope)
         ctx.local.contents["file://one.txt"] = ByteArray(10)
@@ -1078,6 +1307,9 @@ class TransferStoreTest {
         // The row says cancelled, and the device folder really does have nothing in it.
         assertEquals(listOf("$DEVICE_DIR/plan.pdf"), ctx.local.discarded)
         assertTrue(ctx.local.written.isEmpty())
+        // And the row offers nothing to open: the document it had started was deleted,
+        // so a row pointing at it would be a row pointing at a name that is not there.
+        assertEquals("", ctx.job(store, "g1-1").localUri)
     }
 
     @Test
@@ -1097,6 +1329,7 @@ class TransferStoreTest {
         assertEquals(listOf("$DEVICE_DIR/plan.pdf"), ctx.local.discarded)
         assertEquals(1, ctx.opens, "a server refusal was dialled twice")
         assertTrue(ctx.local.written.isEmpty())
+        assertEquals("", ctx.job(store, "g1-1").localUri)
     }
 
     @Test
@@ -1278,6 +1511,58 @@ class TransferStoreTest {
         )
     }
 
+    @Test
+    fun `a completed upload deletes its staged share copy`() = transfer() { ctx, scope ->
+        val store = ctx.store(scope)
+        ctx.local.contents["file://staged.txt"] = ByteArray(10)
+        ctx.fs.addDir(REMOTE_DIR)
+
+        store.enqueueUpload(CONNECTION_ID, "Lab server", REMOTE_DIR, listOf(
+            LocalItem(uri = "file://staged.txt", name = "staged.txt", sizeBytes = 10L),
+        ))
+
+        ctx.settle()
+
+        assertEquals(listOf("file://staged.txt"), ctx.local.deletedStaged)
+    }
+
+    @Test
+    fun `a cancelled upload keeps its staged source so retry still works`() = transfer() { ctx, scope ->
+        val store = ctx.store(scope)
+        ctx.local.contents["file://staged.txt"] = ByteArray(10)
+        ctx.fs.addDir(REMOTE_DIR)
+
+        store.enqueueUpload(CONNECTION_ID, "Lab server", REMOTE_DIR, listOf(
+            LocalItem(uri = "file://staged.txt", name = "staged.txt", sizeBytes = 10L),
+        ))
+        // The row has not started yet, but the Transfers screen offers Retry for a
+        // cancelled row just as it does for a failed one.
+        store.cancel("g1-1")
+        ctx.settle()
+
+        assertEquals(TransferStatus.Cancelled, ctx.job(store, "g1-1").status)
+        assertTrue(ctx.local.deletedStaged.isEmpty())
+        assertTrue(ctx.local.released.isEmpty())
+    }
+
+    @Test
+    fun `a failed upload keeps its staged source so retry still works`() = transfer() { ctx, scope ->
+        val store = ctx.store(scope)
+        ctx.local.contents["file://staged.txt"] = ByteArray(10)
+        ctx.fs.addDir(REMOTE_DIR)
+        ctx.onChunk = { throw SftpException(ChannelSftp.SSH_FX_FAILURE, "Disk quota exceeded") }
+
+        store.enqueueUpload(CONNECTION_ID, "Lab server", REMOTE_DIR, listOf(
+            LocalItem(uri = "file://staged.txt", name = "staged.txt", sizeBytes = 10L),
+        ))
+
+        ctx.settle()
+
+        assertEquals(TransferStatus.Failed, ctx.job(store, "g1-1").status)
+        assertTrue(ctx.local.deletedStaged.isEmpty())
+        assertTrue(ctx.local.released.isEmpty())
+    }
+
     // --- permissions the app should not keep -----------------------------------
 
     @Test
@@ -1332,6 +1617,73 @@ class TransferStoreTest {
 
         assertEquals(TransferStatus.Completed, ctx.job(store, "g1-1").status)
         assertTrue(ctx.local.released.isEmpty())
+    }
+
+    @Test
+    fun `clearing a finished download releases its folder grants when nothing needs it`() = transfer() { ctx, scope ->
+        val store = ctx.store(scope)
+        ctx.fs.files["$REMOTE_DIR/plan.pdf"] = ByteArray(10)
+
+        store.enqueueDownload(CONNECTION_ID, "Lab server", DEVICE_DIR, listOf(
+            RemoteEntry(name = "plan.pdf", path = "$REMOTE_DIR/plan.pdf", isDirectory = false, sizeBytes = 10L),
+        ))
+        ctx.settle()
+        assertEquals(TransferStatus.Completed, ctx.job(store, "g1-1").status)
+
+        store.clearFinished()
+        val released = withTimeoutOrNull(2_000) {
+            while (ctx.local.releasedWrite.isEmpty()) yield()
+            true
+        }
+
+        assertTrue(released == true, "the cleared download folder grant was never released")
+        assertEquals(listOf(DEVICE_DIR), ctx.local.releasedWrite)
+        assertEquals(listOf(DEVICE_DIR), ctx.local.released)
+        assertTrue(store.jobs.value.isEmpty())
+    }
+
+    @Test
+    fun `a live files screen can retain its download folder across clear finished`() = transfer() { ctx, scope ->
+        val store = ctx.store(scope)
+        store.retainDownloadFolder(DEVICE_DIR)
+        ctx.fs.files["$REMOTE_DIR/plan.pdf"] = ByteArray(10)
+
+        store.enqueueDownload(CONNECTION_ID, "Lab server", DEVICE_DIR, listOf(
+            RemoteEntry(name = "plan.pdf", path = "$REMOTE_DIR/plan.pdf", isDirectory = false, sizeBytes = 10L),
+        ))
+        ctx.settle()
+        store.clearFinished()
+        repeat(20) { yield() }
+
+        assertTrue(store.jobs.value.isEmpty())
+        assertTrue(ctx.local.releasedWrite.isEmpty(), "a retained folder must not be revoked by the queue")
+        store.releaseDownloadFolder(DEVICE_DIR)
+    }
+
+    @Test
+    fun `clearing finished rows keeps a folder a running download still needs`() = transfer() { ctx, scope ->
+        val store = ctx.store(scope)
+        ctx.fs.files["$REMOTE_DIR/one.pdf"] = ByteArray(10)
+        ctx.fs.files["$REMOTE_DIR/two.pdf"] = ByteArray(10)
+
+        // The first row lands while the second is still running. Clearing the first
+        // must not revoke the folder the second is writing into.
+        ctx.onChunk = {
+            if (store.jobs.value.count { it.status == TransferStatus.Completed } == 1) {
+                store.clearFinished()
+            }
+        }
+
+        store.enqueueDownload(CONNECTION_ID, "Lab server", DEVICE_DIR, listOf(
+            RemoteEntry(name = "one.pdf", path = "$REMOTE_DIR/one.pdf", isDirectory = false, sizeBytes = 10L),
+            RemoteEntry(name = "two.pdf", path = "$REMOTE_DIR/two.pdf", isDirectory = false, sizeBytes = 10L),
+        ))
+        ctx.settle()
+        repeat(20) { yield() }
+
+        assertEquals(listOf("g1-2"), store.jobs.value.map { it.id })
+        assertEquals(TransferStatus.Completed, ctx.job(store, "g1-2").status)
+        assertTrue(ctx.local.releasedWrite.isEmpty(), "the running row still needs the folder")
     }
 
     @Test

@@ -87,6 +87,41 @@ class LaunchRequestTest {
     }
 
     @Test
+    fun `the agent notification opens the agent hub`() {
+        assertEquals(
+            LaunchRequest.Kind.Agents,
+            LaunchRequest.classify(
+                action = main,
+                openTerminal = false,
+                openTransfers = false,
+                openAgents = true,
+            ),
+        )
+        assertEquals(
+            LaunchRequest.Kind.Home,
+            LaunchRequest.classify(
+                action = main,
+                openTerminal = false,
+                openTransfers = false,
+                openAgents = false,
+            ),
+        )
+    }
+
+    @Test
+    fun `an agent notification beats every other screen it could name`() {
+        assertEquals(
+            LaunchRequest.Kind.Agents,
+            LaunchRequest.classify(
+                action = send,
+                openTerminal = true,
+                openTransfers = true,
+                openAgents = true,
+            ),
+        )
+    }
+
+    @Test
     fun `a notification tap beats the action it arrived with`() {
         // The queue notification is a deliberate "come and look at this"; whatever
         // action it happens to carry, the tap has to land on the queue.
@@ -97,6 +132,27 @@ class LaunchRequestTest {
         assertEquals(
             LaunchRequest.Kind.Transfers,
             LaunchRequest.classify(action = null, openTerminal = true, openTransfers = true),
+        )
+    }
+
+    // --- launcher shortcuts --------------------------------------------------
+
+    @Test
+    fun `the new server shortcut opens the connection form`() {
+        assertEquals(
+            LaunchRequest.Kind.NewConnection,
+            LaunchRequest.classify(
+                action = main,
+                openTerminal = false,
+                openTransfers = false,
+                newConnection = true,
+            ),
+        )
+        // Without the extra, the same action stays Home: the shortcut must not
+        // turn every launcher tap into a form.
+        assertEquals(
+            LaunchRequest.Kind.Home,
+            LaunchRequest.classify(action = main, openTerminal = false, openTransfers = false),
         )
     }
 }

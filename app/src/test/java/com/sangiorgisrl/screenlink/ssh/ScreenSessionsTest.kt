@@ -1,6 +1,7 @@
 package com.sangiorgisrl.screenlink.ssh
 
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
@@ -42,6 +43,46 @@ class ScreenSessionsTest {
         // A malicious socket with shell metachars must be dropped, not passed on.
         val evil = "\t1234.a'; touch /tmp/x ; '\t(Detached)\n"
         assertTrue(ScreenSessions.parse(evil).isEmpty())
+    }
+
+    @Test
+    fun `external screen names with spaces remain visible`() {
+        val sessions = ScreenSessions.parse("\t1234.my session\t(Detached)\n")
+        assertEquals(1, sessions.size)
+        assertEquals("1234.my session", sessions[0].socket)
+        assertEquals("my session", sessions[0].name)
+    }
+
+    @Test
+    fun `listing treats English no-sockets output as empty`() {
+        assertTrue(
+            ScreenListing.parse(
+                exitStatus = 1,
+                stdout = "No Sockets found in /run/screen/S-root.",
+                stderr = "",
+            ).isEmpty(),
+        )
+    }
+
+    @Test
+    fun `listing surfaces a real nonzero failure instead of pretending it is empty`() {
+        assertThrows(ScreenListingException::class.java) {
+            ScreenListing.parse(
+                exitStatus = 1,
+                stdout = "",
+                stderr = "Permission denied",
+            )
+        }
+    }
+
+    @Test
+    fun `listing parses a successful response`() {
+        val sessions = ScreenListing.parse(
+            exitStatus = 0,
+            stdout = "\t1234.work\t(Detached)\n",
+            stderr = "",
+        )
+        assertEquals(listOf("1234.work"), sessions.map { it.socket })
     }
 
     @Test

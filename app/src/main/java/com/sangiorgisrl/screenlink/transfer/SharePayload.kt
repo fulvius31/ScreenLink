@@ -49,10 +49,12 @@ object SharePayload {
         (streamUris + clipUris).forEach { raw ->
             val uri = raw.trim()
             if (uri.isEmpty() || !seen.add(uri)) return@forEach
-            // No scheme means nothing can be opened from it, and a *tree* URI is a
-            // shared folder: the app would need a listing plus a folder pick to go
-            // anywhere with it, so it is named as dropped rather than silently lost.
-            if (!uri.contains("://") || isTreeUri(uri)) refused += uri else kept += uri
+            // Only content URIs are accepted from another app. A file:// URI can
+            // point at app-private data the sender cannot read but this process can,
+            // and arbitrary schemes are not openable through ContentResolver. Tree
+            // URIs are folders, not files, and are named as dropped rather than
+            // silently lost.
+            if (schemeOf(uri) != "content" || isTreeUri(uri)) refused += uri else kept += uri
         }
         return Decision(
             stageable = kept,
@@ -61,6 +63,9 @@ object SharePayload {
             title = title?.trim()?.takeIf { it.isNotEmpty() },
         )
     }
+
+    private fun schemeOf(uri: String): String? =
+        uri.substringBefore("://", "").lowercase().takeIf { it.isNotEmpty() }
 
     /** `content://…/tree/…` (or `…/document/…` under a tree) is a folder, not a file. */
     private fun isTreeUri(uri: String): Boolean = uri.contains("/tree/")

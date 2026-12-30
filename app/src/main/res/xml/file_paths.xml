@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- Staging area for exports handed to the share sheet (see
+         SettingsViewModel.stageExportForSharing). The directory is emptied
+         before every share, and the system may evict the cache at any time:
+         nothing staged here is a source of truth. -->
+    <cache-path name="exports" path="exports/" />
+    <!-- Staging area for shared agent transcripts (see AgentChatScreen.stageTranscriptFile).
+         Same contract as the exports directory: emptied before every share, evictable at
+         any time, never a source of truth. -->
+    <cache-path name="transcripts" path="transcripts/" />
+</paths>

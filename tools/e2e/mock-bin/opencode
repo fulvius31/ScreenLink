@@ -1,0 +1,602 @@
+#!/usr/bin/env python3
+"""Local E2E OpenCode v2 mock.
+
+The server is deliberately stateful across process restarts: a reconnect starts a
+fresh `opencode serve` process, but a real OpenCode data directory would retain
+sessions and pending forms/permissions. State is kept in a JSON file so the JVM
+E2E tests can inspect exactly what the adapter sent over SSH.
+"""
+import base64
+import json
+import os
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import unquote_plus
+
+STATE_DIR = os.environ.get("SCREENLINK_E2E_STATE_DIR", "/tmp")
+STATE = os.path.join(STATE_DIR, "screenlink-mock-opencode-state.json")
+PASSWORD = os.environ.get("OPENCODE_PASSWORD") or os.environ.get("OPENCODE_SERVER_PASSWORD") or "mock"
+SESSION_ID = "ses_mock"
+
+FORM_HYDRATED = {
+    "id": "frm_hydrated",
+    "sessionID": SESSION_ID,
+    "title": "Mock hydration form",
+    "metadata": {"message": "Choose a target"},
+    "fields": [
+        {"key": "q0", "type": "string", "title": "Target", "description": "Which one?",
+         "required": True,
+         "options": [
+             {"value": "staging", "label": "Staging", "description": "Staging server"},
+             {"value": "prod", "label": "Production"},
+         ], "custom": True},
+        {"key": "q1", "type": "boolean", "title": "Confirm", "required": True},
+    ],
+}
+FORM_RECONNECT = {
+    "id": "frm_reconnect",
+    "sessionID": SESSION_ID,
+    "title": "Mock reconnect form",
+    "fields": [
+        {"key": "q0", "type": "string", "title": "Note", "required": False,
+         "placeholder": "Optional note"},
+    ],
+}
+FORM_LIVE = {
+    "id": "frm_live",
+    "sessionID": SESSION_ID,
+    "title": "Mock live form",
+    "fields": [
+        {"key": "q0", "type": "multiselect", "title": "Tags",
+         "options": [{"value": "a", "label": "A"}, {"value": "b", "label": "B"}],
+         "custom": True},
+    ],
+}
+FORM_BAD = {
+    "id": "frm_bad",
+    "sessionID": SESSION_ID,
+    "title": "Unsupported form",
+    "fields": [{"key": "q0", "type": "mystery"}],
+}
+PENDING_PERMISSION = {
+    "id": "per_mock",
+    "sessionID": SESSION_ID,
+    "action": "bash",
+    "resources": ["echo hi"],
+    "save": ["echo hi"],
+    "metadata": {"command": "echo hi"},
+    "message": "Run a mock command",
+}
+MODELS = {
+    # v2 spells the catalogue as a flat list, one entry per model.
+    "location": {"directory": "/mock"},
+    "data": [
+        {"id": "mock", "modelID": "mock", "providerID": "mock", "type": "chat",
+         "name": "Mock Model"},
+        {"id": "mock-mini", "modelID": "mock-mini", "providerID": "mock", "type": "chat",
+         "name": "Mock Mini"},
+    ],
+}
+PROVIDERS = {
+    "providers": [
+        {"id": "mock", "name": "Mock Provider", "models": {
+            "mock": {"id": "mock", "name": "Mock Model"},
+            "mock-mini": {"id": "mock-mini", "name": "Mock Mini",
+                          "limit": {"context": 128000}},
+        }},
+    ],
+    "default": {"mock": "mock"},
+}
+SHARE_URL = "https://opencode.example/share/ses_mock"
+DIFFS = [
+    {"file": "src/main/kotlin/App.kt", "additions": 3, "deletions": 1, "status": "modified"},
+    {"file": "README.md", "additions": 1, "deletions": 0, "status": "added"},
+]
+# Measured on opencode v2.4.2: GET /api/experimental/job answers {"data":[...]} where
+# each record is {id, sessionID, status, title?, time:{started, completed?}, kind} plus
+# kind-specific fields (shellID/command for a shell, childSessionID/agent/description
+# for a subagent). Statuses are running|completed|error|cancelled.
+JOBS = [
+    {
+        "id": "job_shell",
+        "sessionID": SESSION_ID,
+        "kind": "shell",
+        "status": "running",
+        "title": "Build",
+        "shellID": "sh1",
+        "command": "./gradlew build",
+        "time": {"started": 1700000000000},
+    },
+    {
+        "id": "job_sub",
+        "sessionID": SESSION_ID,
+        "kind": "subagent",
+        "status": "running",
+        "childSessionID": "ses_child",
+        "agent": "explore",
+        "description": "Map the repository",
+        "time": {"started": 1700000001000},
+    },
+]
+
+STATE_LOCK = threading.Lock()
+SSE_LOCK = threading.Lock()
+SSE_CLIENTS = []
+
+
+def default_state():
+    return {
+        "sessions": {SESSION_ID: {"id": SESSION_ID, "model": {"providerID": "mock", "id": "mock"}}},
+        "current_session": SESSION_ID,
+        "session_creates": [],
+        "pending_permissions": [PENDING_PERMISSION],
+        "pending_forms": [FORM_HYDRATED, FORM_RECONNECT],
+        "live_emitted": False,
+        "jobs": [dict(job) for job in JOBS],
+    }
+
+
+def load_state_unlocked():
+    try:
+        with open(STATE, "r", encoding="utf-8") as f:
+            state = json.load(f)
+            if isinstance(state, dict):
+                return state
+    except Exception:
+        pass
+    return default_state()
+
+
+def save_state_unlocked(state):
+    os.makedirs(os.path.dirname(STATE) or ".", exist_ok=True)
+    tmp = STATE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(state, f)
+    os.replace(tmp, STATE)
+
+
+def init_state():
+    with STATE_LOCK:
+        if not os.path.exists(STATE):
+            save_state_unlocked(default_state())
+
+
+def mutate(fn):
+    with STATE_LOCK:
+        state = load_state_unlocked()
+        result = fn(state)
+        save_state_unlocked(state)
+        return result
+
+
+def record(key, value):
+    mutate(lambda state: state.setdefault(key, []).append(value))
+
+
+def pending_forms():
+    with STATE_LOCK:
+        return list(load_state_unlocked().get("pending_forms", []))
+
+
+def pending_permissions():
+    with STATE_LOCK:
+        return list(load_state_unlocked().get("pending_permissions", []))
+
+
+def background_jobs():
+    with STATE_LOCK:
+        return [dict(job) for job in load_state_unlocked().get("jobs", [])]
+
+
+def cancel_job(job_id):
+    """Mark one job cancelled and report whether the id existed (measured 204/404)."""
+    def apply(state):
+        for job in state.get("jobs", []):
+            if job.get("id") == job_id:
+                job["status"] = "cancelled"
+                job.setdefault("time", {})["completed"] = 1700000009000
+                state.setdefault("job_cancels", []).append(job_id)
+                return True
+        return False
+
+    return mutate(apply)
+
+
+def session_model():
+    with STATE_LOCK:
+        session = load_state_unlocked().get("sessions", {}).get(SESSION_ID) or {}
+        return session.get("model") or {"providerID": "mock", "id": "mock"}
+
+
+def current_session_id():
+    with STATE_LOCK:
+        return load_state_unlocked().get("current_session") or SESSION_ID
+
+
+def create_session(payload):
+    """Rotate the current session, as POST /api/session does on a real server."""
+    def apply(state):
+        creates = state.setdefault("session_creates", [])
+        creates.append(payload)
+        # The first session keeps the id the rest of this mock is written
+        # against, so a plain connect still reads `ses_mock`; every later
+        # create is the replacement a /clear gets.
+        new_id = SESSION_ID if len(creates) == 1 else f"ses_mock_clear_{len(creates)}"
+        state["current_session"] = new_id
+        state.setdefault("sessions", {})[new_id] = {
+            "id": new_id,
+            "model": payload.get("model") or {"providerID": "mock", "id": "mock"},
+        }
+        return new_id
+
+    return mutate(apply)
+
+
+def normalize_session_path(path):
+    """Map a rotated id back onto the canonical routes this mock implements."""
+    for prefix in ("/api/session/", "/session/"):
+        if path.startswith(prefix):
+            rest = path[len(prefix):]
+            if rest:
+                session_id, _, suffix = rest.partition("/")
+                if session_id != SESSION_ID:
+                    return prefix + SESSION_ID + ("/" + suffix if suffix else "")
+    return path
+
+
+def sse_write(wfile, event):
+    payload = ("data: " + json.dumps(event) + "\n\n").encode("utf-8")
+    with SSE_LOCK:
+        try:
+            wfile.write(payload)
+            wfile.flush()
+            return True
+        except Exception:
+            return False
+
+
+def sse_broadcast(event):
+    with SSE_LOCK:
+        clients = list(SSE_CLIENTS)
+    for wfile in clients:
+        if not sse_write(wfile, event):
+            with SSE_LOCK:
+                try:
+                    SSE_CLIENTS.remove(wfile)
+                except ValueError:
+                    pass
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        pass
+
+    def authorized(self):
+        expected = "Basic " + base64.b64encode(("opencode:" + PASSWORD).encode()).decode()
+        return self.headers.get("Authorization") == expected
+
+    def send_json(self, obj, code=200):
+        body = json.dumps(obj).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+        self.wfile.flush()
+
+    def do_GET(self):
+        if not self.authorized():
+            self.send_response(401)
+            self.end_headers()
+            return
+        path = self.path.split("?")[0]
+        path = normalize_session_path(path)
+        if path == "/api/info":
+            self.send_json({"data": {"version": "mock"}})
+        elif path == "/session":
+            # Measured on the live v2.4.2 server: the bare v1 session-list path answers
+            # 200 with the server's own **web app**, whatever the credentials are, while
+            # /api/info answers 401 for a wrong password. A client that reads a 200 here
+            # as "this is a v1 server" ends up calling v1 routes that answer 405, so the
+            # mock serves markup for it too.
+            body = b"<!doctype html><html><body>mock web app</body></html>"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            self.wfile.flush()
+        elif path == "/api/session/ses_mock":
+            self.send_json({"data": {
+                "id": current_session_id(),
+                "model": session_model(),
+            }})
+        elif path == "/api/session/ses_mock/permission":
+            self.send_json({"data": pending_permissions()})
+        elif path == "/api/session/ses_mock/form":
+            self.send_json({"data": pending_forms()})
+        elif path == "/api/event":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "keep-alive")
+            self.end_headers()
+            self.wfile.flush()
+            with SSE_LOCK:
+                SSE_CLIENTS.append(self.wfile)
+            sse_write(self.wfile, {"type": "server.connected"})
+            # Emit live-only forms once per mock lifetime. Reconnect hydration is
+            # covered by the persisted pending list above.
+            def emit_live(state):
+                if state.get("live_emitted"):
+                    return False
+                state["live_emitted"] = True
+                return True
+            if mutate(emit_live):
+                time.sleep(0.2)
+                sse_broadcast({"type": "form.created", "data": {"form": FORM_LIVE}})
+                sse_broadcast({"type": "form.created", "data": {"form": FORM_BAD}})
+            # The background story of one session, emitted once per mock lifetime.
+            # Shapes are taken from the v2.4.2 event schemas: shell.started carries
+            # shell{id,command,cwd,pid,status}, shell.ended adds output and exit,
+            # tool.progress carries metadata, and the inbox records how background
+            # results reach the agent later.
+            def emit_background(state):
+                if state.get("background_emitted"):
+                    return False
+                state["background_emitted"] = True
+                return True
+
+            if mutate(emit_background):
+                time.sleep(0.2)
+                sse_broadcast({"type": "session.shell.started", "data": {
+                    "sessionID": SESSION_ID,
+                    "shell": {"id": "sh1", "status": "running",
+                              "command": "./gradlew build", "cwd": "/mock",
+                              "shell": "/bin/sh", "pid": 4242},
+                }})
+                sse_broadcast({"type": "session.tool.input.started", "data": {
+                    "sessionID": SESSION_ID, "id": "tool_bg", "name": "background-task",
+                }})
+                sse_broadcast({"type": "session.tool.progress", "data": {
+                    "sessionID": SESSION_ID, "id": "tool_bg",
+                    "metadata": {"message": "still running in the background"},
+                }})
+                sse_broadcast({"type": "session.shell.ended", "data": {
+                    "sessionID": SESSION_ID,
+                    "shell": {"id": "sh1", "status": "completed",
+                              "command": "./gradlew build", "cwd": "/mock",
+                              "shell": "/bin/sh", "pid": 4242, "exit": 0},
+                    "output": "build finished",
+                }})
+                # A subagent runs in a child session: its text belongs to that
+                # session, and a client that merges it writes another session's
+                # sentences into the answer the user is reading.
+                sse_broadcast({"type": "session.text.delta", "data": {
+                    "sessionID": "ses_child", "assistantMessageID": "msg_child",
+                    "ordinal": 0, "delta": "CHILD SESSION TEXT",
+                }})
+                # The inbox event also makes the adapter re-read the job list, so
+                # the background panel arrives without the user asking for it.
+                sse_broadcast({"type": "session.inbox.enqueued", "data": {
+                    "sessionID": SESSION_ID,
+                    "item": {"type": "synthetic", "payload": {}, "delivery": "idle"},
+                }})
+            try:
+                while True:
+                    time.sleep(1.0)
+                    with SSE_LOCK:
+                        try:
+                            self.wfile.write(b": keepalive\n\n")
+                            self.wfile.flush()
+                        except Exception:
+                            break
+            except Exception:
+                pass
+            finally:
+                with SSE_LOCK:
+                    try:
+                        SSE_CLIENTS.remove(self.wfile)
+                    except ValueError:
+                        pass
+        elif path.startswith("/api/model"):
+            # v2 model catalogue, the route /models uses on a v2 server.
+            self.send_json(MODELS)
+        elif path in ("/api/config/providers", "/config/providers"):
+            # v1 spelling of the provider list; a v2 adapter falls back to it only
+            # when its own catalogue route answers 404.
+            self.send_json(PROVIDERS)
+        elif path in ("/api/session/ses_mock/diff", "/session/ses_mock/diff"):
+            self.send_json({"data": DIFFS})
+        elif path == "/api/experimental/job":
+            self.send_json({"data": background_jobs()})
+        elif path == "/__state":
+            with STATE_LOCK:
+                self.send_json(load_state_unlocked())
+        else:
+            self.send_json({"error": "not found"}, 404)
+
+    def do_POST(self):
+        if not self.authorized():
+            self.send_response(401)
+            self.end_headers()
+            return
+        length = int(self.headers.get("Content-Length", "0") or "0")
+        raw = self.rfile.read(length).decode("utf-8") if length else ""
+        try:
+            payload = json.loads(raw) if raw else {}
+        except Exception:
+            payload = {}
+        path = self.path.split("?")[0]
+        path = normalize_session_path(path)
+        if path == "/api/session":
+            self.send_json({"data": {"id": create_session(payload)}})
+        elif path == "/api/session/ses_mock/model":
+            record("model_switches", payload)
+            self.send_json({})
+        elif path == "/api/session/ses_mock/prompt":
+            record("prompts", payload)
+            live_id = current_session_id()
+            sse_broadcast({"type": "session.execution.started",
+                           "data": {"sessionID": live_id}})
+            sse_broadcast({"type": "session.text.delta",
+                           "data": {"sessionID": live_id,
+                                    "delta": "Hello from OpenCode mock"}})
+            sse_broadcast({"type": "session.text.ended",
+                           "data": {"sessionID": live_id,
+                                    "text": "Hello from OpenCode mock"}})
+            sse_broadcast({"type": "session.execution.succeeded",
+                           "data": {"sessionID": live_id}})
+            self.send_json({})
+        elif path.startswith("/api/session/ses_mock/form/") and path.endswith("/reply"):
+            form_id = path.split("/")[-2]
+            def settle(state):
+                state["pending_forms"] = [
+                    f for f in state.get("pending_forms", []) if f.get("id") != form_id
+                ]
+                state.setdefault("form_replies", []).append(
+                    {"formID": form_id, "answer": payload.get("answer")}
+                )
+            mutate(settle)
+            sse_broadcast({"type": "form.replied", "data": {
+                "id": form_id, "sessionID": SESSION_ID,
+                "answer": payload.get("answer"),
+            }})
+            self.send_json({})
+        elif path in (
+            # Measured on opencode v2.4.2: v2 compaction is `compact`; the v2 API
+            # has no `summarize` route at all, and a v2 server refuses the *method*
+            # on a v1 path (405) rather than 404ing it.
+            "/api/session/ses_mock/compact",
+        ):
+            # Measured on the live v2.4.2 server: compaction needs a JSON **object**.
+            # A body-less POST answers
+            # {"_tag":"InvalidRequestError","message":"Expected object","kind":"Payload"},
+            # so the mock must refuse it too - otherwise a client that sends no body
+            # passes here and fails on a real server.
+            if not raw.strip():
+                self.send_json({"_tag": "InvalidRequestError",
+                                "message": "Expected object", "kind": "Payload"}, 400)
+                return
+            record("compacts", payload)
+            self.send_json({"data": {"queued": True}})
+        elif path == "/session/ses_mock/summarize":
+            record("summarize", payload)
+            self.send_json({})
+        elif path in ("/api/session/ses_mock/summarize", "/session/ses_mock/compact"):
+            self.send_json({"error": "method not allowed"}, 405)
+        elif path == "/api/session/ses_mock/generate":
+            # session.generate answers from the session's context and changes
+            # nothing, so the mock replies inline and broadcasts no events. Its body
+            # is required for the same reason compact's is.
+            if not raw.strip():
+                self.send_json({"_tag": "InvalidRequestError",
+                                "message": "Expected object", "kind": "Payload"}, 400)
+                return
+            record("asides", payload)
+            self.send_json({"data": {"text": "aside answer from the mock",
+                                     "tokens": 3, "cost": 0}})
+        elif path in (
+            "/api/session/ses_mock/share",
+            "/session/ses_mock/share",
+        ):
+            record("share", payload)
+            self.send_json({"share": {"url": SHARE_URL}})
+        elif path == "/api/session/ses_mock/background":
+            # Measured on the live v2.4.2 server: 204, no body, and an idle session
+            # is a no-op. The route is a body-less POST, unlike compact.
+            record("backgrounds", payload)
+            self.send_response(204)
+            self.end_headers()
+        elif path.startswith("/api/experimental/job/") and path.endswith("/cancel"):
+            # Measured: POST /api/experimental/job/:id/cancel answers 204. An unknown
+            # id is the declared 404, so a client cannot claim a job it never had.
+            job_id = unquote_plus(path[len("/api/experimental/job/"):-len("/cancel")])
+            if cancel_job(job_id):
+                self.send_response(204)
+                self.end_headers()
+            else:
+                self.send_json({"error": "not found"}, 404)
+        elif path.startswith("/api/session/ses_mock/permission/") and path.endswith("/reply"):
+            request_id = path.split("/")[-2]
+            def settle_permission(state):
+                state["pending_permissions"] = [
+                    p for p in state.get("pending_permissions", [])
+                    if p.get("id") != request_id
+                ]
+                state.setdefault("permission_replies", []).append(
+                    {"requestID": request_id, "body": payload}
+                )
+            mutate(settle_permission)
+            sse_broadcast({"type": "permission.replied", "data": {
+                "sessionID": SESSION_ID, "requestID": request_id,
+                "reply": payload.get("decision"),
+            }})
+            self.send_json({})
+        else:
+            self.send_json({"error": "not found"}, 404)
+
+    def do_DELETE(self):
+        if not self.authorized():
+            self.send_response(401)
+            self.end_headers()
+            return
+        path = self.path.split("?")[0]
+        if path in ("/api/session/ses_mock/share", "/session/ses_mock/share"):
+            record("unshare", {})
+            self.send_json({})
+        elif path.startswith("/api/session/ses_mock/form/"):
+            form_id = path.split("/")[-1]
+            message = ""
+            if "message=" in self.path:
+                message = unquote_plus(self.path.split("message=", 1)[1])
+            def cancel(state):
+                state["pending_forms"] = [
+                    f for f in state.get("pending_forms", []) if f.get("id") != form_id
+                ]
+                state.setdefault("form_cancels", []).append(
+                    {"formID": form_id, "message": message}
+                )
+            mutate(cancel)
+            sse_broadcast({"type": "form.cancelled", "data": {
+                "id": form_id, "sessionID": SESSION_ID,
+            }})
+            self.send_json({})
+        else:
+            self.send_json({"error": "not found"}, 404)
+
+
+def main():
+    if len(sys.argv) >= 2 and sys.argv[1] == "--version":
+        print("1.4.2")
+        return 0
+    if len(sys.argv) >= 2 and sys.argv[1] == "serve" and "--help" in sys.argv:
+        print("Usage: opencode serve [--port N]")
+        return 0
+    if len(sys.argv) < 2 or sys.argv[1] != "serve":
+        print("mock opencode only supports serve", file=sys.stderr)
+        return 1
+    port = None
+    args = sys.argv[2:]
+    for i, arg in enumerate(args):
+        if arg == "--port" and i + 1 < len(args):
+            port = int(args[i + 1])
+    if port is None:
+        print("mock opencode needs --port", file=sys.stderr)
+        return 1
+    init_state()
+    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    print(f"server listening on http://127.0.0.1:{port}", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

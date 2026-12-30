@@ -48,9 +48,13 @@ object RecentSessions {
 
     /** Record a use, de-duplicating by (connection, mode, session) and capping the list. */
     fun record(context: Context, entry: RecentSession) {
-        ensureLoaded(context)
-        _items.value = mergeNewestFirst(_items.value, entry, MAX_ITEMS)
-        write(context)
+        // Read-merge-write under one lock: rapid opens from the shared scope
+        // must not lose one entry to another's stale snapshot.
+        synchronized(this) {
+            ensureLoaded(context)
+            _items.value = mergeNewestFirst(_items.value, entry, MAX_ITEMS)
+            write(context)
+        }
     }
 
     /** Pure: insert [entry] at the front, drop any older copy of the same session and
@@ -64,24 +68,12 @@ object RecentSessions {
         (listOf(entry) + current.filterNot { it.sameSession(entry) }).take(max)
 
     fun remove(context: Context, connectionId: Long, mode: String, sessionName: String?) {
-        ensureLoaded(context)
-        _items.value = _items.value.filterNot {
-            it.connectionId == connectionId && it.mode == mode && it.sessionName == sessionName
-        }
-        write(context)
-    }
-
-    fun clearAll(context: Context) {
-        ensureLoaded(context)
-        _items.value = emptyList()
-        write(context)
-    }
-
-    /** Test hook: reset in-memory state (does not touch the shared-prefs backing file). */
-    fun resetForTest() {
         synchronized(this) {
-            loaded = false
-            _items.value = emptyList()
+            ensureLoaded(context)
+            _items.value = _items.value.filterNot {
+                it.connectionId == connectionId && it.mode == mode && it.sessionName == sessionName
+            }
+            write(context)
         }
     }
 

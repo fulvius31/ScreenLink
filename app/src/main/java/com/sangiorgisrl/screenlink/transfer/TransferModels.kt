@@ -3,6 +3,18 @@ package com.sangiorgisrl.screenlink.transfer
 /** Which way a file moves: into the server (upload) or onto the device (download). */
 enum class TransferDirection { Upload, Download }
 
+/**
+ * The direction spelled in a navigation argument. Kept next to the enum, and read
+ * back by a test against [com.sangiorgisrl.screenlink.ui.Routes.files], because a
+ * route that writes `upload` while the parser expects `Upload` silently lands the
+ * user in the wrong half of the copy screen.
+ */
+fun transferDirectionOf(raw: String?): TransferDirection? = when (raw?.trim()?.lowercase()) {
+    "upload" -> TransferDirection.Upload
+    "download" -> TransferDirection.Download
+    else -> null
+}
+
 /** Lifecycle of one file inside the transfer queue. */
 enum class TransferStatus { Queued, Running, Completed, Failed, Cancelled }
 
@@ -66,6 +78,18 @@ interface LocalSink {
     fun open(): java.io.OutputStream
 
     /**
+     * Where the file [open] created actually lives on the device, or null when the
+     * implementation cannot say (a plain temp file, a sink that never opened).
+     *
+     * This is what makes "open the file I just copied" possible: the queue writes
+     * through SAF, so the answer is a `content://` document the user's own files app
+     * owns, and only the sink that created it knows it. It must go back to null once
+     * [discard] ran - a cancelled copy deleted the document, and a row offering to
+     * open a name that is no longer there is a crash waiting to happen.
+     */
+    fun localUri(): String? = null
+
+    /**
      * Throw away whatever [open] created.
      *
      * A cancelled or failed download leaves a truncated file behind in the folder
@@ -104,6 +128,12 @@ interface LocalFileGateway {
      * settled.
      */
     fun releaseReadGrant(uri: String) = Unit
+
+    /** Give back a persistable write grant for a device folder no longer in use. */
+    fun releaseWriteGrant(uri: String) = Unit
+
+    /** Delete an app-owned staged share copy once no queue row can retry it. */
+    fun deleteStaged(uri: String) = Unit
 }
 
 /**
@@ -125,6 +155,9 @@ interface TransferTransport : java.io.Closeable {
     fun upload(source: LocalSource, remotePath: String, progress: ProgressListener)
 
     fun download(remotePath: String, sink: LocalSink, progress: ProgressListener)
+
+    /** The server's own size for [path], or null when it cannot be stat'ed. */
+    fun remoteSize(path: String): Long? = null
 
     /**
      * Can this transport still answer?

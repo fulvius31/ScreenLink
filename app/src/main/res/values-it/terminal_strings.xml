@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copie in italiano delle stringhe della barra di selezione del testo della vista terminale. -->
+<resources>
+  <string name="terminal_action_copy">Copia</string>
+  <string name="terminal_action_paste">Incolla</string>
+  <string name="terminal_action_more">Altro…</string>
+</resources>

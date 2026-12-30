@@ -7,6 +7,8 @@ import androidx.lifecycle.viewModelScope
 import com.sangiorgisrl.screenlink.R
 import com.sangiorgisrl.screenlink.ScreenLinkApp
 import com.sangiorgisrl.screenlink.data.ConnectionEntity
+import com.sangiorgisrl.screenlink.data.SshEndpoint
+import com.sangiorgisrl.screenlink.data.endpoint
 import com.sangiorgisrl.screenlink.i18n.UiText
 import com.sangiorgisrl.screenlink.i18n.uiArg
 import com.sangiorgisrl.screenlink.transfer.BrowseGeneration
@@ -21,11 +23,13 @@ import com.sangiorgisrl.screenlink.transfer.RemotePaths
 import com.sangiorgisrl.screenlink.transfer.ShareInbox
 import com.sangiorgisrl.screenlink.transfer.TransferActionGuard
 import com.sangiorgisrl.screenlink.transfer.TransferDirection
+import com.sangiorgisrl.screenlink.transfer.TransferGrantPolicy
 import com.sangiorgisrl.screenlink.transfer.TransferStatus
 import com.sangiorgisrl.screenlink.transfer.TransferStore
 import com.sangiorgisrl.screenlink.transfer.TransferTransport
 import com.sangiorgisrl.screenlink.transfer.friendlyBrowseError
 import com.sangiorgisrl.screenlink.transfer.friendlyFolderCreateError
+import com.sangiorgisrl.screenlink.ssh.friendlySshError
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -51,6 +55,13 @@ import kotlinx.coroutines.withContext
 class FilesViewModel(
     application: Application,
     initialConnectionId: Long,
+    /**
+     * Which half of the copy screen to open on, when the caller knows. The queue
+     * screen starts a copy from its own button and says which way; the share sheet
+     * and the connection overview do not have an opinion, and then the default
+     * stands.
+     */
+    initialMode: TransferDirection? = null,
 ) : AndroidViewModel(application) {
 
     private val app = application as ScreenLinkApp
@@ -109,7 +120,10 @@ class FilesViewModel(
     )
 
     private val _state = MutableStateFlow(
-        UiState(connectionId = if (initialConnectionId > 0L) initialConnectionId else -1L),
+        UiState(
+            connectionId = if (initialConnectionId > 0L) initialConnectionId else -1L,
+            mode = initialMode ?: TransferDirection.Upload,
+        ),
     )
     val state: StateFlow<UiState> = _state.asStateFlow()
 
@@ -133,7 +147,24 @@ class FilesViewModel(
      * as "Could not open the folder"), and one call at a time on one channel - so
      * a new button cannot forget them.
      */
-    private val browse = BrowseSession(open = { ensureTransport() })
+    private val browse = BrowseSession(
+        open = { ensureTransport() },
+        // The connection may be edited while this screen is open - the ordinary
+        // "the server got a new address" edit. The channel in hand still answers,
+        // so liveness alone would keep browsing the machine the host USED to point
+        // at. Compare it against the saved profile instead.
+        isCurrent = { browseMatchesSavedEndpoint() },
+    )
+
+    /** The endpoint [browse]'s channel was dialled for, or null when it is closed. */
+    private var browseEndpoint: SshEndpoint? = null
+
+    private suspend fun browseMatchesSavedEndpoint(): Boolean {
+        val opened = browseEndpoint ?: return true
+        val id = _state.value.connectionId
+        if (id <= 0L) return false
+        return repository.getSshConnection(id)?.endpoint() == opened
+    }
 
     /**
      * Which browse answer still counts (see [BrowseGeneration]): a late listing from
@@ -260,14 +291,20 @@ class FilesViewModel(
         // that outlives a reboot. The check matters: re-picking a file that is already
         // halfway through a copy and then removing it must not pull the grant out from
         // under the running copy. A staged share copy (`file://`) holds no grant.
-        val stillCopying = transfers.jobs.value.any {
-            it.localUri == uri &&
-                (it.status == TransferStatus.Queued || it.status == TransferStatus.Running)
+        val stillNeeded = transfers.jobs.value.any {
+            it.direction == TransferDirection.Upload &&
+                it.localUri == uri &&
+                TransferGrantPolicy.uploadSourceStillNeeded(it.status)
         }
-        if (!stillCopying) {
-            // Giving the grant back is a binder call to whoever owns the file, so it
-            // does not belong on the main thread either.
-            viewModelScope.launch { withContext(Dispatchers.IO) { local.releaseReadGrant(uri) } }
+        if (!stillNeeded) {
+            // Giving the grant back and deleting an app-owned staged copy are
+            // binder/filesystem calls, so they do not belong on the main thread.
+            viewModelScope.launch {
+                withContext(Dispatchers.IO) {
+                    local.releaseReadGrant(uri)
+                    local.deleteStaged(uri)
+                }
+            }
         }
     }
 
@@ -280,11 +317,33 @@ class FilesViewModel(
      */
     fun setDeviceFolder(uri: Uri) {
         val value = uri.toString()
+        val previous = _state.value.deviceFolderUri
         // The card has to stop saying "No folder chosen yet" the moment the folder
         // IS chosen, so the label comes from the URI first (instant, no IO) and the
         // provider's own name only replaces it once it answers.
         _state.update {
             it.copy(deviceFolderUri = value, deviceFolderName = DeviceFolderLabel.fromTreeUri(value))
+        }
+        // The queue must not release this folder's grants while this screen still
+        // has it selected for the next download.
+        transfers.retainDownloadFolder(value)
+        // A folder the user has moved away from no longer needs its persisted
+        // grants unless a download row still uses it. Completed rows need the read
+        // grant to open their files; active/failed/cancelled rows need the write
+        // grant for the copy or its retry. With no rows at all, release both.
+        if (previous != null && previous != value) {
+            transfers.releaseDownloadFolder(previous)
+            val rows = downloadRowsUsing(previous)
+            viewModelScope.launch {
+                withContext(Dispatchers.IO) {
+                    if (rows.isEmpty()) {
+                        local.releaseReadGrant(previous)
+                        local.releaseWriteGrant(previous)
+                    } else if (rows.none { TransferGrantPolicy.downloadFolderStillNeeded(it.status) }) {
+                        local.releaseWriteGrant(previous)
+                    }
+                }
+            }
         }
         viewModelScope.launch {
             val name = withContext(Dispatchers.IO) {
@@ -318,13 +377,6 @@ class FilesViewModel(
     fun clearQuery() {
         if (_state.value.query.isEmpty()) return
         _state.update { it.copy(query = "") }
-    }
-
-    fun openHome() {
-        // Walking somewhere else is a new folder, so the old words are dropped with
-        // it: a box that still says "pdf" over a listing that has none looks broken.
-        clearQuery()
-        load(null)
     }
 
     fun enter(entry: RemoteEntry) {
@@ -441,6 +493,11 @@ class FilesViewModel(
         }
     }
 
+    private fun downloadRowsUsing(folderUri: String): List<TransferStore.Job> =
+        transfers.jobs.value.filter {
+            it.direction == TransferDirection.Download && it.localDirUri == folderUri
+        }
+
     private fun currentBrowse(): BrowseState = _state.value.browse
 
     private fun currentPath(): String? = when (val b = currentBrowse()) {
@@ -496,7 +553,11 @@ class FilesViewModel(
         // compiler a non-null value.
         val target = dir ?: return
         viewModelScope.launch {
-            val connection = connectionEntity(state.connectionId)
+            val connection = runCatching { connectionEntity(state.connectionId) }
+                .getOrElse { error ->
+                    say(friendlySshError(error))
+                    return@launch
+                }
             if (connection == null) {
                 say(UiText.Resource(R.string.files_snack_no_connection))
                 return@launch
@@ -527,7 +588,11 @@ class FilesViewModel(
         }
         val target = folder ?: return
         viewModelScope.launch {
-            val connection = connectionEntity(state.connectionId)
+            val connection = runCatching { connectionEntity(state.connectionId) }
+                .getOrElse { error ->
+                    say(friendlySshError(error))
+                    return@launch
+                }
             if (connection == null) {
                 say(UiText.Resource(R.string.files_snack_no_connection))
                 return@launch
@@ -590,11 +655,16 @@ class FilesViewModel(
         if (id <= 0L) throw ConnectionGoneException()
         val connection = repository.getSshConnection(id) ?: throw ConnectionGoneException()
         val keys = repository.getSshKeysForConnection(id)
-        return app.transferTransports.open(connection, keys)
+        val transport = app.transferTransports.open(connection, keys)
+        // What this channel is FOR, so [browseMatchesSavedEndpoint] can tell an
+        // edited profile from a live one.
+        browseEndpoint = connection.endpoint()
+        return transport
     }
 
     /** Hand the browsing channel back (connection changed, or the screen is gone). */
     private fun closeBrowseSession() {
+        browseEndpoint = null
         // NOT viewModelScope: [onCleared] runs this at the exact moment that scope is
         // already cancelled, so the launch would never run and the SSH session would
         // be left to the GC (a server holding a dead SFTP channel open).
@@ -602,6 +672,21 @@ class FilesViewModel(
     }
 
     override fun onCleared() {
+        val folder = _state.value.deviceFolderUri
+        if (folder != null) {
+            transfers.releaseDownloadFolder(folder)
+            val rows = downloadRowsUsing(folder)
+            app.appScope.launch(Dispatchers.IO) {
+                if (rows.isEmpty()) {
+                    local.releaseReadGrant(folder)
+                    local.releaseWriteGrant(folder)
+                } else if (rows.none { TransferGrantPolicy.downloadFolderStillNeeded(it.status) }) {
+                    // Completed rows still need the read grant to open their files;
+                    // no row needs the write grant once every copy is finished.
+                    local.releaseWriteGrant(folder)
+                }
+            }
+        }
         closeBrowseSession()
         super.onCleared()
     }

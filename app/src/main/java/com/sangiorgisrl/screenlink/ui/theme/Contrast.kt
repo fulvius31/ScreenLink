@@ -36,9 +36,6 @@ object Contrast {
         return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
     }
 
-    fun meetsNonTextContrast(foreground: Color, background: Color): Boolean =
-        ratio(foreground, background) >= MIN_NON_TEXT_CONTRAST
-
     /**
      * Result of painting [foreground] at [alpha] over [background] (normal blend,
      * the same compositing Compose does for `color.copy(alpha = ...)`). Used to

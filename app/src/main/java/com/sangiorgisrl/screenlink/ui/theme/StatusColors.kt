@@ -1,9 +1,11 @@
 package com.sangiorgisrl.screenlink.ui.theme
 
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import com.sangiorgisrl.screenlink.agent.AgentSessionStatus
 
 /**
  * Semantic session-state colours - the M3 "extended colors" pattern.
@@ -43,3 +45,15 @@ val LocalStatusColors = staticCompositionLocalOf { LightStatusColors }
 /** Status tones of the active theme (also correct under dynamic colour). */
 @Composable
 fun statusColors(): StatusColors = LocalStatusColors.current
+
+/** The tone an agent session's status wears wherever it is shown. */
+@Composable
+fun agentStatusColor(status: AgentSessionStatus): Color {
+    val tones = statusColors()
+    return when (status) {
+        AgentSessionStatus.RUNNING, AgentSessionStatus.CONNECTED -> tones.active
+        AgentSessionStatus.CONNECTING, AgentSessionStatus.WAITING_APPROVAL -> tones.connecting
+        AgentSessionStatus.ERROR -> MaterialTheme.colorScheme.error
+        else -> tones.idle
+    }
+}

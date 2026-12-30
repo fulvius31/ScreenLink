@@ -27,6 +27,21 @@ class RoomMigrationTest {
         emptyList(),
     )
 
+    /** v1 -> v2: the ssh_keys and connection_keys tables appear. */
+    @Test
+    fun migrate1To2_addsKeyTables() {
+        helper.createDatabase(testDb, 1).close()
+        val db = helper.runMigrationsAndValidate(
+            testDb,
+            2,
+            true,
+            ConnectionDatabase.MIGRATION_1_2,
+        )
+        // Both tables exist and are queryable after the upgrade.
+        db.query("SELECT id FROM ssh_keys").use { assertNotNull(it) }
+        db.query("SELECT connectionId FROM connection_keys").use { assertNotNull(it) }
+    }
+
     /** v2 -> v3: keys gain the stable key_algo tag (default "unknown" for existing rows). */
     @Test
     fun migrate2To3_addsKeyAlgoTag() {

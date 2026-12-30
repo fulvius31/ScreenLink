@@ -2,8 +2,11 @@ package com.sangiorgisrl.screenlink.i18n
 
 import java.io.File
 import java.nio.file.Paths
+import java.util.Locale
 import javax.xml.parsers.DocumentBuilderFactory
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.w3c.dom.Element
@@ -19,6 +22,10 @@ import org.w3c.dom.Element
  *    crash a `getString(id, arg)` call or hide a branch;
  *  - `res/xml/locales_config.xml` (which drives the Android 13+ per-app Languages
  *    page) lists exactly the languages [AppLocale.SUPPORTED] offers in the picker.
+ *
+ * A language the picker cannot NAME is worse than one it does not offer: the entry
+ * would read "English" and the choice would be a guess, so the label resource of
+ * every supported language is pinned too, in every locale and in the picker itself.
  */
 class TranslationParityTest {
 
@@ -174,6 +181,48 @@ class TranslationParityTest {
     }
 
     /**
+     * Detach is the one session action that looks destructive and is not: the session
+     * keeps running on the server and only the view in front of the user changes. It is
+     * reachable twice - the key on the in-app keyboard and the pause button on a session
+     * row - and both open the same dialog with the same title and the same button, each
+     * with its own body. The wording IS the feature, so it is pinned here: every locale
+     * carries both bodies, both bodies promise the session survives, and neither borrows
+     * the irreversible wording that belongs to the delete dialog.
+     */
+    @Test
+    fun `the detach confirmation promises the session survives`() {
+        val bundles = LinkedHashMap<String, Map<String, String>>()
+        bundles["values"] = default.strings
+        localeTags.forEach { bundles["values-$it"] = readBundle(File(resDir, "values-$it")).strings }
+
+        bundles.forEach { (folder, strings) ->
+            val survives = SURVIVAL_PHRASE[folder]
+            assertNotNull(survives, "add the \"keeps running\" wording of $folder to SURVIVAL_PHRASE")
+            val bodies = listOf(BODY_TERMINAL, BODY_OVERVIEW).map { name ->
+                val text = strings[name]
+                assertNotNull(text, "$folder is missing $name")
+                assertTrue(
+                    text!!.contains(survives!!),
+                    "$folder/$name has to say the session keeps running: \"$text\"",
+                )
+                UNDOABLE.forEach { phrase ->
+                    assertFalse(
+                        text.lowercase().contains(phrase.lowercase()),
+                        "$folder/$name must not sound like the delete dialog (\"$phrase\"): \"$text\"",
+                    )
+                }
+                text
+            }
+            // One body per entry point: each says where the way back is from, so the two
+            // must not collapse into the same sentence.
+            assertTrue(bodies[0] != bodies[1], "$folder reuses one detach body for both entry points")
+            // Title and button ARE shared on purpose, so they have to exist at all.
+            assertTrue(strings.getValue(DETACH_TITLE).isNotBlank(), "$folder has no detach title")
+            assertTrue(strings.getValue(DETACH_ACTION).isNotBlank(), "$folder has no detach button label")
+        }
+    }
+
+    /**
      * The per-app "Languages" entry on Android 13+ only lists what
      * `locales_config.xml` declares, so it must agree with the in-app picker.
      */
@@ -197,7 +246,53 @@ class TranslationParityTest {
         assertEquals(AppLocale.SUPPORTED, declared, "locales_config order/content drifted")
     }
 
+    /**
+     * The picker draws one entry per [AppLocale.SUPPORTED] tag and gets its label from
+     * a resource chosen by a `when` on that tag. Add a language without the matching
+     * resource and without the matching branch and nothing else here notices: the menu
+     * just offers a language called "English". So the label name is derived from the tag
+     * (the convention `language_english` / `language_spanish` / `language_italian`
+     * already is) and required in every bundle, and the picker's own mapping is read
+     * from source, as in [com.sangiorgisrl.screenlink.ui.screens.DetachGuardTest].
+     */
+    @Test
+    fun `every supported language is named by its own label`() {
+        val labels = AppLocale.SUPPORTED.filterNot { it == DEFAULT_TAG }.associateWith { tag ->
+            "language_" + Locale(tag).getDisplayLanguage(Locale.ENGLISH).lowercase()
+        }
+        val bundles = LinkedHashMap<String, Map<String, String>>()
+        bundles["values"] = default.strings
+        localeTags.forEach { bundles["values-$it"] = readBundle(File(resDir, "values-$it")).strings }
+        labels.values.forEach { name ->
+            bundles.forEach { (folder, strings) ->
+                // Language names are the SAME text in every locale on purpose, so a user
+                // can always find the one they read - but it still has to exist there.
+                assertTrue(
+                    strings[name]?.isNotBlank() == true,
+                    "$folder has no $name, so a language would be offered without its name",
+                )
+            }
+        }
+        val picker = source("app/src/main/java/com/sangiorgisrl/screenlink/ui/screens/HomeScreen.kt")
+        assertTrue(picker.contains("AppLocale.SUPPORTED.forEach"), "the picker must build its entries from SUPPORTED")
+        labels.forEach { (tag, name) ->
+            assertTrue(
+                picker.contains("\"$tag\" -> R.string.$name"),
+                "the picker has to map \"$tag\" to R.string.$name, or it offers that language as \"English\"",
+            )
+        }
+    }
+
     // ---- helpers -------------------------------------------------------------
+
+    /** Source of a main-source file, for the one scan that reads code instead of resources. */
+    private fun source(path: String): String {
+        var dir: File? = resDir.parentFile?.parentFile?.parentFile
+        while (dir != null && !File(dir, path).isFile) dir = dir.parentFile
+        val file = File(dir ?: resDir, path)
+        assertTrue(file.isFile, "missing $path")
+        return file.readText()
+    }
 
     private fun readBundle(dir: File): Bundle {
         assertTrue(dir.isDirectory, "no such resource folder: ${dir.path}")
@@ -286,6 +381,18 @@ class TranslationParityTest {
     private companion object {
         const val DEFAULT_TAG = "en"
         const val ANDROID_NS = "http://schemas.android.com/apk/res/android"
+        const val DETACH_TITLE = "detach_confirm_title"
+        const val DETACH_ACTION = "detach_confirm_action"
+        const val BODY_TERMINAL = "detach_confirm_body_terminal"
+        const val BODY_OVERVIEW = "detach_confirm_body_overview"
+        /** How each folder says "the session keeps running on the server". */
+        val SURVIVAL_PHRASE = mapOf(
+            "values" to "keeps running",
+            "values-es" to "sigue ejecut\u00e1ndose",
+            "values-it" to "continua a funzionare",
+        )
+        /** Phrases that belong to the DELETE dialog, which really is irreversible. */
+        val UNDOABLE = listOf("cannot be undone", "no se puede deshacer")
         val NAME_ONLY = Regex("""values-([a-zA-Z0-9-]+)""")
         val SPECIFIER = Regex("""%(\d+\$)?[a-zA-Z]""")
         val POSITIONAL = Regex("""%(\d+)\$[a-zA-Z]""")

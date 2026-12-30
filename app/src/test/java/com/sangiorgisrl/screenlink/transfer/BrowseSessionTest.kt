@@ -274,6 +274,29 @@ class BrowseSessionTest {
     }
 
     @Test
+    fun `a channel opened for an old host is replaced before the next tap`() = runBlocking {
+        // The connection was edited while this screen was open - the ordinary "the
+        // server got a new address". The channel in hand still answers, so a
+        // liveness check alone would keep listing the machine the host USED to
+        // point at, and the user would browse the wrong server.
+        val recorder = Recorder()
+        val made = CopyOnWriteArrayList<Fake>()
+        var current = true
+        val session = BrowseSession(
+            open = { Fake(made.size + 1, recorder).also { made += it } },
+            isCurrent = { current },
+        )
+
+        session.use { it.list("/srv") }
+        current = false
+        session.use { it.list("/srv") }
+
+        assertEquals(2, made.size, "the channel for the old endpoint was reused")
+        assertEquals(listOf("1.list", "2.list"), recorder.calls.toList())
+        assertEquals(1, made[0].closes.get(), "the old channel was left open on the server")
+    }
+
+    @Test
     fun `a transport that cannot answer whether it is alive is treated as dead`() = runBlocking {
         val recorder = Recorder()
         val made = CopyOnWriteArrayList<Fake>()

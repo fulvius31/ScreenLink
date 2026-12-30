@@ -3,11 +3,15 @@ package com.sangiorgisrl.screenlink.data
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SmallTest
+import android.util.Base64
 import com.sangiorgisrl.screenlink.ScreenLinkApp
+import com.sangiorgisrl.screenlink.security.CryptoManager
+import com.sangiorgisrl.screenlink.security.SecretDecryptionException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertThrows
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -52,6 +56,16 @@ class RoomKeystoreFunctionalTest {
         repo.deleteKey(repo.getKey(keyId)!!)
         repo.delete(repo.get(connId)!!)
         assertTrue(repo.connections.first().isEmpty())
+    }
+
+    @Test
+    fun corruptedCiphertextIsReportedAsARecoverableCredentialFailure() {
+        assertThrows(SecretDecryptionException::class.java) {
+            CryptoManager.decrypt("not-base64")
+        }
+        assertThrows(SecretDecryptionException::class.java) {
+            CryptoManager.decrypt(Base64.encodeToString(ByteArray(4), Base64.NO_WRAP))
+        }
     }
 
     @Test

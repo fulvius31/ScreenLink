@@ -3,7 +3,10 @@ package com.sangiorgisrl.screenlink.session
 import com.sangiorgisrl.screenlink.R
 import com.sangiorgisrl.screenlink.i18n.UiText
 import com.sangiorgisrl.screenlink.ssh.ScreenCommands
+import com.sangiorgisrl.screenlink.session.LiveTerminalStore.isLive
+import com.sangiorgisrl.screenlink.session.LiveTerminalStore.needsServiceClose
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
@@ -98,5 +101,46 @@ class LiveTerminalStoreTest {
         LiveTerminalStore.addTab(req(null))
         LiveTerminalStore.setActive("nope")
         assertNotEquals("nope", LiveTerminalStore.activeId.value)
+    }
+
+    // --- the states a network handover puts a tab in -----------------------------
+
+    @Test
+    fun `a tab between tunnels is still live, a tab with no network is not`() {
+        // "Live" is what the Home card, the bottom-bar badge and the exit confirmation
+        // all read, so a tab whose re-dial is in flight counts (the session is still on
+        // the server) and a tab with no route to dial over does not (a badge claiming a
+        // live tunnel over a phone with no network is a badge that gets ignored).
+        val reconnecting = LiveTerminalStore.addTab(req("work", "attach"))
+        LiveTerminalStore.updateTab(reconnecting.id, LiveTerminalStore.SessionState.Reconnecting(attempt = 2))
+        assertTrue(LiveTerminalStore.tabOf(reconnecting.id)!!.state.isLive)
+
+        val held = LiveTerminalStore.addTab(req(null))
+        LiveTerminalStore.updateTab(held.id, LiveTerminalStore.SessionState.AwaitingNetwork)
+        assertFalse(LiveTerminalStore.tabOf(held.id)!!.state.isLive)
+    }
+
+    @Test
+    fun `every state the service may still own work for is closed through the service`() {
+        // Closing a tab the service holds (a tunnel, a planned re-dial, a tab waiting for
+        // a network) has to reach the service, or the service dials again a tab the user
+        // just closed.
+        val states = listOf(
+            LiveTerminalStore.SessionState.Connecting,
+            LiveTerminalStore.SessionState.AwaitingNetwork,
+            LiveTerminalStore.SessionState.Reconnecting(attempt = 1),
+        )
+        states.forEach { state ->
+            val tab = LiveTerminalStore.addTab(req(null))
+            LiveTerminalStore.updateTab(tab.id, state)
+            assertTrue(LiveTerminalStore.tabOf(tab.id)!!.state.needsServiceClose, "$state needs the service")
+        }
+        // A tab that is already gone needs nothing: there is no work left to cancel.
+        val dead = LiveTerminalStore.addTab(req(null))
+        LiveTerminalStore.updateTab(dead.id, LiveTerminalStore.SessionState.Finished(UiText.Literal("x")))
+        assertFalse(LiveTerminalStore.tabOf(dead.id)!!.state.needsServiceClose)
+        val failed = LiveTerminalStore.addTab(req(null))
+        LiveTerminalStore.updateTab(failed.id, LiveTerminalStore.SessionState.Error(UiText.Literal("x")))
+        assertFalse(LiveTerminalStore.tabOf(failed.id)!!.state.needsServiceClose)
     }
 }

@@ -4,15 +4,19 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.sangiorgisrl.screenlink.ScreenLinkApp
+import com.sangiorgisrl.screenlink.data.ConnectionRepository
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
-class KeysViewModel(application: Application) : AndroidViewModel(application) {
+class KeysViewModel internal constructor(
+    application: Application,
+    private val repository: ConnectionRepository,
+) : AndroidViewModel(application) {
 
-    private val repository = (application as ScreenLinkApp).repository
+    constructor(application: Application) : this(application, (application as ScreenLinkApp).repository)
 
     /**
      * UI model for the keys list. Deliberately carries only the persisted key-type

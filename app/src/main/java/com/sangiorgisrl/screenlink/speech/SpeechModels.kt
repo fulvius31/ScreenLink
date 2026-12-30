@@ -75,8 +75,14 @@ enum class SpeechBackend {
     /** ML Kit GenAI "Basic": the traditional on-device speech model. */
     OnDeviceModel,
 
-    /** The platform's own recognizer (on-device when the device offers that engine). */
+    /** The platform's own recognizer, running on-device. */
     DeviceRecognizer,
+
+    /**
+     * The platform's generic recognizer when no on-device engine is available.
+     * The platform may send audio to its speech service; the strip must say so.
+     */
+    CloudRecognizer,
 }
 
 /** The words the dictation strip uses for this engine. */
@@ -84,6 +90,7 @@ fun SpeechBackend.labelRes(): Int = when (this) {
     SpeechBackend.Advanced -> R.string.dictate_backend_advanced
     SpeechBackend.OnDeviceModel -> R.string.dictate_backend_model
     SpeechBackend.DeviceRecognizer -> R.string.dictate_backend_device
+    SpeechBackend.CloudRecognizer -> R.string.dictate_backend_cloud
 }
 
 /** The sentence this failure is reported with (resolved in the current language). */

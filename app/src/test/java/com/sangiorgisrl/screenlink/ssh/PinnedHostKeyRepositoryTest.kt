@@ -30,6 +30,41 @@ class PinnedHostKeyRepositoryTest {
     }
 
     @Test
+    fun `a pin is bound to its endpoint host`() {
+        assertEquals(
+            HostKeyRepository.CHANGED,
+            PinnedHostKeyRepository(std, expectedHost = "expected.example")
+                .check("other.example", blob),
+        )
+        assertEquals(
+            HostKeyRepository.OK,
+            PinnedHostKeyRepository(std, expectedHost = "expected.example")
+                .check("EXPECTED.example", blob),
+        )
+    }
+
+    @Test
+    fun `a pin is accepted on a non-default port rewritten by jsch`() {
+        // JSch rewrites host:port to "[host]:port" for ports other than 22 before
+        // consulting the repository, so the pin must match the bare host inside.
+        assertEquals(
+            HostKeyRepository.OK,
+            PinnedHostKeyRepository(std, expectedHost = "expected.example")
+                .check("[expected.example]:2222", blob),
+        )
+        assertEquals(
+            HostKeyRepository.OK,
+            PinnedHostKeyRepository(std, expectedHost = "::1")
+                .check("[::1]:2222", blob),
+        )
+        assertEquals(
+            HostKeyRepository.CHANGED,
+            PinnedHostKeyRepository(std, expectedHost = "expected.example")
+                .check("[other.example]:2222", blob),
+        )
+    }
+
+    @Test
     fun `unrelated pin is rejected as a changed key`() {
         assertEquals(
             HostKeyRepository.CHANGED,

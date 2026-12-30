@@ -1,5 +1,10 @@
 package com.sangiorgisrl.screenlink.transfer
 
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import com.sangiorgisrl.screenlink.R
+
 /**
  * The copy queue read from OUTSIDE the queue: what still moves, what needs
  * attention, and in which order the rows are shown.
@@ -77,6 +82,51 @@ object TransferQueueView {
         badge.count > CAP -> "$CAP+"
         else -> badge.count.toString()
     }
+
+    /**
+     * What the badge says out loud (TalkBack / accessibility description).
+     *
+     * The number spoken is the REAL count rather than [badgeLabel]'s "99+"
+     * floor: the floor exists so the icon is not pushed off the bar, and
+     * someone asking the button what it holds deserves the exact answer.
+     */
+    @Composable
+    fun badgeDescription(badge: Badge): String {
+        if (badge.kind == BadgeKind.None) {
+            return stringResource(R.string.files_open_transfers)
+        }
+        val detail = when (badge.kind) {
+            BadgeKind.Active -> pluralStringResource(
+                R.plurals.files_badge_active,
+                badge.count,
+                badge.count,
+            )
+            BadgeKind.Attention -> pluralStringResource(
+                R.plurals.files_badge_failed,
+                badge.count,
+                badge.count,
+            )
+            BadgeKind.None -> ""
+        }
+        return stringResource(R.string.files_open_transfers_desc, detail)
+    }
+
+    /**
+     * The server a new copy in [direction] most likely belongs to: the one the queue's
+     * newest row for that direction used, falling back to the newest row of any
+     * direction. -1 when the queue names no server at all, which is the honest answer
+     * for an empty queue: the browser then asks, as it always did.
+     *
+     * This exists because the queue screen names the machine on every row, yet its own
+     * **Copy files** button opened a browser with no server selected - so the person who
+     * just watched ten files go to `lab` had to pick `lab` again.
+     */
+    fun preferredConnection(jobs: List<TransferStore.Job>, direction: TransferDirection): Long =
+        // The store publishes rows in the order they were enqueued, so the last row
+        // matching the direction is the newest one.
+        jobs.lastOrNull { it.direction == direction }?.connectionId
+            ?: jobs.lastOrNull()?.connectionId
+            ?: -1L
 
     /** The two bands the queue screen shows, each in its own order. */
     data class Sections(

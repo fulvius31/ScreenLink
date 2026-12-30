@@ -17,7 +17,34 @@ import java.io.ByteArrayOutputStream
  * JSch speaks the SSH wire protocol itself, which is why no native binaries are
  * needed on Android - unlike OpenSSH, which cannot be executed by an app process.
  */
-class SshClient(private val jsch: JSch = JSch()) : SshGateway {
+class SshClient(
+    /**
+     * Creates the JSch instance owned by ONE connection.
+     *
+     * JSch keeps private-key identities in the repository of the JSch object that
+     * created the Session. A single shared JSch would therefore make every later
+     * connection offer every earlier connection's keys. The factory is injectable
+     * for tests, but production always gets a fresh instance here.
+     */
+    private val jschFactory: () -> JSch = { JSch() },
+) : SshGateway {
+
+    /**
+     * Used only for host-key fingerprint hashing. It never receives identities and
+     * is never used to create a Session, so it cannot leak credentials between
+     * connections.
+     */
+    private val fingerprintJsch = JSch()
+
+    init {
+        // JSch's static algorithm table is process-wide. Applying the policy here
+        // as well as at application start keeps every client (including one made
+        // by a test or a future entry point) on the same secure list.
+        SshAlgorithmPolicy.apply()
+    }
+
+    /** A fresh JSch for one connection; visible to the isolation regression test. */
+    internal fun newJschForConnection(): JSch = jschFactory()
 
     companion object {
         /**
@@ -44,6 +71,39 @@ class SshClient(private val jsch: JSch = JSch()) : SshGateway {
          * congested link without letting a genuinely dead one linger for minutes.
          */
         private const val KEEPALIVE_MISSES_TOLERATED = 4
+
+        /**
+         * Short remote commands are probes, not file transfers. Bound the bytes
+         * retained from a hostile or chatty profile so one exec cannot OOM the
+         * app; the pump still drains the pipe so the remote cannot deadlock.
+         */
+        private const val MAX_EXEC_STDOUT_BYTES = 1_048_576
+        private const val MAX_EXEC_STDERR_BYTES = 65_536
+
+        /**
+         * The largest SSH channel packet the app advertises.
+         *
+         * This is a transport property, not a throughput knob. A VPN tunnel built
+         * for a 1400-MTU mobile link silently drops the server's 1.4 KiB TCP
+         * segments (the post-quantum KEX blackhole was one instance of the same
+         * limit). The server sends channel data in packets no larger than the
+         * client's advertised max, so keeping this small keeps every segment under
+         * the path's drop threshold - for terminal output, agent HTTP responses and
+         * history pages alike. 768 leaves room for the SSH/encryption overhead
+         * while staying below the observed pass/fail boundary.
+         */
+        const val VPN_SAFE_PACKET_SIZE = 768
+
+        /**
+         * The channel window for short-lived command channels.
+         *
+         * A command's output is small but can still be several kilobytes (a screen
+         * status listing, an agent log tail). With the default 1 MiB window the
+         * server can queue many packets and TCP coalesces them into a 1.4 KiB
+         * segment, which the VPN drops. Capping the window at two small packets
+         * makes the server wait for our adjust between them.
+         */
+        const val VPN_SAFE_WINDOW_SIZE = 896
     }
 
     /**
@@ -55,20 +115,45 @@ class SshClient(private val jsch: JSch = JSch()) : SshGateway {
         connection: SshConnection,
         keys: List<SshKeyCredential>,
         timeoutMs: Int,
+        smallMss: Boolean,
+        postQuantum: Boolean,
     ): Session {
+        val jsch = newJschForConnection()
         val session = jsch.getSession(connection.username, connection.host, connection.port)
+        // Per-session KEX override: the global JSch default stays classical so a
+        // mobile VPN path cannot be handed the larger post-quantum reply. A Wi-Fi
+        // session opts in here, without changing any other connection.
+        session.setConfig("kex", SshAlgorithmPolicy.kex(postQuantum))
+        if (smallMss) {
+            // The agent's SSH connection carries the OpenCode HTTP responses and
+            // history pages; a 1460-MSS server segment is what a 1400-MTU VPN path
+            // drops. Clamping the client's MSS makes the server send segments the
+            // tunnel can carry, without touching the server.
+            session.setSocketFactory(VpnSafeSocketFactory(timeoutMs))
+        }
         if (connection.password.isNotEmpty()) {
-            session.setPassword(connection.password)
+            // JSch copies the password into its session state; zero our temporary
+            // byte copy as soon as the call returns. The String itself is still
+            // unavoidable (JSch's API starts from a String in the entity).
+            val passwordBytes = connection.password.toByteArray(Charsets.UTF_8)
+            try {
+                session.setPassword(passwordBytes)
+            } finally {
+                passwordBytes.fill(0)
+            }
         }
         // Register the connection's private keys (with their passphrases) as identities.
         for (key in keys) {
+            val privateKeyBytes = key.privateKey.toByteArray(Charsets.UTF_8)
+            val passphraseBytes = key.passphrase
+                .takeIf { it.isNotEmpty() }
+                ?.toByteArray(Charsets.UTF_8)
             try {
-                val passphrase = key.passphrase.takeIf { it.isNotEmpty() }?.toByteArray(Charsets.UTF_8)
                 jsch.addIdentity(
                     key.name,
-                    key.privateKey.toByteArray(Charsets.UTF_8),
+                    privateKeyBytes,
                     null,
-                    passphrase,
+                    passphraseBytes,
                 )
             } catch (e: JSchException) {
                 val reason = when {
@@ -79,6 +164,12 @@ class SshClient(private val jsch: JSch = JSch()) : SshGateway {
                     else -> e.message ?: "failed to load key \"${key.name}\""
                 }
                 throw JSchException(reason, e)
+            } finally {
+                // JSch parses both arrays into its own key object before returning.
+                // Zero the transient copies so the decoded key/passphrase is not
+                // left in a byte[] for the lifetime of the app.
+                privateKeyBytes.fill(0)
+                passphraseBytes?.fill(0)
             }
         }
         // Refuse a host key that does not match this connection's pinned fingerprint
@@ -87,7 +178,12 @@ class SshClient(private val jsch: JSch = JSch()) : SshGateway {
         // aborts the connection (this enforces "no MITM" before credentials leave the
         // device, which used to only happen post-authentication). First contact / same-key
         // legacy pins are accepted and pinned after connect (TOFU).
-        session.setHostKeyRepository(PinnedHostKeyRepository(connection.serverFingerprint))
+        session.setHostKeyRepository(
+            PinnedHostKeyRepository(
+                pinnedFingerprint = connection.serverFingerprint,
+                expectedHost = connection.host,
+            )
+        )
         session.setConfig("StrictHostKeyChecking", "yes")
         // Keep the connection alive through NATs/firewalls and detect a silently dropped
         // link: a dead channel must surface to the reader as a disconnect instead of
@@ -128,7 +224,7 @@ class SshClient(private val jsch: JSch = JSch()) : SshGateway {
      * key blob, which is exactly what OpenSSH fingerprints are computed over.
      */
     override fun serverFingerprint(session: Session): String {
-        val fp = session.hostKey.getFingerPrint(jsch)
+        val fp = session.hostKey.getFingerPrint(fingerprintJsch)
         // jsch returns e.g. "SHA256:base64..." - normalize the prefix to be safe.
         return if (fp.contains(":")) fp else "SHA256:$fp"
     }
@@ -164,8 +260,11 @@ class SshClient(private val jsch: JSch = JSch()) : SshGateway {
      *   verify this host" rather than as permission to connect unverified.
      */
     override fun probeHostKey(connection: SshConnection, timeoutMs: Int): String {
+        val jsch = newJschForConnection()
         val session = jsch.getSession(connection.username, connection.host, connection.port)
-        session.setHostKeyRepository(PinnedHostKeyRepository(null))
+        session.setHostKeyRepository(
+            PinnedHostKeyRepository(pinnedFingerprint = null, expectedHost = connection.host)
+        )
         session.setConfig("StrictHostKeyChecking", "yes")
         // Nothing here authenticates: no setPassword, no addIdentity, and an
         // authentication method list that JSch cannot satisfy.
@@ -192,27 +291,61 @@ class SshClient(private val jsch: JSch = JSch()) : SshGateway {
     data class ExecResult(val exitStatus: Int, val stdout: String, val stderr: String)
 
     /** Run a single remote command through an exec channel and wait for it to finish. */
-    fun exec(session: Session, command: String, timeoutMs: Int = 30_000): ExecResult {
+    fun exec(session: Session, command: String, timeoutMs: Int = 30_000): ExecResult =
+        runExec(session, command, stdin = null, timeoutMs = timeoutMs)
+
+    /**
+     * Run a short command and feed [stdin] to it, for setup steps that need a
+     * secret on stdin instead of on the remote command line (e.g. an OpenCode
+     * server password file). Output is bounded the same way as [exec].
+     */
+    fun execWithInput(
+        session: Session,
+        command: String,
+        stdin: ByteArray,
+        timeoutMs: Int = 30_000,
+    ): ExecResult = runExec(session, command, stdin, timeoutMs)
+
+    private fun runExec(
+        session: Session,
+        command: String,
+        stdin: ByteArray?,
+        timeoutMs: Int,
+    ): ExecResult {
         val channel = session.openChannel("exec") as ChannelExec
         val out = ByteArrayOutputStream()
         val err = ByteArrayOutputStream()
         var exitStatus = -1
         try {
             channel.setCommand(command)
+            channel.setPty(false)
+            channel.setLocalPacketSize(VPN_SAFE_PACKET_SIZE)
+            channel.setLocalWindowSizeMax(VPN_SAFE_WINDOW_SIZE)
+            stdin?.let { channel.setInputStream(it.inputStream()) }
             // Drain stdout + stderr CONCURRENTLY (this JSch fork has no blocking
             // Channel.waitFor). Reading both pipes at once is required so a full pipe
             // can't deadlock; the pump threads block on read() and the latch wakes
             // exactly when the command finishes (or the deadline hits).
             val done = java.util.concurrent.CountDownLatch(2)
-            fun pump(stream: java.io.InputStream?, sink: ByteArrayOutputStream) {
+            fun pump(
+                stream: java.io.InputStream?,
+                sink: ByteArrayOutputStream,
+                limit: Int,
+            ) {
                 Thread {
                     try {
                         if (stream != null) {
                             val buf = ByteArray(8192)
+                            var written = 0
                             while (true) {
                                 val n = stream.read(buf)
                                 if (n <= 0) break
-                                sink.write(buf, 0, n)
+                                val room = (limit - written).coerceAtLeast(0)
+                                if (room > 0) {
+                                    val take = minOf(n, room)
+                                    sink.write(buf, 0, take)
+                                    written += take
+                                }
                             }
                         }
                     } catch (_: Exception) {
@@ -226,13 +359,13 @@ class SshClient(private val jsch: JSch = JSch()) : SshGateway {
                     start()
                 }
             }
-            pump(channel.inputStream, out)
-            pump(channel.errStream, err)
+            pump(channel.inputStream, out, MAX_EXEC_STDOUT_BYTES)
+            pump(channel.errStream, err, MAX_EXEC_STDERR_BYTES)
+            // Fix the deadline BEFORE connect so a slow handshake cannot eat
+            // the command's own budget (the total stays one timeoutMs).
+            val deadline = System.currentTimeMillis() + timeoutMs
             channel.connect(timeoutMs)
             // Block (efficiently) until both streams hit EOF or the deadline elapses.
-            // The deadline is fixed BEFORE connect so a slow handshake cannot eat the
-            // command's own budget.
-            val deadline = System.currentTimeMillis() + timeoutMs
             val waited = done.await(
                 (deadline - System.currentTimeMillis()).coerceAtLeast(0L),
                 java.util.concurrent.TimeUnit.MILLISECONDS,
@@ -246,15 +379,48 @@ class SshClient(private val jsch: JSch = JSch()) : SshGateway {
             // Only trust the exit status once the channel is actually closed (both
             // streams can sit at EOF for a transient window while isClosed is still
             // false, which would otherwise read as a bogus exit status -1).
+            val closeDeadline = System.currentTimeMillis() + 500L
+            while (!channel.isClosed && System.currentTimeMillis() < closeDeadline) {
+                Thread.sleep(10L)
+            }
             exitStatus = if (channel.isClosed) channel.exitStatus else -1
         } finally {
-            channel.disconnect()
+            runCatching { channel.disconnect() }
         }
         return ExecResult(
             exitStatus = exitStatus,
             stdout = String(out.toByteArray(), Charsets.UTF_8).trim(),
             stderr = String(err.toByteArray(), Charsets.UTF_8).trim(),
         )
+    }
+
+    /**
+     * Open a long-lived exec channel for a structured agent protocol.
+     *
+     * Unlike [exec], this returns the live channel: the caller owns stdin/stdout
+     * (JSON-RPC or JSONL) and must close it. No PTY is requested by default, so a
+     * CLI that speaks a machine protocol gets raw bytes rather than terminal echo
+     * and CR/LF translation.
+     */
+    @Throws(JSchException::class)
+    fun openExecChannel(
+        session: Session,
+        command: String,
+        pty: Boolean = false,
+        timeoutMs: Int = 15_000,
+    ): ChannelExec {
+        val channel = session.openChannel("exec") as ChannelExec
+        channel.setCommand(command)
+        channel.setPty(pty)
+        channel.setLocalPacketSize(VPN_SAFE_PACKET_SIZE)
+        channel.setLocalWindowSizeMax(VPN_SAFE_WINDOW_SIZE)
+        try {
+            channel.connect(timeoutMs)
+        } catch (e: Exception) {
+            runCatching { channel.disconnect() }
+            throw e
+        }
+        return channel
     }
 
     fun isScreenInstalled(session: Session): Boolean {
@@ -265,8 +431,7 @@ class SshClient(private val jsch: JSch = JSch()) : SshGateway {
     /** Parse the output of `screen -ls` into a list of sessions. */
     fun listScreenSessions(session: Session): List<ScreenSession> {
         val r = exec(session, ScreenCommands.listSessionsCommand())
-        if (r.exitStatus != 0 && r.stdout.contains("No Sockets found")) return emptyList()
-        return ScreenSessions.parse(r.stdout)
+        return ScreenListing.parse(r.exitStatus, r.stdout, r.stderr)
     }
 
     /** Create a detached GNU Screen session on the remote host. */
@@ -292,7 +457,13 @@ class SshClient(private val jsch: JSch = JSch()) : SshGateway {
         channel.setPtyType("xterm-256color")
         channel.setPtySize(columns, rows, 0, 0)
         channel.setAgentForwarding(false)
-        channel.connect(timeoutMs)
+        channel.setLocalPacketSize(VPN_SAFE_PACKET_SIZE)
+        try {
+            channel.connect(timeoutMs)
+        } catch (e: Exception) {
+            runCatching { channel.disconnect() }
+            throw e
+        }
         return channel
     }
 
@@ -306,6 +477,7 @@ class SshClient(private val jsch: JSch = JSch()) : SshGateway {
     @Throws(JSchException::class)
     override fun openSftp(session: Session, timeoutMs: Int): ChannelSftp {
         val channel = session.openChannel("sftp") as ChannelSftp
+        channel.setLocalPacketSize(VPN_SAFE_PACKET_SIZE)
         try {
             channel.connect(timeoutMs)
         } catch (e: Exception) {

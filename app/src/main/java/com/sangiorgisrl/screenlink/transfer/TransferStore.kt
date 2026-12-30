@@ -7,6 +7,7 @@ import java.util.concurrent.CancellationException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -55,6 +56,17 @@ class TransferStore(
          */
         val desiredName: String,
         val remotePath: String,
+        /**
+         * The device document this row involves, as a `content://` URI ("" until there
+         * is one).
+         *
+         * Upload: the document the app READS, handed over by the picker or the share
+         * sheet, and the reason the batch holds a read grant.
+         * Download: the document the copy WROTE, filled in the moment the copy finishes
+         * so the row can offer to open the file the user just asked for. A failed or
+         * cancelled download keeps it blank, because the queue deleted the half-written
+         * document.
+         */
         val localUri: String,
         /** Destination folder for a download (null for an upload). */
         val localDirUri: String?,
@@ -101,6 +113,18 @@ class TransferStore(
 
     private val cancelFlags = java.util.concurrent.ConcurrentHashMap<String, AtomicBoolean>()
     private val lastPublish = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    /** Upload URIs whose grant/cache copy has already been cleaned once. */
+    private val cleanedUploadUris = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    /**
+     * Download folders a live Files screen still owns.
+     *
+     * The queue may release folder grants once every download row using them is
+     * gone, but the Files screen keeps its selected destination for the next copy.
+     * Keeping this set here prevents "Clear finished" from revoking the folder out
+     * from under a screen that is still open.
+     */
+    private val retainedDownloadFolders = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val counter = AtomicInteger(0)
 
     /**
@@ -192,6 +216,9 @@ class TransferStore(
                 totalBytes = spec.totalBytes,
             ).also { cancelFlags[it.id] = AtomicBoolean(false) }
         }
+        // A URI queued again (a retry or a re-pick) needs its own cleanup pass.
+        specs.map { it.localUri }.filter { it.isNotBlank() }.distinct()
+            .forEach { cleanedUploadUris.remove(it) }
         _jobs.update { it + jobs }
         // Ask for the process to be held up BEFORE the first handshake: a copy the
         // user just started must not be reclaimable while the queue is starting it.
@@ -257,14 +284,67 @@ class TransferStore(
         }
     }
 
+    /** Remember the folder a live Files screen is still using for future downloads. */
+    fun retainDownloadFolder(uri: String) {
+        if (uri.isNotBlank()) retainedDownloadFolders += uri
+    }
+
+    /** The Files screen moved away from or was closed; the queue may release it. */
+    fun releaseDownloadFolder(uri: String) {
+        retainedDownloadFolders -= uri
+    }
+
     /** Drop finished rows so the list can get out of the way. */
     fun clearFinished() {
-        val finished = _jobs.value
-            .filter { it.status == TransferStatus.Completed || it.status == TransferStatus.Failed || it.status == TransferStatus.Cancelled }
-            .map { it.id }
-            .toSet()
+        val finishedJobs = _jobs.value.filter {
+            it.status == TransferStatus.Completed ||
+                it.status == TransferStatus.Failed ||
+                it.status == TransferStatus.Cancelled
+        }
+        val finished = finishedJobs.map { it.id }.toSet()
         _jobs.update { list -> list.filterNot { it.id in finished } }
         finished.forEach { id -> cancelFlags.remove(id); lastPublish.remove(id) }
+
+        // A failed upload can be retried from its row, so its local source must
+        // survive until the row is cleared. Once cleared, release the grant and
+        // delete a staged share copy if no other row still needs it.
+        val uploadUris = finishedJobs
+            .filter { it.direction == TransferDirection.Upload }
+            .map { it.localUri }
+            .filter { it.isNotBlank() }
+            .distinct()
+        if (uploadUris.isNotEmpty()) {
+            scope.launch(Dispatchers.IO) { releaseGrantsOf(uploadUris) }
+        }
+
+        // Download rows do not own a read grant on the document they wrote; they
+        // own the picked folder's read/write tree grant. Release both once no
+        // remaining row needs that folder and no live Files screen is retaining it.
+        val finishedDownloadFolders = finishedJobs
+            .filter { it.direction == TransferDirection.Download }
+            .mapNotNull { it.localDirUri }
+            .filter { it.isNotBlank() }
+            .distinct()
+        if (finishedDownloadFolders.isNotEmpty()) {
+            val stillNeeded = _jobs.value
+                .filter {
+                    it.direction == TransferDirection.Download &&
+                        it.localDirUri != null &&
+                        TransferGrantPolicy.downloadFolderStillNeeded(it.status)
+                }
+                .mapNotNull { it.localDirUri }
+                .toSet()
+            val releasable = finishedDownloadFolders
+                .filter { it !in stillNeeded && it !in retainedDownloadFolders }
+            if (releasable.isNotEmpty()) {
+                scope.launch(Dispatchers.IO) {
+                    releasable.forEach { folder ->
+                        runCatching { local.releaseWriteGrant(folder) }
+                        runCatching { local.releaseReadGrant(folder) }
+                    }
+                }
+            }
+        }
     }
 
     // --- execution ------------------------------------------------------------
@@ -312,7 +392,9 @@ class TransferStore(
                 failRemaining(jobIds, UiText.Resource(R.string.err_connection_missing))
                 return
             }
-            val keys = repository.getSshKeysForConnection(connectionId)
+            // Note: the credentials are read again for every handshake below, because
+            // a batch outlives an edit to this row just as easily as it outlives a
+            // dropped tunnel. This first read only answers "does the row exist yet".
             for (id in jobIds) {
                 val job = _jobs.value.firstOrNull { it.id == id } ?: continue
                 if (job.status != TransferStatus.Queued) continue // cancelled while queued
@@ -340,8 +422,22 @@ class TransferStore(
                         if (stale != null && !runCatching { stale.isAlive() }.getOrDefault(false)) {
                             abandonSession()
                         }
-                        val active = transport
-                            ?: transports.open(connection, keys).also { transport = it }
+                        val active = transport ?: run {
+                            // Re-read the profile at the moment of the handshake, rather
+                            // than reusing the snapshot this batch took when it started.
+                            // A queue can run for minutes, and a host or port edited in
+                            // that window comes with a pin that was just cleared in the
+                            // row: dialling the old address while still enforcing the old
+                            // pin is how a perfectly ordinary profile edit keeps failing
+                            // until the app is restarted.
+                            val fresh = repository.getSshConnection(connectionId)
+                            if (fresh == null) {
+                                failRemaining(jobIds, UiText.Resource(R.string.err_connection_missing))
+                                return
+                            }
+                            transports.open(fresh, repository.getSshKeysForConnection(connectionId))
+                                .also { transport = it }
+                        }
                         execute(current, active, est)
                         patch(id) {
                             it.copy(
@@ -396,6 +492,10 @@ class TransferStore(
                     }
                 }
             }
+        } catch (e: CancellationException) {
+            // Cancellation is not a failure: runGroup marks the rest cancelled.
+            // Swallowing it here would fail jobs the user never asked to stop.
+            throw e
         } catch (e: Exception) {
             failRemaining(jobIds, friendlyTransferError(e))
         } finally {
@@ -411,8 +511,12 @@ class TransferStore(
         // The total can still be unknown when the job was queued (a share that did
         // not report a size), so it is re-read here and the listener closes over it.
         var total = job.totalBytes
+        // Zero, not a sentinel: a known-size job that transferred no bytes must
+        // still fail verification even when the progress callback never fired.
+        var transferredBytes = 0L
         val listener = object : ProgressListener {
             override fun onBytes(transferred: Long) {
+                transferredBytes = transferred
                 val estimate = est.update(clock(), transferred, total)
                 publish(job.id, transferred, total, estimate)
             }
@@ -437,12 +541,31 @@ class TransferStore(
                 try {
                     transport.upload(source, target, listener)
                 } catch (e: Exception) {
-                    // [uniqueRemotePath] proved this name was free before the copy
-                    // started, so whatever sits at it now is OUR half-written file.
-                    // Leaving it behind is the worse failure: the user finds a
-                    // truncated copy next to the real one and cannot tell them apart.
-                    runCatching { transport.delete(target) }
+                    // The transport uploads to an app-owned temporary name and
+                    // cleans that name up itself. Never delete the destination here:
+                    // another process may have created it after our existence check,
+                    // and it is not ours to remove.
                     throw e
+                }
+                // Verify against both the streamed count and the server's own
+                // stat. An unknown source size is verified by the fresh remote stat;
+                // if neither is available the transfer fails closed. A failed
+                // verification also removes the committed destination so a retry
+                // is not renamed to "(1)" over a wrong-size file.
+                val expectedSource = source.sizeBytes.takeIf { it > 0L }
+                val remoteSize = transport.remoteSize(target)
+                val failure = when {
+                    expectedSource != null && transferredBytes != expectedSource ->
+                        TransferIntegrityException(expectedSource, transferredBytes)
+                    remoteSize != null && remoteSize != transferredBytes ->
+                        TransferIntegrityException(remoteSize, transferredBytes)
+                    expectedSource == null && remoteSize == null ->
+                        TransferSizeUnverifiedException()
+                    else -> null
+                }
+                if (failure != null) {
+                    runCatching { transport.delete(target) }
+                    throw failure
                 }
             }
             TransferDirection.Download -> {
@@ -450,9 +573,25 @@ class TransferStore(
                 // the state that queued it: say "pick a folder" rather than write
                 // the file nowhere.
                 val dir = job.localDirUri?.takeIf { it.isNotBlank() } ?: throw NoDestinationException()
-                val taken = runCatching { local.childNames(dir) }.getOrDefault(emptyList())
+                // A provider that will not list the folder cannot prove a name is
+                // free. Fail the download instead of guessing and risking an
+                // overwrite.
+                val taken = try {
+                    local.childNames(dir)
+                } catch (e: Exception) {
+                    throw FolderNotWritableException(job.desiredName, e)
+                }
                 val name = RemotePaths.uniqueName(job.desiredName, taken.toSet())
                 if (name != job.fileName) patch(job.id) { it.copy(fileName = name) }
+                // The listing snapshot can be stale (a file changed since the screen
+                // was opened). Prefer the server's fresh stat for the expected size
+                // and progress total; fall back to the listing only if stat fails.
+                val freshRemoteSize = transport.remoteSize(job.remotePath)
+                val expectedDownload = freshRemoteSize ?: total.takeIf { it > 0L }
+                if (freshRemoteSize != null && freshRemoteSize != total) {
+                    total = freshRemoteSize
+                    patch(job.id) { it.copy(totalBytes = total) }
+                }
                 val sink = local.sink(dir, name, null)
                 try {
                     transport.download(job.remotePath, sink, listener)
@@ -461,6 +600,24 @@ class TransferStore(
                     // must not leave a partial file in the folder the user picked.
                     runCatching { sink.discard() }
                     throw e
+                }
+                val failure = when {
+                    expectedDownload == null -> TransferSizeUnverifiedException()
+                    transferredBytes != expectedDownload ->
+                        TransferIntegrityException(expectedDownload, transferredBytes)
+                    else -> null
+                }
+                if (failure != null) {
+                    runCatching { sink.discard() }
+                    throw failure
+                }
+                // The copy is finished and the document is real: remember WHERE it is,
+                // so the queue row can hand the user the file they just copied instead
+                // of only a tick and a name. Recorded after the copy for exactly that
+                // reason - a row that failed or was cancelled never gets here, and its
+                // half-written document was deleted just above.
+                sink.localUri()?.takeIf { it.isNotBlank() }?.let { written ->
+                    patch(job.id) { it.copy(localUri = written) }
                 }
             }
         }
@@ -557,8 +714,9 @@ class TransferStore(
      * honest:
      *  - ONE release per URI, not per row: a batch that queued the same document
      *    twice (two folders, or a retry) must not hand the grant back twice.
-     *  - never while another row still needs it: a batch that is still Queued or
-     *    Running on the same URI would lose the file under its own copy.
+     *  - never while another row still needs it: a Queued, Running, Failed or
+     *    Cancelled row on the same URI still has a Retry path and would lose the
+     *    file under its own copy.
      *
      * The URI list is snapshotted when the batch STARTS (see [readGrantUris]) rather
      * than read off the rows at the end: "Clear finished" can drop the rows of a
@@ -567,18 +725,33 @@ class TransferStore(
      */
     private fun releaseGrantsOf(uris: List<String>) {
         uris.forEach { uri ->
-            val stillInUse = _jobs.value.any {
-                it.localUri == uri &&
-                    (it.status == TransferStatus.Queued || it.status == TransferStatus.Running)
+            // A queued, running, failed OR cancelled row still has a Retry button,
+            // so its source file and read grant must survive until the user clears
+            // the row. Only a completed upload is really done with its source.
+            val stillNeeded = _jobs.value.any {
+                it.direction == TransferDirection.Upload &&
+                    it.localUri == uri &&
+                    TransferGrantPolicy.uploadSourceStillNeeded(it.status)
             }
-            if (!stillInUse) runCatching { local.releaseReadGrant(uri) }
+            if (!stillNeeded && cleanedUploadUris.add(uri)) {
+                runCatching { local.releaseReadGrant(uri) }
+                runCatching { local.deleteStaged(uri) }
+            }
         }
     }
 
-    /** The distinct non-blank source URIs behind [jobIds] (one entry per document). */
+    /**
+     * The distinct device documents this batch READS (one entry per document).
+     *
+     * Uploads only. A download row also carries a `localUri` - the document it wrote -
+     * but the app never held a read grant on that one: it created the file inside a
+     * folder the user granted write access to, and releasing a grant for it would be a
+     * call about a permission that was never handed out.
+     */
     private fun readGrantUris(jobIds: List<String>): List<String> =
-        jobIds.mapNotNull { id -> _jobs.value.firstOrNull { it.id == id }?.localUri }
-            .filter { it.isNotBlank() }
+        jobIds.mapNotNull { id -> _jobs.value.firstOrNull { it.id == id } }
+            .filter { it.direction == TransferDirection.Upload && it.localUri.isNotBlank() }
+            .map { it.localUri }
             .distinct()
 
     private fun patch(jobId: String, transform: (Job) -> Job) {

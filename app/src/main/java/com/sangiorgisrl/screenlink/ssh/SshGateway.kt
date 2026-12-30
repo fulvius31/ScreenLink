@@ -19,6 +19,18 @@ interface SshGateway {
         connection: SshConnection,
         keys: List<SshKeyCredential> = emptyList(),
         timeoutMs: Int = 15_000,
+        /**
+         * Clamp the client's TCP MSS (and advertised window) so a mobile VPN path
+         * cannot drop the server's 1.4 KiB segments. Used by the agent service,
+         * whose HTTP responses and history pages are the large traffic.
+         */
+        smallMss: Boolean = false,
+        /**
+         * Offer the post-quantum hybrid KEX on this session. Only a Wi-Fi path has
+         * the headroom for its ~1.4 KB handshake reply; the agent service decides
+         * from the current network and the user's setting.
+         */
+        postQuantum: Boolean = false,
     ): Session
 
     /**

@@ -11,7 +11,6 @@ import android.util.TypedValue
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
-import android.view.inputmethod.InputMethodManager
 import com.sangiorgisrl.screenlink.terminal.emulator.TermSession
 import com.sangiorgisrl.screenlink.terminal.emulator.TerminalSessionClient
 import com.sangiorgisrl.screenlink.terminal.view.TerminalView
@@ -22,7 +21,6 @@ import kotlin.math.roundToInt
  * {@link TerminalViewClient} for the SSH terminal screen.
  *
  * Wires the terminal view the way a terminal emulator has to be wired:
- * - tapping the screen shows the soft keyboard (InputMethodManager, with a delay)
  * - pinch-zoom steps the font size up/down (onScale() -> changeFontSize)
  */
 class DefaultTerminalViewClient(
@@ -35,12 +33,12 @@ class DefaultTerminalViewClient(
         private const val KEY_FONT_SIZE_SP = "terminal_font_size_sp"
 
         /** Base / limits stored in sp (device-independent; converted to px at apply time). */
-        private const val DEFAULT_FONT_SIZE_SP = 14f
-        private const val MIN_FONT_SIZE_SP = 10f
-        private const val MAX_FONT_SIZE_SP = 28f
+        const val DEFAULT_FONT_SIZE_SP = 14f
+        const val MIN_FONT_SIZE_SP = 10f
+        const val MAX_FONT_SIZE_SP = 28f
 
         /** One A+ / A- / pinch zoom step, in sp. */
-        private const val FONT_STEP_SP = 2f
+        const val FONT_STEP_SP = 2f
 
         /** Read the persisted terminal font size (sp), clamped to sane bounds. */
         fun loadFontSizeSp(context: Context): Float =
@@ -48,7 +46,12 @@ class DefaultTerminalViewClient(
                 .getFloat(KEY_FONT_SIZE_SP, DEFAULT_FONT_SIZE_SP)
                 .coerceIn(MIN_FONT_SIZE_SP, MAX_FONT_SIZE_SP)
 
-        private fun saveFontSizeSp(context: Context, fontSizeSp: Float) {
+        /**
+         * Persist the default terminal size. Settings uses this to set the size a
+         * NEW tab starts at; the per-tab A-/A+ and pinch zoom write the same key,
+         * so there is exactly one source of truth for the size.
+         */
+        fun saveFontSizeSp(context: Context, fontSizeSp: Float) {
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .edit { putFloat(KEY_FONT_SIZE_SP, fontSizeSp.coerceIn(MIN_FONT_SIZE_SP, MAX_FONT_SIZE_SP)) }
         }
@@ -73,27 +76,6 @@ class DefaultTerminalViewClient(
             sp,
             terminalView.resources.displayMetrics,
         ).roundToInt()
-
-    private val showKeyboardRunnable = Runnable {
-        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-        try {
-            imm?.showSoftInput(terminalView, 0)
-        } catch (_: Exception) {
-            // Ignore - keyboard may already be visible.
-        }
-    }
-
-    /** Call after attach to request the software keyboard (the IME needs a delay). */
-    fun showKeyboard() {
-        terminalView.removeCallbacks(showKeyboardRunnable)
-        terminalView.postDelayed(showKeyboardRunnable, 300)
-    }
-
-    fun hideKeyboard() {
-        terminalView.removeCallbacks(showKeyboardRunnable)
-        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-        imm?.hideSoftInputFromWindow(terminalView.windowToken, 0)
-    }
 
     override fun onSingleTapUp(e: MotionEvent) {
         onTerminalTapped()

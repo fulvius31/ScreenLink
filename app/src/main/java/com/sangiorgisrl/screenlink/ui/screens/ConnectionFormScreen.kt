@@ -22,6 +22,7 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.NetworkCheck
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Save
 import androidx.compose.material.icons.outlined.Visibility
@@ -36,6 +37,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -71,6 +73,7 @@ fun ConnectionFormScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     var menuOpen by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
     var confirmDelete by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    var confirmForgetKey by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
 
     // M3 text-field error state: the message belongs under the field it refers to,
     // not in one shared line at the bottom of the form. Hidden until the first
@@ -277,6 +280,35 @@ fun ConnectionFormScreen(
                         else -> Unit
                     }
                 }
+                if (viewModel.isEditing && (state.hasPinnedKey || state.hostKeyForgotten)) {
+                    Spacer(Modifier.height(12.dp))
+                    if (state.hasPinnedKey) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.form_hostkey_pinned),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = { confirmForgetKey = true }) {
+                                Text(
+                                    stringResource(R.string.form_hostkey_forget),
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = stringResource(R.string.form_hostkey_forgotten),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.tertiary,
+                        )
+                    }
+                }
                 Spacer(Modifier.height(24.dp))
 
                 Text(
@@ -351,6 +383,46 @@ fun ConnectionFormScreen(
                     }
                 }
 
+                // Reachability check before saving: catches a typo, a closed port
+                // or a VPN that is not carrying the app. It does not sign in.
+                OutlinedButton(
+                    onClick = viewModel::testConnection,
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !state.isTesting,
+                ) {
+                    if (state.isTesting) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.width(22.dp).height(22.dp),
+                            strokeWidth = 2.dp,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(R.string.form_testing))
+                    } else {
+                        Icon(Icons.Outlined.NetworkCheck, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(R.string.form_test_connection))
+                    }
+                }
+                state.testResult?.let { result ->
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = result.rememberResolved(),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (state.testOk == true) {
+                            MaterialTheme.colorScheme.tertiary
+                        } else {
+                            MaterialTheme.colorScheme.error
+                        },
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = stringResource(R.string.form_test_help),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(16.dp))
+
                 Button(
                     // Only leave the screen when the save really succeeded: an invalid
                     // form must stay open so the inline errors can be fixed.
@@ -383,6 +455,25 @@ fun ConnectionFormScreen(
                 }
             }
         }
+    }
+
+    if (confirmForgetKey) {
+        AlertDialog(
+            onDismissRequest = { confirmForgetKey = false },
+            icon = { Icon(Icons.Outlined.Lock, contentDescription = null) },
+            title = { Text(stringResource(R.string.form_hostkey_forget_title)) },
+            text = { Text(stringResource(R.string.form_hostkey_forget_body)) },
+            confirmButton = {
+                TextButton(onClick = { confirmForgetKey = false; viewModel.forgetHostKey() }) {
+                    Text(stringResource(R.string.form_hostkey_forget), fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmForgetKey = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            },
+        )
     }
 
     if (confirmDelete) {

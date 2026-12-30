@@ -18,7 +18,13 @@ data class SshConnection(
     val password: String,
     val screenSessionName: String?,
     val serverFingerprint: String?,
-)
+) {
+    /** Never let a password reach a log, crash report, or debugger dump. */
+    override fun toString(): String =
+        "SshConnection(id=$id, displayName=$displayName, username=$username, host=$host, " +
+            "port=$port, password=<redacted>, screenSessionName=$screenSessionName, " +
+            "serverFingerprint=$serverFingerprint)"
+}
 
 /** Decrypted SSH private-key material for one saved key. */
 data class SshKeyCredential(
@@ -26,4 +32,8 @@ data class SshKeyCredential(
     val name: String,
     val privateKey: String,
     val passphrase: String,
-)
+) {
+    /** Private key material and its passphrase must never be printed. */
+    override fun toString(): String =
+        "SshKeyCredential(id=$id, name=$name, privateKey=<redacted>, passphrase=<redacted>)"
+}

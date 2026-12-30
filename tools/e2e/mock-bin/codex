@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+import json
+import os
+import sys
+
+def send(obj):
+    print(json.dumps(obj), flush=True)
+
+def main():
+    if len(sys.argv) >= 2:
+        if sys.argv[1] == "--version":
+            print("codex-cli 0.164.0")
+            return 0
+        if sys.argv[1:3] == ["login", "status"]:
+            print("Logged in")
+            return 0
+    if len(sys.argv) < 2 or sys.argv[1] != "app-server":
+        print("mock codex only supports app-server", file=sys.stderr)
+        return 1
+    pending_approval = None
+    for raw in sys.stdin:
+        raw = raw.strip()
+        if not raw:
+            continue
+        try:
+            msg = json.loads(raw)
+        except Exception:
+            continue
+        method = msg.get("method")
+        rid = msg.get("id")
+        params = msg.get("params") or {}
+        if method == "initialize":
+            send({"id": rid, "result": {
+                "userAgent": "screenlink-mock/0.0.1 (linux) dumb",
+                "platformFamily": "unix",
+                "platformOs": "linux",
+            }})
+        elif method == "initialized":
+            pass
+        elif method == "thread/start":
+            # A clear is a replacement thread, not a deletion: app-server is told
+            # why through `sessionStartSource` and answers with a new thread id.
+            thread_id = "thread_mock_cleared" \
+                if params.get("sessionStartSource") == "clear" else "thread_mock"
+            send({"id": rid, "result": {"thread": {
+                "id": thread_id, "model": "mock-model", "cwd": params.get("cwd"),
+                "status": {"type": "idle"},
+            }}})
+            send({"method": "thread/started", "params": {"thread": {
+                "id": thread_id, "model": "mock-model",
+            }}})
+        elif method == "thread/resume":
+            thread_id = params.get("threadId") or "thread_mock"
+            send({"id": rid, "result": {"thread": {
+                "id": thread_id, "model": "mock-model",
+            }}})
+        elif method == "turn/start":
+            turn_id = "turn_mock"
+            send({"id": rid, "result": {"turn": {"id": turn_id}}})
+            send({"method": "turn/started", "params": {"turn": {"id": turn_id}}})
+            send({"method": "item/agentMessage/delta", "params": {
+                "itemId": "msg_mock", "delta": "Hello from Codex mock",
+            }})
+            send({"id": 99, "method": "item/commandExecution/requestApproval", "params": {
+                "itemId": "call_mock",
+                "reason": "Run the mock test suite",
+                "command": "echo codex-mock",
+                "cwd": "/srv/mock-project",
+                "availableDecisions": ["accept", "acceptForSession", "cancel"],
+            }})
+            pending_approval = 99
+        elif method == "turn/steer":
+            send({"id": rid, "result": {"turnId": "turn_mock"}})
+        elif method == "turn/interrupt":
+            send({"id": rid, "result": {}})
+            send({"method": "turn/completed", "params": {
+                "turn": {"id": "turn_mock"}, "status": "interrupted",
+            }})
+        elif method == "model/list":
+            # Shape measured against codex-cli 0.172.0: the human name is
+            # `displayName`, and both `id` and `model` carry the id.
+            send({"id": rid, "result": {"data": [
+                {"id": "mock-model", "model": "mock-model", "displayName": "Mock",
+                 "description": "The mock default"},
+                {"model": "mock-mini", "displayName": "Mock Mini"},
+            ]}})
+        elif method == "thread/compact/start":
+            send({"id": rid, "result": {}})
+        elif method == "review/start":
+            state = os.path.join(os.environ.get("SCREENLINK_E2E_STATE_DIR", "/tmp"),
+                                 "screenlink-mock-codex-review.json")
+            with open(state, "w", encoding="utf-8") as f:
+                json.dump(params, f)
+            send({"id": rid, "result": {}})
+        elif method is None and rid == pending_approval:
+            send({"method": "serverRequest/resolved", "params": {"requestId": pending_approval}})
+            send({"method": "turn/completed", "params": {
+                "turn": {"id": "turn_mock"}, "status": "completed",
+            }})
+            pending_approval = None
+        elif rid is not None:
+            send({"id": rid, "result": {}})
+    return 0
+
+if __name__ == "__main__":
+    sys.exit(main())

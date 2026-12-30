@@ -34,6 +34,14 @@ import kotlinx.coroutines.withContext
 class BrowseSession(
     /** Opens a fresh channel. Main-safe: the connector does its own IO hop. */
     private val open: suspend () -> TransferTransport,
+    /**
+     * Whether the channel in hand still belongs to the profile the user is looking
+     * at. Defaults to "always", which is right for a holder that owns its channel per
+     * connection; a screen whose profile can be edited from under it (the Files
+     * screen, the workspace folder picker) compares the saved host and port here so
+     * an edited endpoint is redialled instead of browsed.
+     */
+    private val isCurrent: suspend () -> Boolean = { true },
     private val blocking: CoroutineDispatcher = Dispatchers.IO,
 ) {
 
@@ -81,7 +89,7 @@ class BrowseSession(
             // reading a pipe error (and, for a call that may not be repeated, so
             // there is no failed call at all).
             val stale = channel
-            if (stale != null && !isAlive(stale)) dropChannel()
+            if (stale != null && (!isAlive(stale) || !isCurrent())) dropChannel()
             val opened = channel ?: open().also { channel = it }
             try {
                 return withContext(blocking) { block(opened) }

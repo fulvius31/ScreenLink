@@ -4,6 +4,7 @@ import com.jcraft.jsch.ChannelSftp
 import com.jcraft.jsch.JSchException
 import com.jcraft.jsch.SftpException
 import com.sangiorgisrl.screenlink.R
+import com.sangiorgisrl.screenlink.security.SecretDecryptionException
 import com.sangiorgisrl.screenlink.i18n.UiText
 import com.sangiorgisrl.screenlink.ssh.friendlySshError
 import com.sangiorgisrl.screenlink.ssh.isDeadTransportSignal
@@ -38,6 +39,16 @@ class DestinationExistsException(val fileName: String) :
  * re-pick the folder, or pick a different one - while "could not create file" on
  * its own reads like a bug in the app.
  */
+/** The copy returned but the byte counts disagree: a truncated transfer. */
+class TransferIntegrityException(
+    val expected: Long,
+    val actual: Long,
+) : java.io.IOException("transfer size mismatch: expected $expected bytes, got $actual")
+
+/** The transport could not report a size and the source had no size either. */
+class TransferSizeUnverifiedException :
+    java.io.IOException("transfer size could not be verified")
+
 class FolderNotWritableException(
     val fileName: String,
     cause: Throwable? = null,
@@ -112,6 +123,9 @@ private fun friendlyError(error: Throwable, wording: ErrorWording): UiText {
     var cause: Throwable? = error
     while (cause != null) {
         when (cause) {
+            // Saved credentials could not be decrypted; this is not an SFTP failure.
+            is SecretDecryptionException ->
+                return UiText.Resource(R.string.err_credentials_unavailable)
             // JSch rethrows our cancel signal as the cause of an SftpException, so
             // "you cancelled this" must win over the generic failure code.
             is TransferCancelledException ->
@@ -126,6 +140,16 @@ private fun friendlyError(error: Throwable, wording: ErrorWording): UiText {
                 return UiText.Resource(
                     R.string.err_folder_not_writable,
                     UiText.Literal(cause.fileName),
+                )
+            is TransferIntegrityException ->
+                return UiText.Resource(
+                    R.string.err_transfer_failed,
+                    UiText.Literal("size mismatch: expected ${cause.expected} bytes, got ${cause.actual}"),
+                )
+            is TransferSizeUnverifiedException ->
+                return UiText.Resource(
+                    R.string.err_transfer_failed,
+                    UiText.Literal("the transferred size could not be verified"),
                 )
             is SftpException -> when (cause.id) {
                 ChannelSftp.SSH_FX_PERMISSION_DENIED ->

@@ -27,11 +27,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
@@ -43,9 +43,10 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -59,6 +60,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -83,28 +88,46 @@ import android.view.inputmethod.InputMethodManager
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.sangiorgisrl.screenlink.R
 import com.sangiorgisrl.screenlink.TerminalFocusHolder
 import com.sangiorgisrl.screenlink.i18n.UiText
 import com.sangiorgisrl.screenlink.i18n.rememberResolved
+import com.sangiorgisrl.screenlink.i18n.resolve
 import com.sangiorgisrl.screenlink.session.LiveTerminalStore
 import com.sangiorgisrl.screenlink.session.LiveTerminalStore.SessionState
+import com.sangiorgisrl.screenlink.session.TerminalLaunchRules
+import com.sangiorgisrl.screenlink.session.TerminalLaunchRules.Half
 import com.sangiorgisrl.screenlink.speech.DictationState
 import com.sangiorgisrl.screenlink.speech.SpeechDictation
 import com.sangiorgisrl.screenlink.speech.dictationEngines
 import com.sangiorgisrl.screenlink.speech.isActive
+import com.sangiorgisrl.screenlink.ssh.ScreenSession
 import com.sangiorgisrl.screenlink.ssh.SshTermSession
+import com.sangiorgisrl.screenlink.ui.RequestNotificationsForSession
 import com.sangiorgisrl.screenlink.ui.terminal.DefaultTerminalSessionClient
 import com.sangiorgisrl.screenlink.ui.terminal.TerminalOverlayLayout
 import com.sangiorgisrl.screenlink.ui.terminal.DefaultTerminalViewClient
+import com.sangiorgisrl.screenlink.ui.adaptive.AdaptiveContent
 import com.sangiorgisrl.screenlink.ui.adaptive.AdaptiveLayout
 import com.sangiorgisrl.screenlink.ui.adaptive.HeightSize
 import com.sangiorgisrl.screenlink.ui.theme.TerminalCanvasTheme
 import com.sangiorgisrl.screenlink.ui.theme.TerminalPalette
 import com.sangiorgisrl.screenlink.ui.theme.statusColors
+import com.sangiorgisrl.screenlink.ui.viewmodel.OverviewViewModel
 import com.sangiorgisrl.screenlink.ui.viewmodel.TerminalViewModel
 import com.sangiorgisrl.screenlink.terminal.view.TerminalView
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+
+/**
+ * Stand-in for "no probe is running", so the panel's collection has one shape whether or
+ * not a server has been picked. A shared empty flow keeps that cheap: nothing observes it
+ * beyond the screen that asks for it.
+ */
+private val noProbe: StateFlow<OverviewViewModel.OverviewState?> = MutableStateFlow(null)
 
 /**
  * Applies the terminal window's soft-input behavior.
@@ -125,16 +148,106 @@ private fun setTerminalSoftInputMode(activity: Activity?, terminalVisible: Boole
     activity?.window?.setSoftInputMode(mode)
 }
 
-/** Tabbed terminal: each session opened from the connection screens becomes a tab. */
+/**
+ * Tabbed terminal, plus the launcher that starts the first tab.
+ *
+ * The screen used to be a sub-view you entered *carrying* a session, and it said so by
+ * ending itself when the last tab closed. As one of the four bottom-bar destinations that
+ * is a broken promise: pressing the tab bounced to Home, and the strip's `+` did the same
+ * on the way to adding a session. Both are answered here instead - an empty terminal
+ * shows the launcher, and `+` opens it over the tabs that are already running.
+ *
+ * The pty canvas keeps its own colours and its own in-app keyboard; the launcher is a
+ * form, so it gets the app's colours, the system keyboard and the bottom bar.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TerminalScreen(
     viewModel: TerminalViewModel,
-    onBack: () -> Unit,
+    /**
+     * The per-server probe that lists GNU Screen sessions, handed in as a factory: the
+     * app's factories are the only place that knows how a view model reaches its
+     * repository, and the instance has to be keyed to the server it was asked about, so
+     * switching servers cannot leave one tunnel reading the machine before it.
+     */
+    probeFactory: (Long) -> ViewModelProvider.Factory,
+    /** No servers yet: the launcher's empty state offers the one thing that helps. */
+    onAddConnection: () -> Unit,
+    /**
+     * Tells the app shell whether this screen's in-app keyboard is up. The
+     * keyboard occupies the bottom of the window, which is the slot the app's
+     * bottom navigation bar would take, so the shell hides the bar while the
+     * keyboard is showing rather than costing the pty rows the user is reading.
+     */
+    onKeyboardVisibility: (Boolean) -> Unit = {},
 ) {
     val tabs by viewModel.tabs.collectAsStateWithLifecycle()
     val activeId by viewModel.activeId.collectAsStateWithLifecycle()
     val active = tabs.firstOrNull { it.id == activeId }
+    // The notification permission is asked where it has a purpose: the first
+    // time a live session exists on screen. Asking at app start was a permission
+    // prompt with nothing behind it yet.
+    if (tabs.isNotEmpty()) RequestNotificationsForSession()
+    val connections by viewModel.connections.collectAsStateWithLifecycle()
+    val recents by viewModel.recents.collectAsStateWithLifecycle()
+    val launcher by viewModel.launcher.collectAsStateWithLifecycle()
+
+    /**
+     * The tab strip's `+` asked the user to go find a connection elsewhere. Nothing to go
+     * to now: with tabs already open the panel is a detour, so it is dismissed rather
+     * than left behind, and with no tabs it is not a choice at all - it is the screen.
+     */
+    var panelRequested by remember { mutableStateOf(false) }
+    val launching = tabs.isEmpty() || panelRequested
+    /**
+     * One funnel for every session started from the panel, and one rule about closing it:
+     * the panel goes away only when a tab was really opened.
+     *
+     * A launch can be refused - no server picked, or a GNU Screen name `screen` would not
+     * take - and then the panel has to stay exactly where the user can fix it. Closing it
+     * on a refusal leaves a screen with no tabs and nothing to tap, which is worse than
+     * the error: the typing that caused it is gone too.
+     */
+    val launch: (String?) -> Unit = { tabId ->
+        if (tabId != null) panelRequested = false
+    }
+    val picked by viewModel.pickedConnection.collectAsStateWithLifecycle()
+
+    // Only the half that displays the Screen list asks the server for it, and only once a
+    // server is picked: pressing the Terminal tab must never dial a connection by itself.
+    // Derived from the collected launcher so a pick triggers the probe immediately.
+    val probeVm: OverviewViewModel? =
+        if (launching && TerminalLaunchRules.probeWanted(launcher.connectionId, launcher.half)) {
+            viewModel(
+                key = "terminal-probe-${launcher.connectionId}",
+                factory = probeFactory(launcher.connectionId),
+            )
+        } else {
+            null
+        }
+    val probeState by (probeVm?.state ?: noProbe).collectAsStateWithLifecycle()
+    val probe = probeOf(probeState)
+    val snackbarHostState = remember { SnackbarHostState() }
+    val resources = LocalResources.current
+
+    // Create / Delete / Detach answer through the probe's own one-shot messages: they are
+    // server results, and the shared rows have no other way to report them.
+    LaunchedEffect(probeVm) {
+        probeVm?.snackbar?.let { channel ->
+            for (message in channel) {
+                // Resolved here, not in the view model: the message was produced on an IO
+                // thread and may be shown after the user switched language.
+                snackbarHostState.showSnackbar(message.resolve(resources))
+            }
+        }
+    }
+
+    // The tunnel the probe dialled belongs to the question, not to the tab. Leaving the
+    // Screen half (or the panel, or the screen) closes it: the terminal session the user
+    // starts opens its own.
+    DisposableEffect(probeVm) {
+        onDispose { probeVm?.releaseSshSession() }
+    }
 
     var showCustomKeyboard by remember { mutableStateOf(true) }
     val activity = LocalActivity.current
@@ -193,9 +306,20 @@ fun TerminalScreen(
     // it. shouldShowRequestPermissionRationale is the only signal that a refusal was
     // permanent - showing the dialog again there would do nothing at all, so that
     // case offers Settings instead of a retry.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    // STARTED stays true through the transient pause of the permission dialog while
+    // still going false on Home/background (ON_STOP), so a late grant cannot reopen
+    // the microphone off-screen and a normal permission flow still works.
+    var screenStarted by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+    }
     val audioPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
+        if (!screenStarted) {
+            dictation.cancel()
+            return@rememberLauncherForActivityResult
+        }
         val canAskAgain = !granted && activity != null &&
             ActivityCompat.shouldShowRequestPermissionRationale(
                 activity,
@@ -213,28 +337,49 @@ fun TerminalScreen(
         if (granted) dictation.toggle() else audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
     }
 
+    // An active->active tab switch reuses the same AndroidView (no onRelease), so
+    // cancel dictation explicitly whenever the active tab changes.
+    LaunchedEffect(activeId) { dictation.cancel() }
+
     // Back closes the dictation, never the session - and never leaves a live
     // microphone behind when the screen itself goes away.
     BackHandler(enabled = dictationState.isActive) { dictation.cancel() }
+    // Composition survives Home/recents/screen-off, so composition disposal alone
+    // is not enough: leaving the foreground must close the microphone too.
+    DisposableEffect(lifecycleOwner, dictation) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START, Lifecycle.Event.ON_RESUME -> screenStarted = true
+                Lifecycle.Event.ON_STOP -> screenStarted = false
+                else -> Unit
+            }
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                dictation.cancel()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     DisposableEffect(dictation) {
         onDispose { dictation.dispose() }
     }
 
-    // Leave automatically once the last tab is closed.
-    LaunchedEffect(tabs.isEmpty()) {
-        if (tabs.isEmpty()) onBack()
-    }
-
-    // The terminal uses a fully in-app keyboard, so the SYSTEM soft keyboard is never
-    // shown here: any pending IME is dismissed, and the window will not resize around
-    // an IME (SOFT_INPUT_ADJUST_NOTHING). Nothing can overlap the terminal this way.
-    LaunchedEffect(Unit) {
-        TerminalFocusHolder.terminalVisible = true
+    // The window's soft-input behaviour follows whatever is on screen. A session is a pty
+    // canvas with a fully in-app keyboard, so the SYSTEM keyboard is dismissed here and the
+    // window never resizes around one - nothing can overlap the canvas. The launcher is a
+    // form with a text field (the Screen session name), so there the IME IS the keyboard
+    // and the window has to resize around it.
+    LaunchedEffect(launching) {
+        TerminalFocusHolder.terminalVisible = !launching
         if (activity == null) return@LaunchedEffect
         try {
-            (activity.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager)
-                ?.hideSoftInputFromWindow(activity.window?.decorView?.windowToken, 0)
-            setTerminalSoftInputMode(activity, terminalVisible = true)
+            if (launching) {
+                setTerminalSoftInputMode(activity, terminalVisible = false)
+            } else {
+                (activity.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager)
+                    ?.hideSoftInputFromWindow(activity.window?.decorView?.windowToken, 0)
+                setTerminalSoftInputMode(activity, terminalVisible = true)
+            }
         } catch (_: Exception) {
         }
     }
@@ -242,7 +387,15 @@ fun TerminalScreen(
         onDispose {
             TerminalFocusHolder.terminalVisible = false
             setTerminalSoftInputMode(activity, terminalVisible = false)
+            // Leaving the screen gives the bottom bar its slot back; without this
+            // the next screen would inherit "keyboard up" and lose its bar.
+            onKeyboardVisibility(false)
         }
+    }
+    // The in-app keyboard belongs to a session only. While the launcher is up the bottom
+    // bar keeps its slot, because the panel is a form the user may want to leave.
+    LaunchedEffect(showCustomKeyboard, launching) {
+        onKeyboardVisibility(showCustomKeyboard && !launching)
     }
 
     // Back NEVER disconnects: sessions are owned by the foreground service and keep
@@ -278,21 +431,25 @@ fun TerminalScreen(
                         )
                     }
                 },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(
-                            Icons.AutoMirrored.Outlined.ArrowBack,
-                            contentDescription = stringResource(R.string.terminal_close),
-                        )
-                    }
-                },
+                // No Up arrow, and no "close" arrow in its place: the terminal is one of
+                // the four destinations the bottom bar keeps on screen, and the sessions
+                // in it outlive the screen. An arrow here read as "this terminal ends when
+                // you leave", which is the one thing the whole design says is not true.
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.surface,
                 ),
             )
         },
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         // The pty canvas is the ANSI default palette, not app chrome (see TerminalPalette).
-        containerColor = TerminalPalette.background,
+        // The launcher is a form, so it gets the app's own background: a surface painted
+        // terminal-black reads like a screen you are meant to type into, and the panel's
+        // cards, menus and text field are all built from the app's role colours.
+        containerColor = if (launching) {
+            MaterialTheme.colorScheme.background
+        } else {
+            TerminalPalette.background
+        },
     ) { padding ->
         BoxWithConstraints(modifier = Modifier.fillMaxSize().padding(padding)) {
             // A landscape phone window is M3-"Short" height: the full letter-pad
@@ -325,27 +482,91 @@ fun TerminalScreen(
                         activeId = activeId,
                         onSelect = viewModel::select,
                         onClose = viewModel::closeTab,
-                        onAdd = onBack, // go back to the connection screen to add another
+                        // The panel opens over the tabs rather than sending the user off
+                        // to find a connection: leaving the screen was the old behaviour,
+                        // and on a bar destination "leave" meant Home.
+                        onAdd = { panelRequested = true },
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline)
                 }
 
-                Box(modifier = Modifier.weight(1f)) {
-                    when (val s = active?.state) {
+                if (launching) {
+                    // The panel owns the content area while it is up. Nothing behind it is
+                    // touched: the tabs that are already running keep running, which is the
+                    // same promise the missing Up arrow makes.
+                    AdaptiveContent(modifier = Modifier.weight(1f)) { _, contentModifier ->
+                        TerminalLaunchPanel(
+                            modifier = contentModifier,
+                            connections = connections,
+                            launcher = launcher,
+                            recents = recents,
+                            probe = probe,
+                            picked = picked,
+                            onPickConnection = viewModel::pickConnection,
+                            onPickHalf = viewModel::pickHalf,
+                            onOpenShell = { launch(viewModel.startShell()) },
+                            onAttach = { session -> launch(viewModel.attachSession(session.socket)) },
+                            onCreateSession = { name -> launch(viewModel.createSession(name)) },
+                            onDetachSession = { session -> probeVm?.detachSession(session) },
+                            onKillSession = { session -> probeVm?.killSession(session) },
+                            onRefreshProbe = { probeVm?.refresh() },
+                            onRetryProbe = { probeVm?.retry() },
+                            onOpenRecent = { row ->
+                                // The row opens on ITS server, so the panel's own choice is
+                                // not what a tap on this row means.
+                                launch(viewModel.openRecent(row))
+                            },
+                            onRemoveRecent = viewModel::removeRecent,
+                            onAddConnection = onAddConnection,
+                            // No Done with nothing behind it: the panel IS the screen then.
+                            onDone = if (tabs.isEmpty()) null else {
+                                { panelRequested = false }
+                            },
+                        )
+                    }
+                } else {
+                    Box(modifier = Modifier.weight(1f)) {
+                        when (val s = active?.state) {
                         null -> Unit
 
-                        is SessionState.Connecting -> {
-                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    CircularProgressIndicator(color = TerminalPalette.foreground)
-                                    Spacer(Modifier.height(14.dp))
-                                    Text(
-                                        text = stringResource(R.string.terminal_opening),
-                                        color = TerminalPalette.foregroundMuted,
-                                    )
-                                }
-                            }
-                        }
+                        is SessionState.Connecting ->
+                            WaitingPanel(stringResource(R.string.terminal_opening))
+
+                        /**
+                         * The tunnel died and another dial is already planned. This is the
+                         * state a network handover leaves a Screen tab in: the session is
+                         * still alive on the server, the socket that carried it is not, and
+                         * the app is dialling a new one.
+                         */
+                        is SessionState.Reconnecting -> WaitingPanel(
+                            if (s.attempt > 1) {
+                                stringResource(R.string.terminal_reconnecting_try, s.attempt)
+                            } else {
+                                stringResource(R.string.terminal_reconnecting)
+                            },
+                        )
+
+                        /**
+                         * No network to dial over, so the tab is held rather than failed -
+                         * and it is dialled on its own the moment the phone has a path.
+                         */
+                        SessionState.AwaitingNetwork -> StatusPanel(
+                            icon = {
+                                Icon(
+                                    Icons.Outlined.CloudOff,
+                                    contentDescription = null,
+                                    modifier = Modifier.height(44.dp),
+                                )
+                            },
+                            title = stringResource(R.string.terminal_awaiting_network),
+                            message = stringResource(R.string.terminal_awaiting_network_desc),
+                            action = {
+                                PanelActionButton(
+                                    onClick = { active?.id?.let(viewModel::closeTab) },
+                                    label = stringResource(R.string.terminal_close_tab),
+                                )
+                            },
+                        )
 
                         is SessionState.Error -> {
                             val tabId = active?.id
@@ -361,9 +582,13 @@ fun TerminalScreen(
                                 message = s.message.rememberResolved(),
                                 retryAction = tabId?.let { id -> { viewModel.retryTab(id) } },
                                 action = {
-                                    BackButton(
-                                        onClick = onBack,
-                                        label = stringResource(R.string.action_back),
+                                    // Retry or put the tab away. "Back" used to be offered
+                                    // here, and on a bar destination that meant "go to
+                                    // Home" - leaving a dead tab behind and no way back to
+                                    // the other ones.
+                                    PanelActionButton(
+                                        onClick = { tabId?.let(viewModel::closeTab) },
+                                        label = stringResource(R.string.terminal_close_tab),
                                     )
                                 },
                             )
@@ -377,9 +602,11 @@ fun TerminalScreen(
                                 message = stringResource(R.string.terminal_remote_closed),
                                 retryAction = tabId?.let { id -> { viewModel.retryTab(id) } },
                                 action = {
-                                    BackButton(
-                                        onClick = onBack,
-                                        label = stringResource(R.string.terminal_back_to_sessions),
+                                    // The remote closed; the tab is either retried or
+                                    // closed. Neither answer leaves this destination.
+                                    PanelActionButton(
+                                        onClick = { tabId?.let(viewModel::closeTab) },
+                                        label = stringResource(R.string.terminal_close_tab),
                                     )
                                 },
                             )
@@ -583,6 +810,7 @@ fun TerminalScreen(
                             }
                         },
                     )
+                }
                 }
             }
         }
@@ -801,6 +1029,25 @@ private fun HistoryModeChip(active: Boolean, iconOnly: Boolean, onToggle: () -> 
     }
 }
 
+/**
+ * The "waiting" panel: a dial is in flight (opening, or re-dialling after a network
+ * handover) and there is nothing the user can do but watch. Same shape for both, because
+ * both are the app working, and the only difference is the sentence.
+ */
+@Composable
+private fun WaitingPanel(text: String) {
+    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            CircularProgressIndicator(color = TerminalPalette.foreground)
+            Spacer(Modifier.height(14.dp))
+            Text(
+                text = text,
+                color = TerminalPalette.foregroundMuted,
+            )
+        }
+    }
+}
+
 /** A reusable status/error card for non-Active tabs. */
 @Composable
 private fun StatusPanel(
@@ -857,7 +1104,7 @@ private fun StatusPanel(
 }
 
 @Composable
-private fun BackButton(onClick: () -> Unit, label: String) {
+private fun PanelActionButton(onClick: () -> Unit, label: String) {
     // Inherits the TextButton role (primary) from the surrounding
     // TerminalCanvasTheme, which guarantees readable contrast on the canvas.
     TextButton(onClick = onClick) {
@@ -953,6 +1200,11 @@ private fun TerminalTabChip(
     val dotColor = when (state) {
         is SessionState.Active -> status.active
         is SessionState.Connecting -> status.connecting
+        // A tunnel that dropped and is being re-dialled is still "on its way": the same
+        // amber as an opening tab, not the error tone a refusal gets.
+        is SessionState.Reconnecting -> status.connecting
+        // Nothing is in flight and nothing can be, until the phone has a network.
+        SessionState.AwaitingNetwork -> status.idle
         is SessionState.Finished -> status.idle
         is SessionState.Error -> MaterialTheme.colorScheme.error
     }

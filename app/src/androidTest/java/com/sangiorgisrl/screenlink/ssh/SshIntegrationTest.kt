@@ -3,6 +3,7 @@ package com.sangiorgisrl.screenlink.ssh
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.filters.LargeTest
+import com.jcraft.jsch.JSchException
 import com.sangiorgisrl.screenlink.data.SshConnection
 import com.sangiorgisrl.screenlink.data.SshKeyCredential
 import org.junit.Assert.assertEquals
@@ -93,6 +94,32 @@ class SshIntegrationTest {
         val r = ssh.exec(session, "id -un")
         assertEquals("root", r.stdout)
         ssh.disconnectQuietly(session)
+    }
+
+    @Test
+    fun keyFromAnEarlierConnectionIsNotOfferedToTheNextOne() {
+        // Connect once with a key, then reuse the same SshClient with no credentials.
+        // A shared JSch identity repository would silently authenticate the second
+        // connection with the first one's key; the server must reject it instead.
+        val key = keyCredential("it-ed25519", keyFromAssets("test_ed25519"))
+        val first = ssh.connect(conn(password = ""), keys = listOf(key))
+        try {
+            assertEquals("root", ssh.exec(first, "whoami").stdout)
+        } finally {
+            ssh.disconnectQuietly(first)
+        }
+
+        val failure = runCatching {
+            ssh.connect(conn(password = ""), keys = emptyList())
+        }.exceptionOrNull()
+        assertNotNull("a credential-less connection must not authenticate", failure)
+        val authFailure = failure as? JSchException
+        assertNotNull("expected an auth failure, got: $failure", authFailure)
+        val message = authFailure?.message.orEmpty()
+        assertTrue(
+            "the failure must come from authentication, got: $message",
+            message.contains("auth", ignoreCase = true),
+        )
     }
 
     @Test

@@ -50,13 +50,6 @@ class SpeechDictation(
      */
     private var disposed = false
 
-    /** True while an attempt is in flight (waiting for a model, mic open, or finishing). */
-    val active: Boolean
-        get() = _state.value is DictationState.Starting ||
-            _state.value is DictationState.Downloading ||
-            _state.value is DictationState.Listening ||
-            _state.value is DictationState.Finishing
-
     /**
      * Which recognizer is doing the work right now, for the strip to name it.
      *
@@ -68,11 +61,11 @@ class SpeechDictation(
 
     /** The microphone key: start an attempt, or end the one that is running. */
     fun toggle() {
-        if (active) stop() else start()
+        if (_state.value.isActive) stop() else start()
     }
 
     fun start() {
-        if (disposed || active) return
+        if (disposed || _state.value.isActive) return
         heard = ""
         delivered = false
         if (!engine.isAvailable()) {
@@ -151,7 +144,7 @@ class SpeechDictation(
         override fun onPartial(text: String) {
             // A late partial from an attempt the user already threw away (or that
             // ended with the screen) must not be remembered as this attempt's text.
-            if (!active) return
+            if (!_state.value.isActive) return
             val heardNow = SpeechText.forTerminal(text)
             // Still remember it after the user pressed stop: that is the text we are
             // waiting for the recognizer to confirm.
@@ -167,7 +160,7 @@ class SpeechDictation(
         override fun onFinal(text: String) {
             // Only while the attempt is still in flight: a result that arrives after
             // "discard", or after the screen went away, must not type anything.
-            if (!active) return
+            if (!_state.value.isActive) return
             val deliveredNow = when {
                 text.isNotBlank() -> insert(text)
                 heard.isNotBlank() -> insert(heard)
@@ -188,7 +181,7 @@ class SpeechDictation(
             // away stays thrown away. Engines do answer after cancel(), and a strip
             // that reappears with "something went wrong" right after the user
             // pressed the X is worse than silence.
-            if (!active) return
+            if (!_state.value.isActive) return
             // "No match" after a usable partial is not a failure: type what was heard.
             if ((error == SpeechError.NoMatch || error == SpeechError.NoSpeech) &&
                 heard.isNotBlank()

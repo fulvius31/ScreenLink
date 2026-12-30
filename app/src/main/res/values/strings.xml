@@ -23,6 +23,7 @@
     <string name="language_system">System default</string>
     <string name="language_english">English</string>
     <string name="language_spanish">Español</string>
+    <string name="language_italian">Italiano</string>
     <string name="language_switch_title">Switch language?</string>
     <!-- Android 13+ restarts the app when its language changes, which drops the
          foreground service and with it the live SSH sessions. Say so up front. -->
@@ -34,12 +35,32 @@
 
     <!-- ================= home ================= -->
     <string name="home_title">Connections</string>
+    <!-- The bottom bar's own labels. Deliberately shorter than the screen
+         titles above: the bar divides its width four ways, and a label that
+         does not fit on one line makes the pill uneven for that item only. -->
+    <string name="nav_home">Connections</string>
+    <string name="nav_terminal">Terminal</string>
+    <string name="nav_transfers">Transfers</string>
+    <string name="nav_agents">Agents</string>
     <string name="home_tagline">GNU Screen sessions, over SSH</string>
     <plurals name="home_saved_count">
         <item quantity="one">%1$d saved · tap to connect</item>
         <item quantity="other">%1$d saved · tap to connect</item>
     </plurals>
     <string name="home_manage_keys">Manage SSH keys</string>
+    <string name="settings_title">Settings</string>
+    <string name="settings_open">Settings</string>
+    <string name="settings_vpn_safe_title">Network-aware agent SSH</string>
+    <string name="settings_vpn_safe_summary">Choose how ScreenLink adapts the AI agent\'s SSH connection to the current network. Wi-Fi has room for post-quantum key exchange and normal packets; mobile data gets the smaller MSS and channel packets that survive a VPN tunnel.</string>
+    <string name="settings_vpn_safe_auto">Automatic</string>
+    <string name="settings_vpn_safe_auto_detail">Wi-Fi: post-quantum key exchange, no MSS clamp. Mobile data: curve25519, MSS clamp and small channel packets.</string>
+    <string name="settings_vpn_safe_always">Always VPN-safe</string>
+    <string name="settings_vpn_safe_always_detail">Use the MSS clamp and small channel packets on every network, including when Wi-Fi is on but the VPN rides mobile data. Slower, but safest behind a VPN.</string>
+    <string name="settings_vpn_safe_never">Never</string>
+    <string name="settings_vpn_safe_never_detail">No MSS clamp or small packets. Mobile data connections may stall again.</string>
+    <string name="settings_post_quantum_title">Post-quantum SSH on Wi-Fi</string>
+    <string name="settings_post_quantum_summary">Offer the ML-KEM hybrid key exchange when the phone is on Wi-Fi. It is skipped on mobile data because its larger handshake does not fit those paths.</string>
+    <string name="settings_note">Changes apply to the next connection.</string>
     <string name="home_open_terminal">Open terminal</string>
     <plurals name="home_running_sessions">
         <item quantity="one">%1$d session running · tap to re-enter</item>
@@ -58,10 +79,8 @@
         <item quantity="one">%1$d copy did not finish · tap to see</item>
         <item quantity="other">%1$d copies did not finish · tap to see</item>
     </plurals>
-    <string name="home_recent_sessions">Recent sessions</string>
     <string name="home_mode_screen">GNU Screen</string>
     <string name="home_mode_shell">SSH shell</string>
-    <string name="home_remove_from_recents">Remove from recents</string>
     <string name="home_search_hint">Search by name, host or user</string>
     <string name="home_search">Search</string>
     <string name="home_screen_label">screen · %1$s</string>
@@ -113,6 +132,12 @@
     <string name="form_password_keep">Leave empty to keep the saved password.</string>
     <string name="form_password_remove">Remove saved password</string>
     <string name="form_password_cleared">Saved password will be removed when you save.</string>
+    <string name="form_hostkey_pinned">A host key is pinned for this server.</string>
+    <string name="form_hostkey_forget">Forget saved host key</string>
+    <string name="form_hostkey_forgotten">The next connection will ask you to confirm the host key again.</string>
+    <string name="form_hostkey_forget_title">Forget saved host key?</string>
+    <string name="form_hostkey_forget_body">The app will forget the key it trusts for this server. The next connection asks you to compare the server\'s fingerprint before any password or key is sent. Do this only when you know the machine really changed - a new machine at the same address, or a rebuilt sshd.</string>
+    <string name="form_hostkey_forget_failed">Could not forget the host key: %1$s</string>
     <string name="form_section_screen">GNU Screen</string>
     <string name="form_field_screen_session">Default screen session (optional)</string>
     <string name="form_screen_session_help">Reattached every time you open this connection.</string>
@@ -120,6 +145,7 @@
     <string name="form_keys_empty">No saved keys yet. Add one from the Home screen (🔑 SSH keys), then attach it here for passwordless login.</string>
     <string name="form_keys_help">Attach one or more keys. If a password is set it is used as a fallback; leave it empty to use keys only.</string>
     <string name="form_save_changes">Save changes</string>
+    <string name="err_save_failed">Could not save: %1$s</string>
     <string name="form_delete_confirm_title">Delete this connection?</string>
     <string name="form_delete_confirm_body">\"%1$s\" and its saved credentials are removed. Live terminal tabs already open keep running.</string>
 
@@ -127,7 +153,7 @@
     <string name="keys_title">SSH keys</string>
     <string name="keys_add">Add key</string>
     <string name="keys_empty_title">No SSH keys yet</string>
-    <string name="keys_empty_body">Add an SSH private key (PEM) and attach it to a connection to log in without a password.</string>
+    <string name="keys_empty_body">Add an SSH private key (PEM) — or generate a new one here — and attach it to a connection to log in without a password.</string>
     <string name="keys_protected">protected with a passphrase</string>
     <string name="keys_delete_key">Delete key</string>
     <string name="keys_delete_title">Delete SSH key?</string>
@@ -145,10 +171,31 @@
     <string name="keyform_field_private">Private key (PEM)</string>
     <string name="keyform_private_help">"Paste the whole key, e.g. ----BEGIN OPENSSH PRIVATE KEY---- … "</string>
     <string name="keyform_field_passphrase">Key passphrase (optional)</string>
+    <!-- Shown in place of the field while the key in the form was generated here: the PEM
+         has no passphrase inside it, so the field would promise a protection that is not
+         there. -->
+    <string name="keyform_passphrase_generated">A key generated on this phone has no passphrase.</string>
     <string name="keyform_toggle_passphrase">Toggle passphrase</string>
     <string name="keyform_field_public">Public key (.pub, optional)</string>
     <string name="keyform_public_help">Saved only to help you identify the key; not used for auth.</string>
     <string name="keyform_save">Save key</string>
+    <!-- Generating a pair on the phone is how someone without a key on hand gets
+         password-less login: nothing has to be copied in from a laptop, and the private
+         half never leaves the device (it is stored Keystore-encrypted, exactly like an
+         imported key). The generated PEM deliberately carries no passphrase of its own:
+         the Keystore is the protection that actually applies to what is stored here, and
+         a second secret would only be one more thing to forget - JSch cannot even tell a
+         wrong one apart at import time. So the copy is explicit about which half goes
+         where: the public line is the only thing the app itself ever copies out, and it is
+         the line worth pasting into ~/.ssh/authorized_keys. -->
+    <string name="keyform_generate">Generate an Ed25519 key pair</string>
+    <string name="keyform_generate_help">Creates a new key pair on this device. Nothing is sent anywhere: the private half stays here, encrypted with the Android Keystore.</string>
+    <string name="keyform_overwrite_title">Replace the pasted key?</string>
+    <string name="keyform_overwrite_body">Generating a new pair overwrites the private and public key fields. A key you pasted here cannot be recovered from this screen.</string>
+    <string name="keyform_public_title">Add this public key on the server</string>
+    <string name="keyform_public_body">Append it to ~/.ssh/authorized_keys for the user you connect as. The app never sends the private half anywhere: it stays on this device, encrypted.</string>
+    <string name="keyform_copy_public">Copy public key</string>
+    <string name="keyform_copied">Public key copied to the clipboard</string>
 
     <!-- ================= validation + SSH errors ================= -->
     <string name="err_connection_name">Give this connection a name</string>
@@ -161,16 +208,32 @@
     <string name="err_key_pem" tools:ignore="TypographyEllipsis">Paste a PEM private key (-----BEGIN ... PRIVATE KEY-----)</string>
     <string name="err_key_encrypted">This private key is encrypted - enter its passphrase</string>
     <string name="err_key_passphrase">Wrong passphrase for this private key</string>
+    <string name="err_key_dsa_unsupported">DSA keys are not supported; use Ed25519, ECDSA, or RSA</string>
     <string name="err_key_invalid">Invalid private key: %1$s</string>
     <string name="err_key_read">Could not read the key: %1$s</string>
+    <string name="err_key_generate">Could not generate a key: %1$s</string>
     <string name="err_host_not_found">Host not found (%1$s)</string>
     <string name="err_host_not_found_plain">Host not found</string>
     <string name="err_timeout">Connection timed out</string>
+    <string name="err_timeout_endpoint">Timed out reaching %1$s. Check the address, and that the host is reachable from this network.</string>
+    <string name="err_timeout_no_vpn">Timed out reaching %1$s. This phone has no VPN tunnel up, so the connection went out over the plain network, where that address does not answer.</string>
+    <string name="err_timeout_vpn_not_for_this_app">Timed out reaching %1$s. A VPN tunnel is up, but this app does not go through it — check the VPN app list or its split tunnelling.</string>
+    <string name="err_timeout_through_vpn">Timed out reaching %1$s through the VPN tunnel. The tunnel is carrying this app, so check that it routes that address and that the host answers on that port.</string>
+    <string name="err_timeout_handshake_stalled">The host accepted the connection, but the SSH handshake to %1$s timed out. Small pings work where this does not when the tunnel MTU is too big for the mobile link.</string>
+    <string name="err_timeout_background_data_restricted">Timed out reaching %1$s. This phone restricts this app\'s background mobile data, so a reconnect dialled while the app is off screen gets no answer at all, while other apps - and this app over Wi-Fi - connect fine. Allow background data, or unrestricted data, for ScreenLink.</string>
+    <string name="err_timeout_banner_late">The host took the connection but sent its SSH banner only after %1$s. The server is slow to start a session rather than unreachable - ScreenLink waits past that on the next try.</string>
+    <string name="err_timeout_no_banner">The host took the connection but sent nothing back, not even an SSH banner. Something between this phone and the host accepts connections and discards the session: a tunnel MTU too large for the mobile link, or a firewall doing it on purpose.</string>
+    <string name="err_timeout_post_banner">The host answered in under a second, but the SSH negotiation that followed never finished. The address and the server are fine - the handshake stalls after it starts because the tunnel carries the small packets and drops the big ones. Lower the VPN tunnel MTU (1280 fits almost any link), or clamp the MSS on the server\'s tunnel interface.</string>
+    <string name="err_timeout_post_banner_on">The host answered in under a second, but the SSH negotiation that followed never finished - on this attempt, %1$s. The address and the server are fine: the tunnel carries the small packets and drops the big ones the handshake needs. Lower the VPN tunnel MTU (1280 fits almost any link), or clamp the MSS on the server\'s tunnel interface.</string>
+    <string name="path_state_through_vpn">through the VPN tunnel</string>
+    <string name="path_state_plain">over the plain network, outside any VPN tunnel</string>
+    <string name="path_state_plain_excluded">over the plain network - a VPN tunnel was up, but was NOT carrying this app at that moment</string>
+    <string name="path_state_offline">with no network path at all</string>
     <string name="err_auth_failed">Authentication failed — check the username and password</string>
     <string name="err_refused">Connection refused</string>
     <string name="err_server_closed">SSH error: server closed the connection</string>
     <string name="err_connection_dropped">The connection to the server dropped — check the network and try again</string>
-    <string name="err_hostkey_changed">Host key changed since this connection was saved - possible man-in-the-middle.\nBack out and verify the server\'s fingerprint.</string>
+    <string name="err_hostkey_changed">Host key changed since this connection was saved - possible man-in-the-middle.\nIf the host really changed (a new machine at the same address, a rebuilt sshd), open the connection and use Forget saved host key, then confirm the new key. Otherwise verify the server\'s fingerprint.</string>
 
     <!-- first-contact host key confirmation (trust-on-first-use, asked BEFORE any
          credential is sent, so it belongs next to the other host-key wording) -->
@@ -182,6 +245,7 @@
     <string name="err_ssh_failed">SSH connection failed</string>
     <string name="err_unexpected">Unexpected error</string>
     <string name="err_connection_missing">Connection not found or deleted.</string>
+    <string name="err_credentials_unavailable">Saved credentials could not be decrypted. Re-enter the password or key.</string>
     <string name="session_closed">Connection closed</string>
 
     <!-- ================= overview snackbars ================= -->
@@ -283,6 +347,12 @@
         <item quantity="one">%1$d copy failed</item>
         <item quantity="other">%1$d copies failed</item>
     </plurals>
+    <!-- The bar badge read aloud: a bare number over an icon would be announced as
+         "Terminal, 3" without saying what the 3 counts. -->
+    <plurals name="nav_badge_running">
+        <item quantity="one">%1$d running</item>
+        <item quantity="other">%1$d running</item>
+    </plurals>
     <string name="files_transfers_running_hint">Copies keep running if you leave this screen.</string>
     <string name="files_clear_finished">Clear finished</string>
     <!-- The two bands of the queue screen. The rows are re-ordered (what is copying
@@ -306,9 +376,18 @@
         <item quantity="other">%1$d finished</item>
     </plurals>
     <string name="transfers_empty_title">No copies yet</string>
-    <string name="transfers_empty_body">Files you share into ScreenLink, or pick on the Files screen, appear here while they copy. Copies keep running if you close this screen.</string>
+    <string name="transfers_empty_body">Use the Copy files button to start a copy to or from a server. Files you share into ScreenLink also appear here while they copy, and every copy keeps running if you close this screen.</string>
+    <string name="transfers_start_copy">Copy files</string>
     <string name="files_cancel_transfer">Cancel transfer</string>
     <string name="files_retry_transfer">Try this transfer again</string>
+    <!-- On the row of a copy that finished: the file is on the phone, and this asks
+         the phone's own apps to show it. -->
+    <string name="files_open_file">Open the copied file</string>
+    <string name="files_error_no_app_for_file">No app on this phone can open %1$s</string>
+    <!-- The copy finished and the file is on the phone, but the route to it closed
+         underneath: the folder permission went away, or the file was moved or deleted in
+         the files app. Both mean the same thing to the user, so both say it the same way. -->
+    <string name="files_error_cannot_open_file">Could not open %1$s: this app may have lost the permission for that folder. Open it from your Files app, or copy it again.</string>
     <string name="files_status_queued">Waiting</string>
     <string name="files_status_completed">Done</string>
     <string name="files_status_failed">Failed</string>
@@ -379,11 +458,13 @@
         <item quantity="one">%1$d session</item>
         <item quantity="other">%1$d sessions</item>
     </plurals>
-    <string name="terminal_close">Close terminal (sessions keep running)</string>
     <string name="terminal_opening">Opening SSH shell…</string>
+    <string name="terminal_reconnecting">The link dropped — reconnecting…</string>
+    <string name="terminal_reconnecting_try">The link dropped — reconnecting (attempt %1$d)…</string>
+    <string name="terminal_awaiting_network">Waiting for a network</string>
+    <string name="terminal_awaiting_network_desc">The session is still on the server. It reconnects on its own as soon as this phone has a network again.</string>
     <string name="terminal_could_not_open">Could not open terminal</string>
     <string name="terminal_remote_closed">The remote side closed the connection.</string>
-    <string name="terminal_back_to_sessions">Back to sessions</string>
     <string name="terminal_live">Live</string>
     <string name="terminal_live_desc">Back to live output</string>
     <string name="terminal_show_keyboard">Show keyboard</string>
@@ -393,12 +474,22 @@
     <string name="terminal_history_hint">Screen history · typing returns to the prompt</string>
     <string name="terminal_add_session">Open another session</string>
     <string name="terminal_close_session">Close session</string>
+    <string name="terminal_new_session">New session</string>
+    <string name="terminal_launch_done">Done</string>
+    <string name="terminal_pick_server">Choose a server</string>
+    <string name="terminal_shell_help">A plain SSH shell on this server. It closes when the link does, so a GNU Screen session is the one that survives leaving.</string>
+    <string name="terminal_screen_pick_server_first">Choose a server to see its GNU Screen sessions.</string>
+    <string name="terminal_recent_sessions">Recent sessions</string>
+    <string name="terminal_remove_recent">Remove from recent sessions</string>
+    <string name="terminal_needs_server">Add a server to open a shell or attach a GNU Screen session.</string>
+    <string name="terminal_close_tab">Close tab</string>
     <string name="tab_screen">Screen</string>
     <string name="connection_fallback">Connection %1$d</string>
 
     <!-- ================= foreground-service notification ================= -->
     <string name="notif_channel">ScreenLink terminals</string>
     <string name="notif_connecting">Connecting…</string>
+    <string name="notif_reconnecting">Reconnecting a dropped session…</string>
     <string name="notif_tap_to_open">Tap to open</string>
     <string name="notif_disconnect">Disconnect</string>
     <plurals name="notif_running">
@@ -441,6 +532,23 @@
     <string name="key_label_del">Del</string>
     <string name="key_label_enter">Enter</string>
     <string name="key_label_space">space</string>
+    <!-- Detach never fires on a tap: it asks first. It is reachable from two places -
+         the key on the in-app keyboard and the pause button on a session row in the
+         overview - so both share one title, one button and one promise: the session
+         SURVIVES (it keeps running on the server, which is the whole point of GNU
+         Screen) and only a display is let go of. "Detach" on its own reads like
+         "delete", which is why the copy spells out what survives and what does not.
+         The two bodies differ in what ends and where the way back is, and neither
+         claims the change is local to this phone: measured on screen 4.09.01, `screen -X
+         detach` lets go of one display of the session and does not say which, so a
+         session that is also open on a laptop can lose that terminal - saying "only on
+         this device" would be a lie the user finds out about by losing their laptop
+         screen mid-command. The overview body names the session because several rows
+         can be attached at once. -->
+    <string name="detach_confirm_title">Detach this session?</string>
+    <string name="detach_confirm_body_terminal">The session keeps running on the server, so nothing is lost. This terminal ends - attach again from the session list whenever you want.</string>
+    <string name="detach_confirm_body_overview">Session \"%1$s\" keeps running on the server, so nothing is deleted. It only lets go of the terminal it is showing right now, here or on another device - press play on its row to see it again.</string>
+    <string name="detach_confirm_action">Detach</string>
     <!-- ================= dictation (speech-to-text) =================
          The microphone key on the in-app keyboard plus the strip that shows
          what was heard. Every failure the recognizer can report gets its own
@@ -474,6 +582,7 @@
     <string name="dictate_backend_advanced">Gemini Nano, on-device</string>
     <string name="dictate_backend_model">on-device model</string>
     <string name="dictate_backend_device">device recognizer</string>
+    <string name="dictate_backend_cloud">platform recognizer (may use network)</string>
     <string name="dictate_error_no_storage">Not enough storage left for the speech model</string>
     <string name="dictate_error_needs_update">The on-device model service needs a system update</string>
 
@@ -513,4 +622,502 @@
     <string name="sym_tilde">tilde</string>
     <string name="sym_question">question mark</string>
     <string name="sym_space">space</string>
+
+    <!-- ================= AI agents (Codex / Claude Code / OpenCode) ================= -->
+    <string name="agent_title">AI agents</string>
+    <string name="agent_subtitle">Every session on every server, newest first</string>
+    <string name="agent_search">Search sessions</string>
+    <string name="agent_search_hint">Title, workspace, server or model</string>
+    <string name="agent_filter_all">All</string>
+    <string name="agent_filter_status">Status</string>
+    <string name="agent_filter_machine">Machine</string>
+    <string name="action_clear_filters">Clear filters</string>
+    <string name="agent_no_matches">No sessions match</string>
+    <string name="agent_no_matches_help">Try a different search or clear the filters.</string>
+    <string name="action_clear">Clear search</string>
+    <string name="agent_connection">Connection</string>
+    <string name="agent_choose_connection">Choose a server</string>
+    <string name="agent_no_connections">No connections yet</string>
+    <string name="agent_no_connections_help">Save an SSH server first, then start a coding agent on it.</string>
+    <string name="agent_add_connection">Add connection</string>
+    <string name="agent_workspace">Remote working directory</string>
+    <string name="agent_workspace_help">The agent runs here. Use an absolute path or ~/project.</string>
+    <string name="agent_workspace_default">~/</string>
+    <string name="agent_session_name">Session name</string>
+    <string name="agent_session_name_help">Defaults to the folder name. Type your own to override it.</string>
+    <string name="agent_browse_folders">Browse folders on the server</string>
+    <string name="agent_folder_picker_title">Choose a folder</string>
+    <string name="agent_folder_choose">Use this folder</string>
+    <string name="agent_folder_up">One folder up</string>
+    <string name="agent_folder_empty">No folders here.</string>
+    <string name="agent_folder_retry">Try again</string>
+    <string name="agent_rename">Rename</string>
+    <string name="agent_rename_title">Rename session</string>
+    <string name="agent_rename_confirm">Save name</string>
+    <string name="agent_error_rename">Could not rename the session: %1$s</string>
+    <string name="agent_model">Model (optional)</string>
+    <string name="agent_model_help">Leave empty to use the harness default. OpenCode expects provider/model.</string>
+    <string name="agent_effort">Thinking effort (optional)</string>
+    <string name="agent_effort_label">Thinking effort</string>
+    <string name="agent_effort_help">How deeply the model reasons before answering. Default keeps the harness setting; OpenCode applies a level only when the session\'s model offers it.</string>
+    <string name="agent_effort_default">Default</string>
+    <string name="agent_effort_low">Low</string>
+    <string name="agent_effort_medium">Medium</string>
+    <string name="agent_effort_high">High</string>
+    <string name="agent_effort_xhigh">Extra high</string>
+    <string name="agent_effort_max">Max</string>
+    <string name="agent_profile">Codex profile (optional)</string>
+    <string name="agent_profile_help">A profile from ~/.codex/&lt;name&gt;.config.toml. Applied only when starting Codex.</string>
+    <string name="agent_profile_invalid">Use letters, digits, \'.\', \'_\' or \'-\' only.</string>
+    <string name="agent_permission_mode">Permission mode</string>
+    <string name="agent_permission_ask">Ask me</string>
+    <string name="agent_permission_ask_help">Commands and file changes wait for your approval.</string>
+    <string name="agent_permission_plan">Plan only</string>
+    <string name="agent_permission_plan_help">The agent may read and plan, but does not execute changes.</string>
+    <string name="agent_permission_accept_edits">Accept edits</string>
+    <string name="agent_permission_accept_edits_help">Accept file edits where the harness supports it; commands still follow its approval policy.</string>
+    <string name="agent_codex">Codex</string>
+    <string name="agent_codex_desc">OpenAI Codex app-server. Streams turns and asks for command/file approvals.</string>
+    <string name="agent_claude">Claude Code</string>
+    <string name="agent_claude_desc">Claude Code print mode with streaming JSON input and output.</string>
+    <string name="agent_opencode">OpenCode</string>
+    <string name="agent_opencode_desc">OpenCode headless server with an HTTP API and live event stream.</string>
+    <string name="agent_antigravity">Antigravity</string>
+    <string name="agent_antigravity_desc">Google Antigravity CLI (agy) with streaming JSON input and output.</string>
+    <string name="agent_start">Start session</string>
+    <string name="agent_new_title">New session</string>
+    <string name="agent_new_subtitle">Choose the server, then the agent</string>
+    <string name="agent_detect">Check server</string>
+    <string name="agent_detecting">Checking the server…</string>
+    <string name="agent_refresh">Refresh</string>
+    <string name="agent_installed">Installed · %1$s</string>
+    <string name="agent_not_installed">Not installed</string>
+    <string name="agent_not_installed_help">Install %1$s on the server, then refresh.</string>
+    <string name="agent_auth_ok">Signed in</string>
+    <string name="agent_auth_required">Sign-in required</string>
+    <string name="agent_auth_unknown">Sign-in status unknown</string>
+    <string name="agent_server_supported">Headless server available</string>
+    <string name="agent_server_unsupported">Headless server unavailable</string>
+    <string name="agent_instances_title">Running OpenCode servers</string>
+    <string name="agent_instances_help">Found on this host over SSH. Attach to one instead of starting a new server.</string>
+    <string name="agent_instances_none">No OpenCode servers are running on this host.</string>
+    <string name="agent_instance_owned">ScreenLink server</string>
+    <string name="agent_instance_external">External server</string>
+    <string name="agent_instance_pid_port">PID %1$d · port %2$d</string>
+    <string name="agent_instance_pid">PID %1$d</string>
+    <string name="agent_instance_no_sessions">No sessions yet</string>
+    <string name="agent_instance_attach_new">New session</string>
+    <string name="agent_instance_not_attachable">Password-protected or unreachable</string>
+    <string name="agent_instances_discovering">Searching for servers…</string>
+    <string name="agent_no_sessions">No agent sessions yet</string>
+    <string name="agent_no_sessions_help">Use the New session button to start one. Its transcript stays on this device.</string>
+    <string name="agent_open">Open</string>
+    <string name="agent_delete">Delete</string>
+    <string name="agent_delete_title">Delete agent session?</string>
+    <string name="agent_delete_body">The local transcript and session metadata for \"%1$s\" will be removed. The remote agent process is stopped if it is still running.</string>
+    <string name="agent_reconnect">Reconnect</string>
+    <string name="agent_stop">Stop</string>
+    <string name="agent_send">Send</string>
+    <string name="agent_previous_message">Previous message</string>
+    <string name="agent_next_message">Next message</string>
+    <string name="agent_prompt_hint">Ask the agent to change something…</string>
+    <string name="agent_approval_allow_once">Allow once</string>
+    <string name="agent_approval_allow_session">Allow for session</string>
+    <string name="agent_approval_deny">Deny</string>
+    <string name="agent_approval_resolved">Approval answered</string>
+    <string name="agent_approval_pending">Waiting for your answer</string>
+    <string name="agent_approval_command">Command</string>
+    <string name="agent_approval_input">Input</string>
+    <string name="agent_approval_description">Details</string>
+    <string name="agent_approval_suggestions">Suggested permission rules</string>
+    <string name="agent_tool_input">Input</string>
+    <string name="agent_tool_output">Output</string>
+    <string name="agent_reasoning">Reasoning</string>
+    <string name="agent_diff">File change</string>
+    <string name="agent_turn_done">Turn finished</string>
+    <string name="agent_turn_idle">Turn finished</string>
+    <string name="agent_turn_interrupted">Interrupted</string>
+    <string name="agent_turn_failed">Failed</string>
+    <string name="agent_turn_status">Turn %1$s</string>
+    <string name="agent_usage" tools:ignore="PluralsCandidate">%1$d input tokens · %2$d output tokens</string>
+    <string name="agent_turn_rate">%1$d tok/s</string>
+    <string name="agent_streaming_rate">≈ %1$d tok/s</string>
+    <string name="agent_remote_session">Remote session</string>
+    <string name="agent_workspace_label">Working directory</string>
+    <string name="agent_model_label">Model</string>
+    <string name="agent_connection_label">Server</string>
+    <string name="agent_notification_channel">Agent sessions</string>
+    <string name="agent_notification_tap">Tap to open the agent transcript</string>
+    <string name="agent_turn_done_title">%1$s finished its turn</string>
+    <string name="agent_turn_failed_title">%1$s stopped with an error</string>
+    <string name="agent_notification_channel_turns">Finished agent turns</string>
+    <string name="agent_notification_channel_turns_help">Notify when an agent finishes a turn you are not watching</string>
+    <string name="agent_ask_title">%1$s is waiting for an answer</string>
+    <string name="agent_ask_permission">It needs a permission decision before it can continue</string>
+    <string name="agent_ask_user_input">It asked a question</string>
+    <string name="agent_ask_form">It needs a form filled in</string>
+    <plurals name="agent_ask_body_more">
+        <item quantity="one">%1$s\n%2$d more waiting</item>
+        <item quantity="other">%1$s\n%2$d more waiting</item>
+    </plurals>
+    <string name="agent_notification_channel_asks">Agent questions</string>
+    <string name="agent_notification_channel_asks_help">Notify when an agent stops until you answer a question or approve something</string>
+    <string name="agent_notification_stop_all">Stop all</string>
+    <plurals name="agent_notification_running">
+        <item quantity="one">%1$d agent session running</item>
+        <item quantity="other">%1$d agent sessions running</item>
+    </plurals>
+    <string name="agent_streaming">Streaming…</string>
+    <string name="agent_tool_running">Running</string>
+    <string name="agent_tool_done">Done</string>
+    <string name="agent_tool_failed">Failed</string>
+    <string name="agent_show_details">Show details</string>
+    <string name="agent_hide_details">Hide details</string>
+    <string name="agent_copy">Copy</string>
+    <string name="agent_copied">Copied</string>
+    <string name="agent_details">Session details</string>
+    <string name="agent_harness">Harness</string>
+    <string name="agent_version">Version</string>
+    <string name="agent_status">Status</string>
+    <string name="agent_last_error">Last error</string>
+    <string name="agent_created">Created</string>
+    <string name="agent_updated">Updated</string>
+    <string name="agent_last_user_message">Your last message · %1$s</string>
+    <string name="agent_last_agent_message">Agent\'s last message · %1$s</string>
+    <string name="agent_error_connection_missing">The SSH connection for this agent was deleted.</string>
+    <string name="agent_stream_dead">The agent\'s tunnel into its server on the host died mid-session. Reconnecting now - nothing on the server needs to change.</string>
+    <string name="agent_error_workspace">Enter a remote working directory.</string>
+    <string name="agent_error_start">Could not start the agent: %1$s</string>
+    <string name="agent_error_send">Could not send the message: %1$s</string>
+    <string name="agent_error_approval">Could not answer the approval: %1$s</string>
+    <string name="agent_error_job_cancel">Could not cancel the background job: %1$s</string>
+    <string name="agent_error_stop">Could not stop the agent: %1$s</string>
+    <string name="agent_error_reconnect">Could not reconnect: %1$s</string>
+    <string name="agent_error_session_missing">This agent session no longer exists.</string>
+    <string name="agent_error_connecting">The session is still connecting. Try again in a moment.</string>
+    <string name="agent_error_no_live">The agent session is not connected. Reconnect it first.</string>
+    <string name="agent_error_detect">Could not inspect the server: %1$s</string>
+    <string name="agent_error_not_installed">%1$s is not installed on the server.</string>
+    <string name="agent_error_auth">%1$s is not signed in on the server.</string>
+    <string name="agent_error_delete">Could not delete the session: %1$s</string>
+    <string name="agent_error_no_model">Model not reported</string>
+    <string name="agent_starting">Starting…</string>
+    <string name="agent_delete_confirm">Delete</string>
+    <string name="agent_cancel">Cancel</string>
+    <string name="agent_no_output">No output</string>
+    <string name="agent_workspace_invalid">Use an absolute path or a path beginning with ~/.</string>
+    <string name="agent_status_connecting">Connecting</string>
+    <string name="agent_status_connected">Connected</string>
+    <string name="agent_status_running">Running</string>
+    <string name="agent_status_waiting">Waiting for approval</string>
+    <string name="agent_status_idle">Idle</string>
+    <string name="agent_status_disconnected">Disconnected</string>
+    <string name="agent_status_error">Error</string>
+    <string name="agent_status_stopped">Stopped</string>
+
+    <string name="agent_disconnect">Disconnect</string>
+    <string name="agent_empty_transcript">No transcript yet. Send a prompt to start.</string>
+    <string name="agent_show_more">Show more</string>
+    <string name="agent_show_less">Show less</string>
+    <string name="agent_close">Close</string>
+    <string name="agent_session_details">Session details</string>
+    <string name="overview_agents">Start a new AI session</string>
+    <string name="agent_not_checked">Not checked yet</string>
+    <string name="agent_choose_server_help">Choose a server above to check its coding agents.</string>
+    <string name="agent_setup">Configuration</string>
+    <string name="agent_exit_code">Exit code: %1$d</string>
+    <string name="agent_error_prompt_too_long">Message is too long. Keep it under %1$s characters.</string>
+    <string name="agent_approval_required">Approval required</string>
+    <string name="agent_approval_tool_wants">%1$s wants approval</string>
+    <string name="agent_approval_cleared">Approval cleared</string>
+    <string name="agent_question_title">The agent needs your input</string>
+    <string name="agent_question_header">Question</string>
+    <string name="agent_question_answer">Your answer</string>
+    <string name="agent_question_other">Other answer</string>
+    <string name="agent_question_required">Answer every question to continue.</string>
+    <string name="agent_question_send">Send answers</string>
+    <string name="agent_question_answered">Answers sent</string>
+    <string name="agent_error_user_input">Could not send your answer: %1$s</string>
+    <string name="agent_error_answer_required">Answer every question before sending.</string>
+    <string name="agent_error_unknown">unknown error</string>
+    <string name="agent_error_process_ended">The app process ended while this session was live.</string>
+    <string name="agent_error_check_server">Check the server before starting this agent.</string>
+    <string name="agent_status_codex_turn_started">Codex started a turn</string>
+    <string name="agent_status_codex_thread">Codex thread status: %1$s</string>
+    <string name="agent_status_codex_compacted">Codex compacted the conversation</string>
+    <string name="agent_status_codex_retry">Codex retry: %1$s</string>
+    <string name="agent_status_codex_elicitation_declined">Codex declined an MCP input request that ScreenLink does not render</string>
+    <string name="agent_status_codex_user_input_unsupported">Codex sent an input request with no answerable questions; ScreenLink declined it</string>
+    <string name="agent_status_claude_init_fallback">Claude did not accept the SDK initialize handshake; continuing.</string>
+    <string name="agent_status_claude_retry">Claude API retry %1$s</string>
+    <string name="agent_status_claude_compacted">Claude compacted the conversation</string>
+    <string name="agent_status_claude_status">Claude status: %1$s</string>
+    <string name="agent_status_claude_responding">Claude is responding</string>
+    <string name="agent_status_opencode_connected">OpenCode server connected</string>
+    <string name="agent_status_opencode_running">OpenCode is running</string>
+    <string name="agent_status_opencode_retry">OpenCode retry %1$s: %2$s</string>
+    <string name="agent_status_opencode_compacting">OpenCode is compacting the conversation</string>
+    <string name="agent_status_opencode_compacted">OpenCode compacted the conversation</string>
+    <string name="agent_status_opencode_inbox_queued">OpenCode queued a background result for the agent</string>
+    <string name="agent_status_opencode_inbox_delivered">OpenCode handed a background result to the agent</string>
+    <string name="agent_status_opencode_inbox_cancelled">OpenCode dropped a queued background result</string>
+    <string name="agent_status_opencode_jobs_unsupported">This OpenCode server does not report background work</string>
+    <string name="agent_status_opencode_server_attempt">OpenCode server did not start (attempt %1$s of %2$s)</string>
+    <string name="agent_status_opencode_model_default">OpenCode uses provider/model IDs; keeping the harness default</string>
+    <string name="agent_status_opencode_model_switch_failed">OpenCode could not switch model: %1$s</string>
+    <string name="agent_status_opencode_previous_missing">The previous OpenCode session was not found; starting a new one</string>
+    <string name="agent_status_opencode_v1_plan">The OpenCode v1 API has no plan-agent selection; using the default agent</string>
+    <string name="agent_status_opencode_v1_edit">The OpenCode v1 API cannot apply session edit permissions; using the default policy</string>
+    <string name="agent_question_unsupported">This input request did not include answerable questions.</string>
+    <string name="agent_status_claude_elicitation_declined">Claude declined an MCP input request that ScreenLink does not render</string>
+    <string name="agent_status_claude_interaction_unsupported">Claude requested an interactive tool (%1$s) that ScreenLink cannot render; it was declined</string>
+    <string name="agent_status_claude_dialog_unsupported">Claude requested an interactive dialog (%1$s) that ScreenLink cannot render; it will close on its own</string>
+
+    <string name="agent_status_process_ended">The agent process ended</string>
+    <string name="agent_slash_unknown">Unknown command: %1$s. Type /help for the commands this session supports.</string>
+    <string name="agent_slash_unsupported">%1$s is not available over this harness\'s machine protocol.</string>
+    <string name="agent_slash_unsupported_short">not available here</string>
+    <string name="agent_slash_model_switched">Model switched to %1$s</string>
+    <string name="agent_slash_cleared">Conversation cleared; the next prompt starts fresh.</string>
+    <string name="agent_slash_mode_switched">Permission mode switched to %1$s</string>
+    <string name="agent_slash_share_link">Share link: %1$s</string>
+    <string name="agent_slash_diff_count">OpenCode reported %1$s changed file(s) for this session</string>
+    <string name="agent_slash_diff_none">OpenCode reported no file changes for this session</string>
+    <string name="agent_slash_reattached">Re-attached to the harness that kept running on the server</string>
+    <string name="agent_slash_help_title">Available commands:</string>
+    <string name="agent_slash_more">Type to narrow the list</string>
+    <string name="agent_slash_usage_none">No token usage has been reported for this session yet.</string>
+    <string name="agent_slash_usage_total">Session tokens: %1$s in / %2$s out</string>
+    <string name="agent_slash_usage_context">Context: %1$s of %2$s (%3$s)</string>
+    <string name="agent_context_label">Context</string>
+    <string name="agent_context_value">%1$s/%2$s (%3$s)</string>
+    <string name="agent_turn_context">ctx %1$s/%2$s (%3$s)</string>
+    <string name="agent_slash_model_current">Current model: %1$s</string>
+    <string name="agent_slash_model_default">Current model: the harness default</string>
+    <string name="agent_slash_model_hint">Use /model &lt;alias or id&gt; to switch.</string>
+    <string name="agent_cmd_help">List the commands this session supports</string>
+    <string name="agent_cmd_status">Show harness, model, permission and session details</string>
+    <string name="agent_cmd_usage">Show the token usage recorded for this session</string>
+    <string name="agent_cmd_models">List the models this harness offers</string>
+    <string name="agent_models_title">Models</string>
+    <string name="agent_models_count">%1$d available</string>
+    <string name="agent_models_hint">Tap a model to switch to it.</string>
+    <string name="agent_models_offline">Reconnect this session to switch models.</string>
+    <string name="agent_models_filter">Filter</string>
+    <string name="agent_models_current">current</string>
+    <string name="agent_models_none">No model matches that filter.</string>
+    <string name="agent_cmd_model">Switch the model: /model &lt;id&gt;</string>
+    <string name="agent_cmd_effort">Set the reasoning effort: /effort &lt;level&gt;</string>
+    <string name="agent_slash_effort_switched">Thinking effort set to %1$s</string>
+    <string name="agent_slash_effort_invalid">Unknown effort level \"%1$s\". Use one of: %2$s.</string>
+    <string name="agent_slash_effort_current">Current thinking effort: %1$s</string>
+    <string name="agent_slash_effort_default">Current thinking effort: the harness default</string>
+    <string name="agent_cmd_compact">Compact the conversation context</string>
+    <string name="agent_cmd_btw">Ask a side question that never joins the conversation</string>
+    <string name="agent_aside_label">Side question</string>
+    <string name="agent_cmd_stop">Stop the current turn</string>
+    <string name="agent_cmd_exit">Disconnect this session; the transcript stays</string>
+    <string name="agent_cmd_permissions">Switch permission mode: default, plan or acceptEdits</string>
+    <string name="agent_cmd_review">Run the Codex code reviewer</string>
+    <string name="agent_cmd_diff">Show the file changes recorded for this session</string>
+    <string name="agent_cmd_share">Create a share link for this session</string>
+    <string name="agent_cmd_unshare">Remove the share link</string>
+    <string name="agent_cmd_init">Generate CLAUDE.md for this project</string>
+    <string name="agent_cmd_clear">Clear the conversation context; the next prompt starts fresh</string>
+    <string name="agent_cmd_new">Start a new conversation (create a session from the Agents screen)</string>
+    <string name="agent_cmd_undo">Undo the last change</string>
+    <string name="agent_cmd_mcp">Manage MCP servers</string>
+    <string name="agent_form_title">The agent needs information</string>
+    <string name="agent_form_answered">Form answered</string>
+    <string name="agent_form_submit">Submit</string>
+    <string name="agent_form_cancel">Cancel form</string>
+    <string name="agent_form_open_link">Open link</string>
+    <string name="agent_form_copy_link">Copy link</string>
+    <string name="agent_form_link_copied">Link copied</string>
+    <string name="agent_form_link_unavailable">Could not open the link. Copy it and open it in a browser.</string>
+    <string name="agent_form_external_confirm">I finished</string>
+    <string name="agent_form_external_help">Open the link, complete the action, then confirm.</string>
+    <string name="agent_form_boolean_yes">Yes</string>
+    <string name="agent_form_boolean_no">No</string>
+    <string name="agent_form_custom">Other answer</string>
+    <string name="agent_form_custom_multiselect">Other selection</string>
+    <string name="agent_form_unsupported">This form cannot be answered in ScreenLink. Cancel it to continue.</string>
+    <string name="agent_form_required_hint">Fix the highlighted fields to continue.</string>
+    <string name="agent_form_error_required">Required</string>
+    <string name="agent_form_error_invalid_number">Enter a number</string>
+    <string name="agent_form_error_invalid_integer">Enter a whole number</string>
+    <string name="agent_form_error_invalid_option">Choose one of the listed options</string>
+    <string name="agent_form_error_too_short">Too short</string>
+    <string name="agent_form_error_too_long">Too long</string>
+    <string name="agent_form_error_too_small">Too small</string>
+    <string name="agent_form_error_too_large">Too large</string>
+    <string name="agent_form_error_too_few">Select more items</string>
+    <string name="agent_form_error_too_many">Select fewer items</string>
+    <string name="agent_form_error_invalid_text">Invalid value</string>
+    <string name="agent_form_error_invalid_url">Enter a valid URL</string>
+    <string name="agent_form_error_external_not_confirmed">Confirm the external action</string>
+    <string name="agent_form_error_wrong_type">Wrong value type</string>
+    <string name="agent_form_error_unknown_field">Unknown field</string>
+    <string name="agent_form_error_inactive">This field is not active</string>
+    <string name="agent_status_opencode_form_unsupported">OpenCode form %1$s could not be answered here (%2$s); it was cancelled.</string>
+    <string name="agent_form_number">Number</string>
+    <string name="agent_form_integer">Whole number</string>
+    <string name="agent_form_cancelled">Form cancelled</string>
+
+    <!-- Background work: OpenCode keeps tools, shells and subagents running after
+         the turn that started them, and ScreenLink lists them so the user can see
+         and stop what is still going on the server. -->
+    <string name="agent_cmd_jobs">List the work this session runs in the background</string>
+    <string name="agent_cmd_subagents">List only the sub-agents this session spawned</string>
+    <string name="agent_cmd_background">Move the tools blocking this session into the background</string>
+    <string name="agent_slash_jobs_none">OpenCode reported no background work for this session</string>
+    <string name="agent_slash_subagents_none">No sub-agent sessions for this session</string>
+    <string name="agent_slash_subagents_count">%1$d sub-agent session(s) for this session</string>
+    <string name="agent_subagents_title">Sub-agents</string>
+    <string name="agent_subagents_refresh">Refresh sub-agents</string>
+    <string name="agent_readonly_notice">This sub-agent session is read-only: its transcript was recorded on the host and cannot be continued here.</string>
+    <string name="agent_jobs_title">Background work</string>
+    <string name="agent_jobs_empty">Nothing is running in the background</string>
+    <string name="agent_jobs_refresh">Ask the harness what is still running</string>
+    <string name="agent_job_cancel_desc">Cancel the background job %1$s</string>
+    <string name="agent_job_kind_shell">Shell command</string>
+    <string name="agent_job_kind_subagent">Subagent</string>
+    <string name="agent_job_kind_image">Image</string>
+    <string name="agent_job_kind_video">Video</string>
+    <string name="agent_job_kind_codemode">Code mode</string>
+    <string name="agent_job_kind_unknown">Background job</string>
+    <string name="agent_job_status_running">Running</string>
+    <string name="agent_job_status_completed">Finished</string>
+    <string name="agent_job_status_error">Failed</string>
+    <string name="agent_job_status_cancelled">Cancelled</string>
+    <string name="agent_job_status_unknown">Unknown state</string>
+    <string name="agent_subagent">Sub-agent session</string>
+    <string name="agent_load_older">Load older messages</string>
+    <string name="agent_loading_older">Loading older messages…</string>
+    <string name="agent_error_older_messages">Could not load older messages: %1$s</string>
+    <string name="agent_open_subagent">Open</string>
+    <string name="agent_error_subagent_open">Could not open the sub-agent session: %1$s</string>
+
+    <!-- Appearance, terminal defaults, diagnostics and about. -->
+    <string name="settings_appearance_title">Appearance</string>
+    <string name="settings_theme_summary">Choose how the app looks. System follows the phone\'s light or dark setting.</string>
+    <string name="settings_theme_system">System</string>
+    <string name="settings_theme_system_detail">Follow the phone\'s light or dark setting.</string>
+    <string name="settings_theme_light">Light</string>
+    <string name="settings_theme_light_detail">Always use the light palette.</string>
+    <string name="settings_theme_dark">Dark</string>
+    <string name="settings_theme_dark_detail">Always use the dark palette.</string>
+    <string name="settings_terminal_title">Terminal text size</string>
+    <string name="settings_terminal_summary">The starting size for new terminal tabs. Pinch to zoom, or use A- / A+ on the keyboard, to change it per tab.</string>
+    <string name="settings_terminal_value">%1$s sp</string>
+    <string name="settings_terminal_smaller">Smaller text</string>
+    <string name="settings_terminal_larger">Larger text</string>
+    <string name="settings_diagnostics_title">Diagnostics</string>
+    <string name="settings_diagnostics_summary">Send a report with the app version, device, network and last crash. No passwords, SSH keys or transcript text are included.</string>
+    <string name="settings_diagnostics_send">Send diagnostics</string>
+    <string name="settings_diagnostics_crash">A crash was recorded last time.</string>
+    <string name="settings_diagnostics_clear">Clear crash log</string>
+    <string name="settings_about_title">About ScreenLink</string>
+    <string name="settings_about_summary">Version, privacy and open-source licences.</string>
+    <string name="settings_about_open">Open</string>
+    <string name="about_title">About ScreenLink</string>
+    <string name="about_tagline">GNU Screen and AI agents over SSH</string>
+    <string name="about_version">Version %1$s (%2$s)</string>
+    <string name="about_privacy_title">Privacy</string>
+    <string name="about_privacy_body">Passwords and SSH keys are encrypted with the Android Keystore and stay on this phone. Agent transcripts are app-private files. The app uploads nothing; the only network traffic is the SSH connection you asked for.</string>
+    <string name="about_licenses">Open-source licences</string>
+    <string name="about_licenses_title">Licences</string>
+    <string name="about_licenses_unavailable">The licence notice could not be read.</string>
+    <string name="about_source">Source code</string>
+    <string name="about_close">Close</string>
+    <string name="diagnostics_subject">ScreenLink diagnostics</string>
+    <string name="diagnostics_chooser">Send diagnostics</string>
+
+    <!-- Reachability test in the connection form. -->
+    <string name="form_test_connection">Test connection</string>
+    <string name="form_testing">Testing…</string>
+    <string name="form_test_help">Checks that the address answers and that an SSH server is listening. It does not sign in or send a password.</string>
+    <string name="form_test_reachable">SSH server answered: %1$s</string>
+    <string name="form_test_no_banner">The host accepted the connection but did not send an SSH banner.</string>
+    <string name="form_test_not_ssh">The port answered, but not with an SSH banner: %1$s</string>
+    <string name="form_test_refused">Connection refused. Check the host and port.</string>
+    <string name="form_test_timeout">Timed out after %1$s seconds. Check the address, the network and any VPN.</string>
+    <string name="form_test_unknown_host">Host not found: %1$s</string>
+    <string name="form_test_failed">Connection failed: %1$s</string>
+    <string name="form_test_invalid">Enter a host and a port first.</string>
+
+    <!-- Transcript export and session cost. -->
+    <string name="agent_share_transcript">Share transcript</string>
+    <string name="agent_share_chooser">Share transcript</string>
+    <string name="agent_share_failed">The transcript could not be shared.</string>
+
+    <!-- Launcher shortcuts. -->
+    <string name="shortcut_new_connection_short">New server</string>
+    <string name="shortcut_new_connection_long">Add a new SSH server</string>
+    <string name="shortcut_terminal_short">Terminal</string>
+    <string name="shortcut_terminal_long">Open the terminal tabs</string>
+    <string name="shortcut_agents_short">AI agents</string>
+    <string name="shortcut_agents_long">Open AI agent sessions</string>
+
+    <!-- Connection export. The plain kind is metadata only; the encrypted kind
+         is the only file that ever carries secrets, sealed under a passphrase
+         the app never sees again (see export/ExportCrypto.kt). -->
+    <string name="settings_export_title">Export connections</string>
+    <string name="settings_export_summary">Save your servers and their SSH keys to a file you can keep or move to another phone.</string>
+    <string name="settings_export_button">Export connections</string>
+    <string name="action_export">Export</string>
+    <string name="export_mode_title">What should the file contain?</string>
+    <string name="export_mode_body">Choose what leaves the phone. Secrets are only ever written inside an encrypted file.</string>
+    <string name="export_mode_plain_title">Server details only</string>
+    <string name="export_mode_plain_detail">Names, hosts, ports, screen session names and public key material. No passwords, private keys or passphrases.</string>
+    <string name="export_mode_encrypted_title">Everything, encrypted</string>
+    <string name="export_mode_encrypted_detail">Adds passwords, private keys and key passphrases, sealed with a passphrase of your choice. Without that passphrase the file cannot be opened - not even by us.</string>
+    <string name="export_passphrase_title">Choose an export passphrase</string>
+    <string name="export_passphrase_body">It encrypts the file on this phone. Anyone who has the file and this passphrase can read it; there is no recovery.</string>
+    <string name="export_passphrase_field">Passphrase</string>
+    <string name="export_passphrase_confirm">Repeat passphrase</string>
+    <string name="export_passphrase_too_short">Use at least 8 characters.</string>
+    <string name="export_passphrase_mismatch">The two passphrases do not match.</string>
+    <string name="export_preparing">Preparing the export…</string>
+    <string name="export_delivery_title">Export ready</string>
+    <string name="export_delivery_body">Where should the file go?</string>
+    <string name="export_delivery_save">Save to file</string>
+    <string name="export_delivery_share">Share</string>
+    <string name="export_saved">Export saved.</string>
+    <string name="export_none_saved">There are no saved connections to export yet.</string>
+    <string name="export_build_failed">The export could not be created.</string>
+    <string name="export_secrets_unreadable">A saved password or key could not be decrypted. Re-enter it on its connection or key, then export again.</string>
+    <string name="export_write_failed">The file could not be written.</string>
+    <string name="export_share_failed">The export could not be shared.</string>
+    <string name="export_share_chooser">Share export</string>
+
+    <string name="settings_import_title">Import connections</string>
+    <string name="settings_import_summary">Bring saved connections and their SSH keys back from a ScreenLink export file.</string>
+    <string name="settings_import_button">Import connections</string>
+    <string name="action_import">Import</string>
+    <string name="import_passphrase_title">Unlock the export file</string>
+    <string name="import_passphrase_body">This file is encrypted. Enter the passphrase that was chosen when it was exported.</string>
+    <string name="import_passphrase_field">Passphrase</string>
+    <string name="import_passphrase_wrong">That passphrase did not open the file.</string>
+    <string name="import_failed_not_screenlink">That file is not a ScreenLink export.</string>
+    <string name="import_failed_version">This export was written by a different version of the app and cannot be imported.</string>
+    <string name="import_failed_malformed">The export file is damaged or incomplete.</string>
+    <string name="import_failed_read">The file could not be read.</string>
+    <string name="import_failed_too_large">That export file is too large to import.</string>
+    <string name="import_preparing">Importing…</string>
+    <string name="import_result_summary">Imported %1$s and %2$s.</string>
+    <string name="import_result_nothing_new">Nothing new - everything in the file was already saved.</string>
+    <plurals name="import_connections">
+        <item quantity="one">%d connection</item>
+        <item quantity="other">%d connections</item>
+    </plurals>
+    <plurals name="import_keys">
+        <item quantity="one">%d key</item>
+        <item quantity="other">%d keys</item>
+    </plurals>
+    <plurals name="import_result_skipped">
+        <item quantity="one"> %d was already saved and skipped.</item>
+        <item quantity="other"> %d were already saved and skipped.</item>
+    </plurals>
+
 </resources>

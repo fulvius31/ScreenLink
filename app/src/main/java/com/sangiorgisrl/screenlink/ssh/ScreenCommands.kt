@@ -7,40 +7,69 @@ package com.sangiorgisrl.screenlink.ssh
  */
 object ScreenCommands {
 
+    /**
+     * Force GNU Screen's own diagnostics and status words into the C locale.
+     *
+     * `screen -ls` localizes `(Attached)`, `(Detached)`, `(Unavailable)` and
+     * "No Sockets found"; the parser deliberately matches those stable English
+     * words. Prefixing every screen command keeps the output deterministic no
+     * matter what locale the server account uses.
+     */
+    private const val SCREEN = "LC_ALL=C screen"
+
     /** Names creatable through the app: [A-Za-z0-9._-], 1..64 chars. */
     val NAME_REGEX = Regex("""[A-Za-z0-9._\-]{1,64}""")
 
-    /** Socket ids from `screen -ls`: "<pid>.<safe-suffix>", e.g. "1234.work". */
-    val SOCKET_REGEX = Regex("""^\d+\.[A-Za-z0-9._\-]+$""")
+    /**
+     * Socket ids from `screen -ls`: "<pid>.<suffix>", e.g. "1234.work" or
+     * "1234.my session". The suffix is displayed and shell-quoted, but only
+     * letters, numbers, spaces, dots, underscores and hyphens are accepted; control
+     * characters, path separators and shell metacharacters stay out.
+     */
+    val SOCKET_REGEX = Regex("""^\d+\.[\p{L}\p{N}._\- ]+$""")
 
-    fun listSessionsCommand(): String = "screen -ls"
+    fun listSessionsCommand(): String = "$SCREEN -ls"
 
     /** Create a detached session that runs an interactive-ish login shell. */
     fun createSessionCommand(name: String): String {
         // Names are single-quote escaped, so spaces/unicode are fine and injection is inert.
-        return "screen -dmS ${ShellQuote.single(name)} bash -l"
+        return "$SCREEN -dmS ${ShellQuote.single(name)} bash -l"
     }
 
     /** Terminate a session by socket id. */
     fun killSessionCommand(socket: String): String {
         require(isValidSocket(socket)) { "Invalid screen socket" }
-        return "screen -S ${ShellQuote.single(socket)} -X quit"
+        return "$SCREEN -S ${ShellQuote.single(socket)} -X quit"
     }
 
-    /** Detach a session (leave it running) by socket id. */
+    /**
+     * Detach a session (leave it running) by socket id.
+     *
+     * Measured against screen 4.09.01: `detach` works on a DISPLAY, not on the session as
+     * a whole. With one display - the normal case here, because [attachCommand] uses
+     * `-dr` and drops every other client on the way in - it lets go of that display and
+     * the session goes to "Detached". With two or more displays attached (only reachable
+     * if another client used `screen -x`), one `-X detach` drops exactly ONE display and
+     * not a caller-chosen one (three displays, three trials: which one drops varies), and
+     * the session still reports "(Attached)" until every display is gone. Typing C-a d
+     * INSIDE a display is the per-display case made explicit: it drops that display and
+     * leaves the others attached. So the confirmation copy must never promise the change
+     * is local to this phone, and a multi-display row can come back from a successful
+     * detach still showing Attached.
+     */
     fun detachSessionCommand(socket: String): String {
         require(isValidSocket(socket)) { "Invalid screen socket" }
-        return "screen -S ${ShellQuote.single(socket)} -X detach"
+        return "$SCREEN -S ${ShellQuote.single(socket)} -X detach"
     }
 
     /** Attach to an existing session (fails if it is gone). */
     fun attachCommand(name: String): String {
-        return "screen -dr ${ShellQuote.single(name)}"
+        return "$SCREEN -dr ${ShellQuote.single(name)}"
     }
 
     /** Attach, or create a new session if none exists (for a connection's default session). */
     fun attachOrCreateCommand(name: String): String {
-        return "screen -dR ${ShellQuote.single(name)}"
+        return "$SCREEN -dR ${ShellQuote.single(name)}"
     }
 
     /**
@@ -60,7 +89,7 @@ object ScreenCommands {
      * `mousetrack off` while an app holds the mouse sends nothing at all (all measured).
      */
     fun disableMouseTrackingCommand(name: String): String {
-        return "screen -S ${ShellQuote.single(name)} -X mousetrack off"
+        return "$SCREEN -S ${ShellQuote.single(name)} -X mousetrack off"
     }
 
     /** Validate + normalize a user-supplied session name for the terminal route. */
@@ -99,7 +128,7 @@ object ScreenSessions {
     // Newer GNU Screen may insert a timestamp before the state, e.g.:
     //   "\t1134.demo\t(10/21/26 18:15:31)\t(Detached)"
     private val PATTERN = Regex(
-        """^\s*(\d+)\.(\S+)\s+(?:\([^)]*\)\s+)?\((Attached|Detached|Unavailable)\)\s*$"""
+        """^\s*(\d+)\.(.+?)\s+(?:\([^)]*\)\s+)?\((Attached|Detached|Unavailable)\)\s*$"""
     )
 
     fun parse(text: String): List<ScreenSession> {
@@ -119,6 +148,31 @@ object ScreenSessions {
         return result
     }
 }
+
+/**
+ * Turns the raw `screen -ls` result into either sessions or a real error.
+ *
+ * A nonzero exit is only "no sessions" when GNU Screen said so. Any other failure
+ * must surface instead of being parsed into an empty list, because "the server
+ * refused the listing" and "this account has no screen sessions" mean different
+ * things to the user.
+ */
+object ScreenListing {
+
+    private const val NO_SOCKETS = "No Sockets found"
+
+    fun parse(exitStatus: Int, stdout: String, stderr: String): List<ScreenSession> {
+        if (exitStatus != 0) {
+            val combined = "$stdout\n$stderr"
+            if (combined.contains(NO_SOCKETS, ignoreCase = true)) return emptyList()
+            val detail = stderr.ifBlank { stdout }.trim().ifBlank { "exit $exitStatus" }
+            throw ScreenListingException(detail)
+        }
+        return ScreenSessions.parse(stdout)
+    }
+}
+
+class ScreenListingException(message: String) : Exception("screen -ls failed: $message")
 
 /**
  * Build the attach/create command for the terminal from a route's raw session name.

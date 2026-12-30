@@ -4,6 +4,7 @@ import com.jcraft.jsch.ChannelSftp
 import com.jcraft.jsch.Session
 import com.sangiorgisrl.screenlink.data.SshConnection
 import com.sangiorgisrl.screenlink.data.SshKeyCredential
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -16,8 +17,10 @@ import kotlinx.coroutines.withTimeoutOrNull
  *
  *  - **already pinned** - connect, and let the handshake enforce the pin.
  *  - **first contact** - probe the key without authenticating, ask the user to
- *    confirm it, persist the pin, and only then connect with credentials, against
- *    the confirmed key. Nothing leaves the device before the answer.
+ *    confirm it, and connect with credentials against that confirmed key. The
+ *    pin is persisted only after the authenticated connection succeeds, so a
+ *    failed auth/network attempt cannot leave a trust record behind. Nothing
+ *    leaves the device before the answer.
  *  - **key moved under us** - if the credential-bearing handshake presents a
  *    different key from the one just confirmed, abort before authenticating.
  *
@@ -26,7 +29,18 @@ import kotlinx.coroutines.withTimeoutOrNull
  */
 class SshConnector(
     private val ssh: SshGateway,
-    private val rebindFingerprint: suspend (connectionId: Long, fingerprint: String) -> Unit,
+    /**
+     * Persist the pin only when the row still describes the endpoint that was
+     * verified (`id`, `host`, `port`, `fingerprint`). A host/port edit during the
+     * prompt must not get the old host's pin written onto the new endpoint.
+     */
+    private val rebindFingerprint: suspend (
+        connectionId: Long,
+        host: String,
+        port: Int,
+        expectedPriorFingerprint: String?,
+        fingerprint: String,
+    ) -> Unit,
     private val confirmation: HostKeyConfirmation,
     /**
      * How long to wait for the first-contact answer. Injectable so the "never
@@ -50,6 +64,8 @@ class SshConnector(
         connection: SshConnection,
         keys: List<SshKeyCredential> = emptyList(),
         timeoutMs: Int = 15_000,
+        smallMss: Boolean = false,
+        postQuantum: Boolean = false,
     ): Session {
         var target = connection
         var confirmed: HostKeyChallenge? = null
@@ -68,16 +84,22 @@ class SshConnector(
             } == true
             if (!accepted) throw HostKeyNotConfirmedException(challenge)
 
-            // Pin what was just confirmed BEFORE connecting: from here on the real
-            // handshake is checked against it, so the connection that carries the
-            // password is a verified one.
+            // Enforce the confirmed key on the credential-bearing handshake, but do
+            // NOT persist it yet. A failed authentication or network attempt must
+            // not create a trust record for a session that never succeeded.
             confirmed = challenge
             target = connection.copy(serverFingerprint = probed)
-            rebindFingerprint(target.id, probed)
         }
 
-        val session = withContext(Dispatchers.IO) { ssh.connect(target, keys, timeoutMs) }
+        // A blocking JSch connect cannot observe coroutine cancellation while it is
+        // inside the handshake. Capture the session as soon as the IO block returns
+        // so cancellation observed on the way out of withContext still disconnects
+        // it instead of dropping the only reference to a live SSH session.
+        val opened = AtomicReference<Session?>(null)
         try {
+            val session = withContext(Dispatchers.IO) {
+                ssh.connect(target, keys, timeoutMs, smallMss, postQuantum).also { opened.set(it) }
+            }
             val verdict = withContext(Dispatchers.IO) {
                 val fresh = ssh.serverFingerprint(session)
                 val legacy = ssh.serverFingerprintLegacy(session)
@@ -92,14 +114,24 @@ class SshConnector(
             ) {
                 throw HostKeyProbeMismatchException(challengeForRace, verdict.first)
             }
-            if (verdict.third == FingerprintVerdict.TrustAndPin) {
-                rebindFingerprint(target.id, verdict.first)
+            // The authenticated handshake succeeded and presented a key we trust.
+            // Persist it now (first contact, or a legacy-format pin upgrade). Carry
+            // the pin that was on record when this connection started so a
+            // concurrent pin write or forget is not silently overwritten.
+            if (confirmed != null || verdict.third == FingerprintVerdict.TrustAndPin) {
+                rebindFingerprint(
+                    target.id,
+                    target.host,
+                    target.port,
+                    connection.serverFingerprint,
+                    verdict.first,
+                )
             }
+            return session
         } catch (e: Exception) {
-            runCatching { session.disconnect() }
+            opened.get()?.let { runCatching { it.disconnect() } }
             throw e
         }
-        return session
     }
 
     /** Open the SFTP channel of a connected session (file transfers). */

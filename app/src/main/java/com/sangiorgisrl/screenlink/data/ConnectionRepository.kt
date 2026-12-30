@@ -17,6 +17,7 @@ class ConnectionRepository(
     private val dao: ConnectionDao,
     private val keyDao: SshKeyDao,
     private val crypto: CryptoService = CryptoManager,
+    private val transactionRunner: TransactionRunner = DirectTransactionRunner,
 ) {
     val connections: Flow<List<ConnectionEntity>> = dao.observeAll()
     val sshKeys: Flow<List<SshKeyEntity>> = keyDao.observeAll()
@@ -44,55 +45,79 @@ class ConnectionRepository(
         clearPassword: Boolean = false,
     ): Long {
         val now = System.currentTimeMillis()
+        val normalizedHost = host.trim()
+        val normalizedUsername = username.trim()
+        val normalizedDisplayName = displayName.trim()
+        val normalizedSessionName = screenSessionName?.trim()?.takeIf { it.isNotEmpty() }
         val existing = if (id != 0L) dao.getById(id) else null
         val passwordEnc = when {
             clearPassword -> ""
             passwordPlain.isNotEmpty() -> crypto.encrypt(passwordPlain)
             else -> existing?.passwordEnc ?: ""
         }
-        val connectionId = if (id != 0L) {
-            dao.update(
-                ConnectionEntity(
-                    id = id,
-                    displayName = displayName.trim(),
-                    username = username.trim(),
-                    host = host.trim(),
-                    port = port,
-                    passwordEnc = passwordEnc,
-                    screenSessionName = screenSessionName?.trim()?.takeIf { it.isNotEmpty() },
-                    serverFingerprint = existing?.serverFingerprint,
-                    createdAt = existing?.createdAt ?: now,
-                    updatedAt = now,
+        return transactionRunner.inTransaction {
+            val connectionId = if (id != 0L) {
+                val updated = dao.update(
+                    ConnectionEntity(
+                        id = id,
+                        displayName = normalizedDisplayName,
+                        username = normalizedUsername,
+                        host = normalizedHost,
+                        port = port,
+                        passwordEnc = passwordEnc,
+                        screenSessionName = normalizedSessionName,
+                        serverFingerprint = pinSurvives(
+                            pinned = existing?.serverFingerprint,
+                            pinnedForHost = existing?.host,
+                            pinnedForPort = existing?.port,
+                            host = normalizedHost,
+                            port = port,
+                        ),
+                        createdAt = existing?.createdAt ?: now,
+                        updatedAt = now,
+                    )
                 )
-            )
-            id
-        } else {
-            dao.insert(
-                ConnectionEntity(
-                    id = 0L,
-                    displayName = displayName.trim(),
-                    username = username.trim(),
-                    host = host.trim(),
-                    port = port,
-                    passwordEnc = passwordEnc,
-                    screenSessionName = screenSessionName?.trim()?.takeIf { it.isNotEmpty() },
-                    serverFingerprint = null,
-                    createdAt = now,
-                    updatedAt = now,
+                // The form was editing a row that vanished (another screen deleted
+                // it, or the process raced a restore). Returning the id would claim
+                // a save that never happened; surface it so the form can say so.
+                check(updated == 1) { "connection $id no longer exists" }
+                id
+            } else {
+                dao.insert(
+                    ConnectionEntity(
+                        id = 0L,
+                        displayName = normalizedDisplayName,
+                        username = normalizedUsername,
+                        host = normalizedHost,
+                        port = port,
+                        passwordEnc = passwordEnc,
+                        screenSessionName = normalizedSessionName,
+                        serverFingerprint = null,
+                        createdAt = now,
+                        updatedAt = now,
+                    )
                 )
-            )
+            }
+            // Replace the associated key set in the same transaction as the row
+            // update, so a failure cannot leave a connection with no key links.
+            replaceConnectionKeys(connectionId, keyIds)
+            connectionId
         }
-        // Replace the associated key set.
+    }
+
+    suspend fun delete(connection: ConnectionEntity) {
+        transactionRunner.inTransaction {
+            keyDao.clearConnectionKeys(connection.id)
+            dao.delete(connection)
+        }
+    }
+
+    /** Replace a connection's key set, inside the caller's transaction. */
+    private suspend fun replaceConnectionKeys(connectionId: Long, keyIds: List<Long>) {
         keyDao.clearConnectionKeys(connectionId)
         keyIds.distinct().forEach { keyId ->
             keyDao.insertCrossRef(ConnectionKeyCrossRef(connectionId, keyId))
         }
-        return connectionId
-    }
-
-    suspend fun delete(connection: ConnectionEntity) {
-        keyDao.clearConnectionKeys(connection.id)
-        dao.delete(connection)
     }
 
     /**
@@ -104,12 +129,11 @@ class ConnectionRepository(
      * and live terminal tabs reference the connection by id.
      */
     suspend fun restore(connection: ConnectionEntity, keyIds: List<Long>) {
-        // Update first: it preserves the primary key. Only if the row really is
-        // gone do we re-insert it (Room keeps an explicit non-zero id on insert).
-        if (dao.update(connection) == 0) dao.insert(connection)
-        keyDao.clearConnectionKeys(connection.id)
-        keyIds.distinct().forEach { keyId ->
-            keyDao.insertCrossRef(ConnectionKeyCrossRef(connection.id, keyId))
+        transactionRunner.inTransaction {
+            // Update first: it preserves the primary key. Only if the row really is
+            // gone do we re-insert it (Room keeps an explicit non-zero id on insert).
+            if (dao.update(connection) == 0) dao.insert(connection)
+            replaceConnectionKeys(connection.id, keyIds)
         }
     }
 
@@ -118,9 +142,48 @@ class ConnectionRepository(
      * positively identified the key (first contact, or a match against the legacy
      * fingerprint format of the same key) - never on a genuine mismatch.
      */
-    suspend fun rebindFingerprint(id: Long, fingerprint: String) {
+    suspend fun rebindFingerprint(
+        id: Long,
+        host: String,
+        port: Int,
+        expectedPriorFingerprint: String?,
+        fingerprint: String,
+    ) {
+        // Run the read-check-write in the same transaction as save()/restore():
+        // otherwise a concurrent profile edit can be overwritten by this stale
+        // copy of the row. Also require the endpoint AND the prior pin to still
+        // match (a second connect or forgetFingerprint() wins instead of being
+        // resurrected by a late first-contact answer).
+        transactionRunner.inTransaction {
+            val existing = dao.getById(id) ?: return@inTransaction
+            if (existing.host.trim() != host.trim() || existing.port != port) {
+                return@inTransaction
+            }
+            if (existing.serverFingerprint != expectedPriorFingerprint) {
+                return@inTransaction
+            }
+            dao.update(
+                existing.copy(
+                    serverFingerprint = fingerprint,
+                    updatedAt = System.currentTimeMillis(),
+                )
+            )
+        }
+    }
+
+    /**
+     * Clear this connection's pinned host key, so the next connection is treated as
+     * first contact: the key is probed and the user is asked to confirm it again
+     * before any credential is sent.
+     *
+     * Editing the host or port clears the pin automatically. This is the deliberate
+     * way out of a pin that no longer describes the endpoint - a different machine
+     * at the same address, a rebuilt sshd, a hostname now pointing elsewhere - and
+     * the way for a user to re-verify on purpose.
+     */
+    suspend fun forgetFingerprint(id: Long) {
         dao.getById(id)?.let {
-            dao.update(it.copy(serverFingerprint = fingerprint, updatedAt = System.currentTimeMillis()))
+            dao.update(it.copy(serverFingerprint = null, updatedAt = System.currentTimeMillis()))
         }
     }
 
@@ -166,6 +229,13 @@ class ConnectionRepository(
         privateKeyPlain: String,
         publicKeyPlain: String?,
         passphrasePlain: String,
+        /**
+         * Use this type tag instead of deriving one from [privateKeyPlain].
+         * Only the import path needs it: a plain export carries keys without
+         * their private half, so there is nothing to derive a tag from and the
+         * exporting device's captured tag is all we have.
+         */
+        keyAlgoOverride: String? = null,
     ): Long {
         val key = SshKeyEntity(
             id = 0L,
@@ -173,16 +243,49 @@ class ConnectionRepository(
             privateKeyEnc = crypto.encrypt(privateKeyPlain),
             publicKey = publicKeyPlain?.trim()?.takeIf { it.isNotEmpty() },
             passphraseEnc = if (passphrasePlain.isNotEmpty()) crypto.encrypt(passphrasePlain) else "",
-            keyAlgo = KeyValidation.keyAlgoTag(privateKeyPlain),
+            keyAlgo = keyAlgoOverride ?: KeyValidation.keyAlgoTag(privateKeyPlain),
             createdAt = System.currentTimeMillis(),
         )
         return keyDao.insert(key)
     }
 
+    /**
+     * Give a stored key a private half it did not have (re-importing an
+     * encrypted export over a plain one). Only the secret fields move; the
+     * name, public half and creation time stay. Returns false when no such
+     * row exists.
+     */
+    suspend fun updateKeySecret(
+        id: Long,
+        privateKeyPlain: String,
+        passphrasePlain: String,
+        keyAlgoOverride: String? = null,
+    ): Boolean {
+        val existing = keyDao.getById(id) ?: return false
+        keyDao.update(
+            existing.copy(
+                privateKeyEnc = crypto.encrypt(privateKeyPlain),
+                passphraseEnc = if (passphrasePlain.isNotEmpty()) {
+                    crypto.encrypt(passphrasePlain)
+                } else {
+                    existing.passphraseEnc
+                },
+                keyAlgo = keyAlgoOverride ?: KeyValidation.keyAlgoTag(privateKeyPlain),
+            )
+        )
+        return true
+    }
+
+    /** Whether a stored key decrypts to a non-blank private half. */
+    fun hasPrivateKey(key: SshKeyEntity): Boolean =
+        runCatching { crypto.decrypt(key.privateKeyEnc).isNotBlank() }.getOrDefault(false)
+
     /** Delete a key and remove it from all connections. */
     suspend fun deleteKey(key: SshKeyEntity) {
-        keyDao.deleteConnectionKeysByKeyId(key.id)
-        keyDao.delete(key)
+        transactionRunner.inTransaction {
+            keyDao.deleteConnectionKeysByKeyId(key.id)
+            keyDao.delete(key)
+        }
     }
 
     private fun SshKeyEntity.toCredential(crypto: CryptoService) = SshKeyCredential(
@@ -192,3 +295,46 @@ class ConnectionRepository(
         passphrase = crypto.decrypt(passphraseEnc),
     )
 }
+
+/**
+ * Whether a pinned host key may survive a write that moves this profile.
+ *
+ * A host key is a trust statement about an **endpoint**, not about a row: once the
+ * host or port moves, the pin describes a machine nobody is dialling any more. Left
+ * in place it either silently vouches for a different server or produces a
+ * misleading "host key changed" error on a perfectly ordinary profile edit, so the
+ * pin is dropped and the next connection is first contact again.
+ *
+ * The comparison is deliberately exact rather than "close enough": `lab.example`
+ * and `10.0.0.5`, or a name that now points elsewhere, are different endpoints for
+ * trust purposes even when they reach the same box, and an exact compare can never
+ * carry a pin onto a machine it was never confirmed against.
+ *
+ * Lives outside the repository so every holder of a live SSH transport can ask the
+ * same question about the same rule.
+ */
+internal fun pinSurvives(
+    pinned: String?,
+    pinnedForHost: String?,
+    pinnedForPort: Int?,
+    host: String,
+    port: Int,
+): String? = if (
+    pinnedForHost == null || (pinnedForHost == host && pinnedForPort == port)
+) {
+    pinned
+} else {
+    null
+}
+
+/**
+ * The endpoint an SSH transport was dialled for. Holders of a long-lived session
+ * (a copy batch, a browse channel, the overview screen) keep this next to the
+ * transport and drop the transport when the saved profile no longer matches it:
+ * otherwise editing a host leaves the app talking to the machine it used to point
+ * at, which reads to the user as "I changed the IP and it still does not work".
+ */
+internal data class SshEndpoint(val host: String, val port: Int)
+
+/** The endpoint a saved connection currently describes. */
+internal fun SshConnection.endpoint(): SshEndpoint = SshEndpoint(host = host, port = port)

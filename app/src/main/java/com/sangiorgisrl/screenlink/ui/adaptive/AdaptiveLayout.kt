@@ -72,10 +72,16 @@ fun AdaptiveContent(
             AdaptiveLayout.from(maxWidth.value.toDouble(), maxHeight.value.toDouble())
         }
         val contentModifier = if (layout.isWide) {
+            // widthIn before the fill, not after it: a size modifier resolves as
+            // `incoming.constrain(target)`, and the incoming maximum always caps the
+            // target maximum. Written `fillMaxSize().widthIn(...)` the fill raises that
+            // maximum to the window first, so the column cap (and with it the centring,
+            // which only shows once the child is narrower than the window) never binds
+            // and every wide window runs full-bleed.
             Modifier
-                .fillMaxSize()
-                .widthIn(max = maxContentWidth)
                 .align(Alignment.TopCenter)
+                .widthIn(max = maxContentWidth)
+                .fillMaxSize()
         } else {
             Modifier.fillMaxSize()
         }
