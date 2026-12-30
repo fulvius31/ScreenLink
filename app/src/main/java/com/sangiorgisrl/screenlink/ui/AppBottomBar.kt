@@ -219,7 +219,7 @@ fun AppBottomBar(
                             // The queue's own badge rule, so the bar and the Files screen
                             // promise the same thing about the same queue.
                             drawn = TransferQueueView.badgeLabel(activity.transfers)
-                            spoken = transferDescription(activity.transfers)
+                            spoken = TransferQueueView.badgeDescription(activity.transfers)
                             val attention =
                                 activity.transfers.kind == TransferQueueView.BadgeKind.Attention
                             badgeColor = if (attention) {
@@ -309,24 +309,3 @@ private fun counted(label: String, @PluralsRes plural: Int, count: Int): String 
         "$label: ${pluralStringResource(plural, count, count)}"
     }
 
-/** Reuses the transfer screen's own announcement so one queue is described one way. */
-@Composable
-private fun transferDescription(badge: TransferQueueView.Badge): String {
-    if (badge.kind == TransferQueueView.BadgeKind.None) {
-        return stringResource(R.string.files_open_transfers)
-    }
-    val detail = when (badge.kind) {
-        TransferQueueView.BadgeKind.Active -> pluralStringResource(
-            R.plurals.files_badge_active,
-            badge.count,
-            badge.count,
-        )
-        TransferQueueView.BadgeKind.Attention -> pluralStringResource(
-            R.plurals.files_badge_failed,
-            badge.count,
-            badge.count,
-        )
-        TransferQueueView.BadgeKind.None -> ""
-    }
-    return stringResource(R.string.files_open_transfers_desc, detail)
-}

@@ -76,15 +76,6 @@ class NetworkPathTest {
     }
 
     @Test
-    fun `losing and regaining the network is a coming back`() {
-        assertTrue(NetworkPath.cameBack(offline, wifi))
-        // A path that was already there is a change, not a return: the caller probes
-        // existing tunnels instead of dialling held tabs immediately.
-        assertFalse(NetworkPath.cameBack(wifi, cellular))
-        assertFalse(NetworkPath.cameBack(offline, offline))
-    }
-
-    @Test
     fun `offline means there is nothing to dial`() {
         assertFalse(offline.online)
         assertTrue(wifi.online)

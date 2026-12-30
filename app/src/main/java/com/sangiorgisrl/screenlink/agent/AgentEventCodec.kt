@@ -28,6 +28,8 @@ object AgentEventCodec {
             is AgentEvent.UserMessage -> {
                 put("kind", "user")
                 put("text", event.text)
+                if (event.history) put("history", true)
+                if (event.fullHistory) put("fullHistory", true)
             }
             is AgentEvent.AssistantDelta -> {
                 put("kind", "assistant_delta")
@@ -38,6 +40,7 @@ object AgentEventCodec {
                 put("text", event.text)
                 if (event.streaming) put("streaming", true)
                 if (event.history) put("history", true)
+                if (event.fullHistory) put("fullHistory", true)
             }
             is AgentEvent.ReasoningDelta -> {
                 put("kind", "reasoning_delta")
@@ -46,6 +49,8 @@ object AgentEventCodec {
             is AgentEvent.ReasoningMessage -> {
                 put("kind", "reasoning")
                 put("text", event.text)
+                if (event.history) put("history", true)
+                if (event.fullHistory) put("fullHistory", true)
             }
             is AgentEvent.ToolStarted -> {
                 put("kind", "tool_started")
@@ -101,6 +106,7 @@ object AgentEventCodec {
             }
             is AgentEvent.BackgroundJobs -> {
                 put("kind", "background_jobs")
+                if (!event.replace) put("replace", false)
                 put("jobs", JSONArray().apply {
                     event.jobs.forEach { job ->
                         put(JSONObject().apply {
@@ -112,6 +118,7 @@ object AgentEventCodec {
                             job.childSessionId?.let { put("child", it) }
                             job.startedAt?.let { put("started", it) }
                             job.completedAt?.let { put("completed", it) }
+                            if (!job.cancellable) put("cancellable", false)
                         })
                     }
                 })
@@ -151,7 +158,11 @@ object AgentEventCodec {
         val id = o.optString("id").ifBlank { newId() }
         val at = o.optLong("at", System.currentTimeMillis())
         return when (o.optString("kind")) {
-            "user" -> AgentEvent.UserMessage(id, at, o.optString("text"))
+            "user" -> AgentEvent.UserMessage(
+                id, at, o.optString("text"),
+                o.optBoolean("history", false),
+                o.optBoolean("fullHistory", false),
+            )
             "assistant_delta" -> AgentEvent.AssistantDelta(id, at, o.optString("text"))
             "assistant" -> AgentEvent.AssistantMessage(
                 id,
@@ -159,9 +170,14 @@ object AgentEventCodec {
                 o.optString("text"),
                 o.optBoolean("streaming", false),
                 o.optBoolean("history", false),
+                o.optBoolean("fullHistory", false),
             )
             "reasoning_delta" -> AgentEvent.ReasoningDelta(id, at, o.optString("text"))
-            "reasoning" -> AgentEvent.ReasoningMessage(id, at, o.optString("text"))
+            "reasoning" -> AgentEvent.ReasoningMessage(
+                id, at, o.optString("text"),
+                o.optBoolean("history", false),
+                o.optBoolean("fullHistory", false),
+            )
             "tool_started" -> AgentEvent.ToolStarted(
                 id, at,
                 o.optString("toolId"),
@@ -248,9 +264,12 @@ object AgentEventCodec {
                                 childSessionId = entry.optString("child").takeIf { it.isNotBlank() },
                                 startedAt = entry.optLong("started").takeIf { it > 0L },
                                 completedAt = entry.optLong("completed").takeIf { it > 0L },
+                                cancellable = entry.optBoolean("cancellable", true),
                             )
                         }
-                    }
+                    },
+                    // Absent means the pre-flag default: in-place refresh.
+                    replace = o.optBoolean("replace", true),
                 )
             }
             "aside" -> AgentEvent.Aside(
@@ -626,6 +645,11 @@ object AgentSessionCodec {
         if (session.thinkingEffort != AgentThinkingEffort.DEFAULT) {
             put("thinkingEffort", session.thinkingEffort.id)
         }
+        session.parentSessionId?.let { put("parentSessionId", it) }
+        session.parentRemoteSessionId?.let { put("parentRemoteSessionId", it) }
+        if (session.readOnly) put("readOnly", true)
+        session.externalServerPort?.let { put("externalServerPort", it) }
+        session.externalServerOwnerId?.let { put("externalServerOwnerId", it) }
     }
 
     fun fromJson(o: JSONObject): AgentSession? {
@@ -649,6 +673,11 @@ object AgentSessionCodec {
             profile = o.optString("profile").takeIf { it.isNotBlank() },
             // Unknown or missing ids fall back to DEFAULT; fromId never throws.
             thinkingEffort = AgentThinkingEffort.fromId(o.optString("thinkingEffort")),
+            parentSessionId = o.optString("parentSessionId").takeIf { it.isNotBlank() },
+            parentRemoteSessionId = o.optString("parentRemoteSessionId").takeIf { it.isNotBlank() },
+            readOnly = o.optBoolean("readOnly", false),
+            externalServerPort = o.optInt("externalServerPort", 0).takeIf { it in 1..65535 },
+            externalServerOwnerId = o.optString("externalServerOwnerId").takeIf { it.isNotBlank() },
         )
     }
 }

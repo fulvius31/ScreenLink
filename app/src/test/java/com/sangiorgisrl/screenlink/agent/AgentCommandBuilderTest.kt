@@ -164,6 +164,46 @@ class AgentCommandBuilderTest {
     }
 
     @Test
+    fun `Antigravity uses streaming input and output with the selected mode`() {
+        val script = AgentCommandBuilder.agyStreamJsonScript(
+            workspace = "/srv/app",
+            permissionMode = AgentPermissionMode.PLAN,
+            model = "gemini-helium-high",
+            remoteSessionId = null,
+            effortLevel = "high",
+        )
+        assertTrue(script.contains("'--input-format' 'stream-json'"))
+        assertTrue(script.contains("'--output-format' 'stream-json'"))
+        assertTrue(script.contains("'--mode' 'plan'"))
+        assertTrue(script.contains("'--model' 'gemini-helium-high'"))
+        assertTrue(script.contains("'--effort' 'high'"))
+        assertFalse(script.contains("--conversation"))
+        // Never auto-approve: ASK keeps the CLI's default policy.
+        val bare = AgentCommandBuilder.agyStreamJsonScript(
+            workspace = "/srv/app",
+            permissionMode = AgentPermissionMode.ASK,
+            model = null,
+            remoteSessionId = null,
+        )
+        assertFalse(bare.contains("--mode"))
+        assertFalse(bare.contains("--model"))
+        assertFalse(bare.contains("--effort"))
+        assertFalse(bare.contains("--dangerously-skip-permissions"))
+    }
+
+    @Test
+    fun `Antigravity resumes a stored conversation by id`() {
+        val script = AgentCommandBuilder.agyStreamJsonScript(
+            workspace = "~/repo",
+            permissionMode = AgentPermissionMode.ACCEPT_EDITS,
+            model = null,
+            remoteSessionId = "conv-123",
+        )
+        assertTrue(script.contains("'--mode' 'accept-edits'"))
+        assertTrue(script.contains("'--conversation' 'conv-123'"))
+    }
+
+    @Test
     fun `OpenCode sources the secret file and never puts it on the command line`() {
         val command = AgentCommandBuilder.openCodeServeScript(
             workspace = "/srv/app",

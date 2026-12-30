@@ -49,9 +49,7 @@ object KeyValidation {
             try {
                 keyPair = KeyPair.load(jsch, keyBytes, passBytes)
             } catch (e: JSchException) {
-                if (e.message?.contains("encrypted", ignoreCase = true) == true ||
-                    e.message?.contains("passphrase", ignoreCase = true) == true
-                ) {
+                if (e.mentionsEncryption()) {
                     return KeyValidationResult.Invalid(
                         UiText.Resource(R.string.err_key_encrypted)
                     )
@@ -72,9 +70,7 @@ object KeyValidation {
         } catch (e: JSchException) {
             val detail = e.message ?: e.javaClass.simpleName
             KeyValidationResult.Invalid(
-                if (e.message?.contains("passphrase", ignoreCase = true) == true ||
-                    e.message?.contains("encrypted", ignoreCase = true) == true
-                ) {
+                if (e.mentionsEncryption()) {
                     UiText.Resource(R.string.err_key_passphrase)
                 } else {
                     UiText.Resource(R.string.err_key_invalid, UiText.Literal(detail))
@@ -126,4 +122,9 @@ object KeyValidation {
     /** Friendly identification of the key type (derived from the stable tag). */
     @StringRes
     fun keyAlgoHint(pem: String): Int = keyAlgoLabelRes(keyAlgoTag(pem))
+
+    /** Whether a JSch failure is about an encrypted key needing a passphrase. */
+    private fun JSchException.mentionsEncryption(): Boolean =
+        message?.contains("encrypted", ignoreCase = true) == true ||
+            message?.contains("passphrase", ignoreCase = true) == true
 }

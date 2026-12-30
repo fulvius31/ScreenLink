@@ -898,7 +898,11 @@ class TerminalSessionService : Service() {
          * exhausted budget). It is null when the transport simply closed: there the
          * decision alone says whether the tab is closed or coming back.
          */
+        /** First-winner-wins: a posted ClosedByApp must not overwrite a real failure. */
+        private val transportFinished = AtomicBoolean(false)
+
         private fun finishTransport(end: TransportEnd, reason: UiText?) {
+            if (!transportFinished.compareAndSet(false, true)) return
             val decision = TerminalFollow.decide(
                 end = end,
                 attempts = attempts[tabId] ?: 0,
@@ -966,14 +970,16 @@ class TerminalSessionService : Service() {
          * honestly: it costs a packet, and a tunnel that answers is left exactly as it
          * was.
          *
-         * A socket that is silently black-holed accepts the ping into its buffer and
-         * reports nothing back, so that case is not settled here; the session's own
-         * keepalive budget ends it, and [finishTransport] re-dials the tab either way.
+         * The probe is a real round-trip: a short exec channel running `true`
+         * must come back with exit status 0. `Session.sendKeepAliveMsg()` only
+         * writes a packet and never waits for the reply, so it would call a
+         * black-holed socket "answered". A probe that times out or fails to
+         * open is a dead link, same as before.
          */
         fun probeNetworkPath() {
             val session = jschSession ?: return
             runScope.launch {
-                val answered = runCatching { session.sendKeepAliveMsg() }.isSuccess
+                val answered = runCatching { execProbe(session) }.getOrDefault(false)
                 if (answered) return@launch
                 // Nothing answers on the network this socket was dialled over. Report it
                 // as a dead link rather than an app-initiated close, so the tab is
@@ -986,6 +992,22 @@ class TerminalSessionService : Service() {
                     // handshake is pointless, and ending it here decides the re-dial too.
                     finishTransport(TransportEnd.LinkDied, reason = null)
                 }
+            }
+        }
+
+        /** Round-trip probe: open an exec channel, run `true`, require exit 0. */
+        private fun execProbe(session: Session): Boolean {
+            val channel = session.openChannel("exec") as com.jcraft.jsch.ChannelExec
+            return try {
+                channel.setCommand("true")
+                channel.connect(3_000)
+                val deadline = System.currentTimeMillis() + 5_000L
+                while (!channel.isClosed && System.currentTimeMillis() < deadline) {
+                    Thread.sleep(25L)
+                }
+                channel.isClosed && channel.exitStatus == 0
+            } finally {
+                runCatching { channel.disconnect() }
             }
         }
 

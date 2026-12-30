@@ -1279,7 +1279,7 @@ class TerminalEmulator(
                 val columnsToDelete = min(getArg0(1), columnsAfterCursor)
                 val columnsToMove = columnsAfterCursor - columnsToDelete
                 screen.blockCopy(cursorCol + columnsToDelete, 0, columnsToMove, rows, cursorCol, 0)
-                blockClear(cursorRow + columnsToMove, 0, columnsToDelete, rows)
+                blockClear(cursorCol + columnsToMove, 0, columnsToDelete, rows)
             }
             else -> unknownSequence(b)
         }
@@ -1619,7 +1619,7 @@ class TerminalEmulator(
             // screen between the margins moves up.
             screen.blockCopy(leftMargin, topMargin + 1, rightMargin - leftMargin, bottomMargin - topMargin - 1, leftMargin, topMargin)
             // .. and the bottom row between the margins is blanked.
-            screen.blockSet(leftMargin, bottomMargin - 1, rightMargin - leftMargin, 1, ' '.code, effect.toLong())
+            screen.blockSet(leftMargin, bottomMargin - 1, rightMargin - leftMargin, 1, ' '.code, currentStyle)
         } else {
             screen.scrollDownOneLine(topMargin, bottomMargin, currentStyle)
         }

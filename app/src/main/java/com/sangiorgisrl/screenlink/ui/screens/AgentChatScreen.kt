@@ -8,12 +8,10 @@ import android.net.Uri
 import android.util.Log
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -37,6 +35,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.CheckCircle
@@ -103,7 +102,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
@@ -135,6 +133,7 @@ import com.sangiorgisrl.screenlink.agent.AgentForm
 import com.sangiorgisrl.screenlink.agent.AgentFormError
 import com.sangiorgisrl.screenlink.agent.AgentFormField
 import com.sangiorgisrl.screenlink.agent.AgentFormFieldType
+import com.sangiorgisrl.screenlink.agent.AgentBackgroundJob
 import com.sangiorgisrl.screenlink.agent.AgentFormValue
 import com.sangiorgisrl.screenlink.agent.AgentFormValidation
 import com.sangiorgisrl.screenlink.agent.AgentHarness
@@ -157,6 +156,7 @@ import com.sangiorgisrl.screenlink.ui.RequestNotificationsForSession
 import com.sangiorgisrl.screenlink.ui.adaptive.AdaptiveContent
 import com.sangiorgisrl.screenlink.ui.markdown.MarkdownContent
 import com.sangiorgisrl.screenlink.ui.theme.Emphasis
+import com.sangiorgisrl.screenlink.ui.theme.agentStatusColor
 import com.sangiorgisrl.screenlink.ui.theme.statusColors
 import com.sangiorgisrl.screenlink.ui.viewmodel.AgentChatViewModel
 import java.io.File
@@ -175,11 +175,6 @@ import kotlinx.coroutines.launch
  * scroll.
  */
 private const val VISIBLE_SUGGESTIONS = 4
-
-// One press of a quick scroll button turns this fraction of the transcript's
-// visible height: enough that a long history stays a few taps away, with a
-// sliver of the previous page left in view so the reader keeps their bearings.
-private const val QUICK_SCROLL_PAGE_FRACTION = 0.75f
 
 // The floating quick scroll buttons occupy a strip at the bottom-right of the
 // transcript: two 48dp icon buttons with 8dp between, 12dp above the composer
@@ -436,9 +431,14 @@ fun AgentChatScreen(
     viewModel: AgentChatViewModel,
     onBack: () -> Unit,
     onDeleted: () -> Unit,
+    onOpenSession: (String) -> Unit = {},
+    onShowSubagents: (String) -> Unit = {},
 ) {
     val session by viewModel.session.collectAsStateWithLifecycle()
     val timeline by viewModel.timeline.collectAsStateWithLifecycle()
+    val olderEntries by viewModel.olderEntries.collectAsStateWithLifecycle()
+    val loadingOlder by viewModel.loadingOlder.collectAsStateWithLifecycle()
+    val hasOlder by viewModel.hasOlder.collectAsStateWithLifecycle()
     val sending by viewModel.sending.collectAsStateWithLifecycle()
     val approvalsInFlight by viewModel.approvalsInFlight.collectAsStateWithLifecycle()
     val jobsInFlight by viewModel.jobsInFlight.collectAsStateWithLifecycle()
@@ -459,6 +459,13 @@ fun AgentChatScreen(
     var menuOpen by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     var autoScroll by rememberSaveable { mutableStateOf(true) }
+    // Older pages are outside the bounded live timeline; keep their order and
+    // avoid duplicate keys if a live trim later drops rows a loaded page has.
+    val displayEntries = remember(olderEntries, timeline.entries) {
+        val liveIds = timeline.entries.mapTo(HashSet()) { it.id }
+        olderEntries.filterNot { it.id in liveIds } + timeline.entries
+    }
+    val olderHeaderCount = if (hasOlder && displayEntries.isNotEmpty()) 1 else 0
 
     // A turn that finishes while this chat is on screen needs no notification; one
     // that finishes after the user left does. Watching the lifecycle rather than
@@ -503,14 +510,14 @@ fun AgentChatScreen(
         is AgentTimelineEntry.Diff -> lastEntry.patch.length
         else -> 0
     }
-    LaunchedEffect(timeline.entries.size, lastTextLength) {
-        if (autoScroll && timeline.entries.isNotEmpty()) {
-            listState.scrollToItem(timeline.entries.lastIndex)
+    LaunchedEffect(timeline.entries.size, lastTextLength, olderHeaderCount) {
+        if (autoScroll && displayEntries.isNotEmpty()) {
+            listState.scrollToItem(displayEntries.lastIndex + olderHeaderCount)
         }
     }
 
     val status = statusColors()
-    val statusColor = session?.let { statusColor(it.status) } ?: MaterialTheme.colorScheme.error
+    val statusColor = session?.let { agentStatusColor(it.status) } ?: MaterialTheme.colorScheme.error
     // The last model used, shown with the name in the header (display only: the
     // stored title is what the rename dialog edits).
     val title = session?.let { AgentSessionTitles.withModel(it.title, it.model) }
@@ -693,11 +700,9 @@ fun AgentChatScreen(
                     session = session!!,
                     timeline = timeline,
                     statusColor = statusColor,
+                    locale = locale,
                 )
-                BoxWithConstraints(modifier = contentModifier.weight(1f)) {
-                    val quickScrollDistance = with(LocalDensity.current) {
-                        (maxHeight * QUICK_SCROLL_PAGE_FRACTION).toPx()
-                    }
+                Box(modifier = contentModifier.weight(1f)) {
                     LazyColumn(
                         state = listState,
                         modifier = Modifier
@@ -711,12 +716,41 @@ fun AgentChatScreen(
                         ),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        if (timeline.entries.isEmpty()) {
+                        if (hasOlder && displayEntries.isNotEmpty()) {
+                            item(key = "load-older") {
+                                Box(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (loadingOlder) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(18.dp),
+                                                strokeWidth = 2.dp,
+                                            )
+                                            Text(
+                                                text = stringResource(R.string.agent_loading_older),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    } else {
+                                        TextButton(onClick = viewModel::loadOlder) {
+                                            Text(stringResource(R.string.agent_load_older))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (displayEntries.isEmpty() && !hasOlder) {
                             item(key = "empty") {
                                 EmptyTranscriptCard()
                             }
                         }
-                        items(timeline.entries, key = { timelineKey(it) }) { entry ->
+                        items(displayEntries, key = { timelineKey(it) }) { entry ->
                             TimelineEntry(
                                 entry = entry,
                                 session = session!!,
@@ -740,6 +774,9 @@ fun AgentChatScreen(
                                 // action stay in one place.
                                 onCommand = { text -> viewModel.send(text) },
                                 onCancelJob = viewModel::cancelBackgroundJob,
+                                onOpenSubagent = { job ->
+                                    viewModel.openSubagent(job, onOpenSession)
+                                },
                             )
                         }
                     }
@@ -752,22 +789,36 @@ fun AgentChatScreen(
                     ) {
                         QuickScrollButton(
                             icon = Icons.Outlined.ArrowUpward,
-                            contentDescription = stringResource(R.string.agent_scroll_up),
+                            contentDescription = stringResource(R.string.agent_previous_message),
                             enabled = listState.canScrollBackward,
                             onClick = {
                                 // Leaving the bottom on purpose: streaming must
                                 // not drag the reader back down.
                                 autoScroll = false
-                                copyScope.launch { listState.scrollBy(-quickScrollDistance) }
+                                val firstEntry = (listState.firstVisibleItemIndex - olderHeaderCount)
+                                    .coerceAtLeast(0)
+                                val target = previousUserMessageIndex(
+                                    displayEntries,
+                                    firstEntry,
+                                ) ?: 0
+                                copyScope.launch {
+                                    listState.scrollToItem(target + olderHeaderCount)
+                                }
                             },
                         )
                         QuickScrollButton(
                             icon = Icons.Outlined.ArrowDownward,
-                            contentDescription = stringResource(R.string.agent_scroll_down),
+                            contentDescription = stringResource(R.string.agent_next_message),
                             enabled = listState.canScrollForward,
                             onClick = {
+                                val firstEntry = (listState.firstVisibleItemIndex - olderHeaderCount)
+                                    .coerceAtLeast(0)
+                                val target = nextUserMessageIndex(
+                                    displayEntries,
+                                    firstEntry,
+                                ) ?: displayEntries.lastIndex
                                 copyScope.launch {
-                                    listState.scrollBy(quickScrollDistance)
+                                    listState.scrollToItem(target + olderHeaderCount)
                                     // Arriving at the bottom by tap re-arms
                                     // follow-the-newest, exactly as scrolling
                                     // there with a finger does.
@@ -788,6 +839,7 @@ fun AgentChatScreen(
                     // What this server has already 404'd, so a command that can only
                     // fail here is not offered any more. Typed, it still explains itself.
                     unavailableCommands = slashUnavailable,
+                    readOnly = session!!.readOnly,
                     onSend = {
                         val text = prompt
                         prompt = ""
@@ -804,6 +856,7 @@ fun AgentChatScreen(
             session = session!!,
             timeline = timeline,
             locale = locale,
+            onShowSubagents = { onShowSubagents(session!!.id) },
             onDismiss = { showDetails = false },
         )
     }
@@ -837,23 +890,18 @@ fun AgentChatScreen(
 }
 
 @Composable
-private fun statusColor(status: AgentSessionStatus): Color {
-    val tones = statusColors()
-    return when (status) {
-        AgentSessionStatus.RUNNING, AgentSessionStatus.CONNECTED -> tones.active
-        AgentSessionStatus.CONNECTING, AgentSessionStatus.WAITING_APPROVAL -> tones.connecting
-        AgentSessionStatus.ERROR -> MaterialTheme.colorScheme.error
-        else -> tones.idle
-    }
-}
-
-@Composable
 private fun SessionHeader(
     session: AgentSession,
     timeline: AgentTimeline,
     statusColor: Color,
+    locale: Locale,
 ) {
     val status = statusColors()
+    // Message times are formatted in the app's current locale, the same way
+    // SessionDetailsDialog formats the session's own Created/Updated times.
+    val dateFormat = remember(locale) {
+        DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT, locale)
+    }
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
         modifier = Modifier
@@ -911,6 +959,43 @@ private fun SessionHeader(
                         fontWeight = FontWeight.SemiBold,
                     )
                 }
+            }
+            if (session.isSubagent) {
+                // A child session is one its parent spawned: say so up front,
+                // before the transcript, so its prompts are not read as the
+                // user's own conversation with the parent.
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = stringResource(R.string.agent_subagent),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            // The times of the last messages the user and the agent sent. Both are
+            // this device's clock readings, not the harness host's: prompts are
+            // stamped when sent and answers when observed here. Shown inline so the
+            // last exchange stays identifiable without opening session details.
+            timeline.lastUserMessageAt?.let { at ->
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = stringResource(
+                        R.string.agent_last_user_message,
+                        dateFormat.format(Date(at)),
+                    ),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            timeline.lastAssistantMessageAt?.let { at ->
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = stringResource(
+                        R.string.agent_last_agent_message,
+                        dateFormat.format(Date(at)),
+                    ),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
             // The context indicator: what the newest turn measured against the
             // model's window, kept between turns the way a terminal status line
@@ -1056,6 +1141,7 @@ private fun TimelineEntry(
     onCopy: (String) -> Unit,
     onCommand: (String) -> Unit,
     onCancelJob: (String) -> Unit,
+    onOpenSubagent: (AgentBackgroundJob) -> Unit,
 ) {
     when (entry) {
         is AgentTimelineEntry.UserMessage -> UserMessageCard(entry)
@@ -1090,6 +1176,7 @@ private fun TimelineEntry(
             refreshing = jobsRefreshing,
             onCommand = onCommand,
             onCancelJob = onCancelJob,
+            onOpenSubagent = onOpenSubagent,
         )
         is AgentTimelineEntry.Error -> ErrorRow(entry)
         is AgentTimelineEntry.TurnBoundary -> TurnBoundaryRow(entry)
@@ -1165,6 +1252,7 @@ private fun BackgroundJobsCard(
     refreshing: Boolean,
     onCommand: (String) -> Unit,
     onCancelJob: (String) -> Unit,
+    onOpenSubagent: (AgentBackgroundJob) -> Unit,
 ) {
     OutlinedCard(
         modifier = Modifier.fillMaxWidth(),
@@ -1259,7 +1347,7 @@ private fun BackgroundJobsCard(
                                     )
                                 }
                             }
-                            if (job.isRunning && live) {
+                            if (job.isRunning && live && job.cancellable) {
                                 // Read outside the semantics lambda: stringResource is a
                                 // @Composable call and the modifier's lambda is not one.
                                 val cancelDescription = stringResource(
@@ -1274,6 +1362,16 @@ private fun BackgroundJobsCard(
                                     },
                                 ) {
                                     Text(stringResource(R.string.action_cancel))
+                                }
+                            }
+                            if (job.opensChildSession) {
+                                // The child session is a conversation of its own:
+                                // open it rather than showing its text merged into
+                                // this one, where it would read as the parent's.
+                                OutlinedButton(
+                                    onClick = { onOpenSubagent(job) },
+                                ) {
+                                    Text(stringResource(R.string.agent_open_subagent))
                                 }
                             }
                         }
@@ -2633,6 +2731,30 @@ private fun QuickScrollButton(
 }
 
 /**
+ * Index of the most recent user message strictly above [from], or null when no
+ * user message sits above it. The up button jumps there — or to the transcript
+ * top when this returns null.
+ */
+private fun previousUserMessageIndex(
+    entries: List<AgentTimelineEntry>,
+    from: Int,
+): Int? = entries.indices.lastOrNull {
+    it < from && entries[it] is AgentTimelineEntry.UserMessage
+}
+
+/**
+ * Index of the next user message strictly below [from], or null when the
+ * transcript ends before another one. The down button jumps there — or to the
+ * transcript bottom when this returns null.
+ */
+private fun nextUserMessageIndex(
+    entries: List<AgentTimelineEntry>,
+    from: Int,
+): Int? = entries.indices.firstOrNull {
+    it > from && entries[it] is AgentTimelineEntry.UserMessage
+}
+
+/**
  * Hands a rendered transcript to the share sheet. Small transcripts ride as
  * inline text, which is paste-friendly; anything past the Binder transaction's
  * comfort limit is staged as a plain-text file and shared through the
@@ -2688,6 +2810,7 @@ private fun Composer(
     connecting: Boolean,
     harness: AgentHarness,
     unavailableCommands: Set<String>,
+    readOnly: Boolean = false,
     onSend: () -> Unit,
     onReconnect: () -> Unit,
 ) {
@@ -2696,6 +2819,28 @@ private fun Composer(
             .fillMaxWidth()
             .padding(horizontal = 20.dp, vertical = 12.dp),
     ) {
+        if (readOnly) {
+            // A Claude sub-agent exists only as a recorded transcript: there
+            // is no process to prompt, so the composer is replaced by the
+            // fact, not by a disabled input pretending it can send.
+            Text(
+                text = stringResource(R.string.agent_readonly_notice),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (!live && !connecting) {
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = onReconnect,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Outlined.Refresh, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text(stringResource(R.string.agent_reconnect))
+                }
+            }
+            return@Column
+        }
         if (connecting) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -2852,6 +2997,7 @@ private fun SessionDetailsDialog(
     session: AgentSession,
     timeline: AgentTimeline,
     locale: Locale,
+    onShowSubagents: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val dateFormat = remember(locale) {
@@ -2861,11 +3007,10 @@ private fun SessionDetailsDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.agent_session_details)) },
         text = {
+            // No horizontal scroll and no fixed width: values wrap inside the
+            // dialog instead of clipping at its right edge.
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .widthIn(max = 520.dp)
-                    .horizontalScroll(rememberScrollState()),
+                modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 DetailRow(stringResource(R.string.agent_harness), stringResource(session.harness.labelRes))
@@ -2905,6 +3050,27 @@ private fun SessionDetailsDialog(
                 session.remoteSessionId?.let {
                     DetailRow(stringResource(R.string.agent_remote_session), it)
                 }
+                // The child sessions live on their own screen: a list this
+                // long does not belong inside a dialog.
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onShowSubagents)
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.agent_subagents_title),
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Icon(
+                        Icons.AutoMirrored.Outlined.ArrowForward,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 DetailRow(
                     stringResource(R.string.agent_created),
                     dateFormat.format(Date(session.createdAt)),
@@ -2926,7 +3092,7 @@ private fun SessionDetailsDialog(
 
 @Composable
 private fun DetailRow(label: String, value: String) {
-    Column {
+    Column(modifier = Modifier.fillMaxWidth()) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
@@ -2936,6 +3102,7 @@ private fun DetailRow(label: String, value: String) {
             text = value,
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.fillMaxWidth(),
         )
     }
 }

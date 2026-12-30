@@ -196,14 +196,25 @@ object OpenCodeProtocol {
         })
     }.toString()
 
-    fun createSessionPath(version: OpenCodeApiVersion): String =
+    /** The version-native session base: `/session/<id>` on v1, `/api/session/<id>` on v2. */
+    private fun sessionBase(version: OpenCodeApiVersion, sessionId: String): String =
+        if (version == OpenCodeApiVersion.V1) "/session/${encodePath(sessionId)}"
+        else "/api/session/${encodePath(sessionId)}"
+
+    /** The v1 spelling of a session base, used as the compatibility fallback. */
+    private fun fallbackSessionBase(sessionId: String): String = "/session/${encodePath(sessionId)}"
+
+    /** The session collection: `/session` on v1, `/api/session` on v2. */
+    private fun sessionCollectionBase(version: OpenCodeApiVersion): String =
         if (version == OpenCodeApiVersion.V1) "/session" else "/api/session"
+
+    fun createSessionPath(version: OpenCodeApiVersion): String = sessionCollectionBase(version)
 
     fun promptPath(version: OpenCodeApiVersion, sessionId: String): String =
         if (version == OpenCodeApiVersion.V1) {
-            "/session/${encodePath(sessionId)}/prompt_async"
+            "${sessionBase(version, sessionId)}/prompt_async"
         } else {
-            "/api/session/${encodePath(sessionId)}/prompt"
+            "${sessionBase(version, sessionId)}/prompt"
         }
 
     /**
@@ -220,11 +231,7 @@ object OpenCodeProtocol {
      * bare array.
      */
     fun messagesPath(version: OpenCodeApiVersion, sessionId: String): String =
-        if (version == OpenCodeApiVersion.V1) {
-            "/session/${encodePath(sessionId)}/message"
-        } else {
-            "/api/session/${encodePath(sessionId)}/message"
-        }
+        "${sessionBase(version, sessionId)}/message"
 
     fun messagesQuery(
         version: OpenCodeApiVersion,
@@ -237,9 +244,9 @@ object OpenCodeProtocol {
 
     fun interruptPath(version: OpenCodeApiVersion, sessionId: String): String =
         if (version == OpenCodeApiVersion.V1) {
-            "/session/${encodePath(sessionId)}/abort"
+            "${sessionBase(version, sessionId)}/abort"
         } else {
-            "/api/session/${encodePath(sessionId)}/interrupt"
+            "${sessionBase(version, sessionId)}/interrupt"
         }
 
     fun permissionReplyPath(
@@ -247,9 +254,9 @@ object OpenCodeProtocol {
         sessionId: String,
         requestId: String,
     ): String = if (version == OpenCodeApiVersion.V1) {
-        "/session/${encodePath(sessionId)}/permissions/${encodePath(requestId)}"
+        "${sessionBase(version, sessionId)}/permissions/${encodePath(requestId)}"
     } else {
-        "/api/session/${encodePath(sessionId)}/permission/${encodePath(requestId)}/reply"
+        "${sessionBase(version, sessionId)}/permission/${encodePath(requestId)}/reply"
     }
 
     /**
@@ -261,12 +268,12 @@ object OpenCodeProtocol {
         if (version == OpenCodeApiVersion.V1) {
             "/permission"
         } else {
-            "/api/session/${encodePath(sessionId)}/permission"
+            "${sessionBase(version, sessionId)}/permission"
         }
 
     fun formListPath(version: OpenCodeApiVersion, sessionId: String): String? =
         if (version == OpenCodeApiVersion.V2) {
-            "/api/session/${encodePath(sessionId)}/form"
+            "${sessionBase(version, sessionId)}/form"
         } else {
             null
         }
@@ -276,7 +283,7 @@ object OpenCodeProtocol {
         sessionId: String,
         formId: String,
     ): String? = if (version == OpenCodeApiVersion.V2) {
-        "/api/session/${encodePath(sessionId)}/form/${encodePath(formId)}/reply"
+        "${sessionBase(version, sessionId)}/form/${encodePath(formId)}/reply"
     } else {
         null
     }
@@ -288,13 +295,13 @@ object OpenCodeProtocol {
         message: String? = null,
     ): String? {
         if (version != OpenCodeApiVersion.V2) return null
-        val base = "/api/session/${encodePath(sessionId)}/form/${encodePath(formId)}"
+        val base = "${sessionBase(version, sessionId)}/form/${encodePath(formId)}"
         return if (message.isNullOrBlank()) base else "$base?message=${encodePath(message)}"
     }
 
     fun modelSwitchPath(version: OpenCodeApiVersion, sessionId: String): String? =
         if (version == OpenCodeApiVersion.V2) {
-            "/api/session/${encodePath(sessionId)}/model"
+            "${sessionBase(version, sessionId)}/model"
         } else {
             null
         }
@@ -333,15 +340,15 @@ object OpenCodeProtocol {
      */
     fun compactPath(version: OpenCodeApiVersion, sessionId: String): String =
         if (version == OpenCodeApiVersion.V1) {
-            "/session/${encodePath(sessionId)}/summarize"
+            "${sessionBase(version, sessionId)}/summarize"
         } else {
-            "/api/session/${encodePath(sessionId)}/compact"
+            "${sessionBase(version, sessionId)}/compact"
         }
 
     /** Older servers may only have the v1 spelling; v1 has no second route to try. */
     fun compactFallbackPath(version: OpenCodeApiVersion, sessionId: String): String? =
         if (version == OpenCodeApiVersion.V2) {
-            "/session/${encodePath(sessionId)}/summarize"
+            "${fallbackSessionBase(sessionId)}/summarize"
         } else {
             null
         }
@@ -382,7 +389,7 @@ object OpenCodeProtocol {
      */
     fun asidePath(version: OpenCodeApiVersion, sessionId: String): String? =
         if (version == OpenCodeApiVersion.V2) {
-            "/api/session/${encodePath(sessionId)}/generate"
+            "${sessionBase(version, sessionId)}/generate"
         } else {
             null
         }
@@ -411,15 +418,11 @@ object OpenCodeProtocol {
 
     /** `POST/DELETE /session/:id/share` toggles the public share link. */
     fun sharePath(version: OpenCodeApiVersion, sessionId: String): String =
-        if (version == OpenCodeApiVersion.V1) {
-            "/session/${encodePath(sessionId)}/share"
-        } else {
-            "/api/session/${encodePath(sessionId)}/share"
-        }
+        "${sessionBase(version, sessionId)}/share"
 
     fun shareFallbackPath(version: OpenCodeApiVersion, sessionId: String): String? =
         if (version == OpenCodeApiVersion.V2) {
-            "/session/${encodePath(sessionId)}/share"
+            "${fallbackSessionBase(sessionId)}/share"
         } else {
             null
         }
@@ -433,15 +436,11 @@ object OpenCodeProtocol {
 
     /** `GET /session/:id/diff` returns the file changes recorded for a session. */
     fun diffPath(version: OpenCodeApiVersion, sessionId: String): String =
-        if (version == OpenCodeApiVersion.V1) {
-            "/session/${encodePath(sessionId)}/diff"
-        } else {
-            "/api/session/${encodePath(sessionId)}/diff"
-        }
+        "${sessionBase(version, sessionId)}/diff"
 
     fun diffFallbackPath(version: OpenCodeApiVersion, sessionId: String): String? =
         if (version == OpenCodeApiVersion.V2) {
-            "/session/${encodePath(sessionId)}/diff"
+            "${fallbackSessionBase(sessionId)}/diff"
         } else {
             null
         }
@@ -560,9 +559,6 @@ object OpenCodeProtocol {
         entry.optJSONObject("limit")?.optLong("context")?.takeIf { it > 0 }
             ?: entry.optLong("contextWindow").takeIf { it > 0 }
 
-    /** The provider-map spelling, kept as a named entry point for the v1 route. */
-    fun modelsFromProviders(body: JSONObject): List<OpenCodeModel> = modelsFromResponse(body)
-
     /**
      * The variant ids one catalogue entry offers. Measured on `opencode v2.4.2`:
      * `variants: [{id, settings: {reasoningEffort}}]` - the id is what the
@@ -617,11 +613,7 @@ object OpenCodeProtocol {
     }
 
     fun sessionPath(version: OpenCodeApiVersion, sessionId: String): String =
-        if (version == OpenCodeApiVersion.V1) {
-            "/session/${encodePath(sessionId)}"
-        } else {
-            "/api/session/${encodePath(sessionId)}"
-        }
+        sessionBase(version, sessionId)
 
     /** The model the server actually selected, if the session info reports one. */
     fun sessionModelFromResponse(version: OpenCodeApiVersion, body: JSONObject): String? {
@@ -1169,7 +1161,7 @@ object OpenCodeProtocol {
      */
     fun backgroundPath(version: OpenCodeApiVersion, sessionId: String): String? =
         if (version == OpenCodeApiVersion.V2) {
-            "/api/session/${encodePath(sessionId)}/background"
+            "${sessionBase(version, sessionId)}/background"
         } else {
             null
         }
@@ -1232,6 +1224,65 @@ object OpenCodeProtocol {
                         childSessionId = o.optString("childSessionID").takeIf { it.isNotBlank() },
                         startedAt = time?.optLong("started")?.takeIf { it > 0L },
                         completedAt = time?.optLong("completed")?.takeIf { it > 0L },
+                    )
+                )
+            }
+        }
+    }
+
+    /**
+     * The sessions a session spawned, one `parentID` level at a time:
+     * `GET /api/session?parentID=<id>` (v1: `/session`). Measured on v2.6.7:
+     * the filter returns every direct child, the plain list caps at 50 rows, and
+     * `offset` is ignored, so descendants are walked level by level rather than
+     * paged. The limit is wide enough that one level fits in a single answer.
+     */
+    fun sessionListPath(version: OpenCodeApiVersion, parentId: String): String =
+        "${sessionCollectionBase(version)}?parentID=${encodePath(parentId)}&limit=1000"
+
+    /**
+     * The child sessions of one `parentID` answer, as subagent rows.
+     *
+     * `/subagents` reads the session list, not the job list: on v2.6.7
+     * `GET /api/experimental/job` answers `{"data":[]}` for every session, even
+     * parents with dozens of child sessions in `/api/session` - finished jobs
+     * are gone from the job view, but the child sessions persist. The job list
+     * still backs `/jobs`, which is about work running right now.
+     *
+     * A child with a `busy` stamp newer than its last `idle` is still working;
+     * otherwise its last outcome (`succeeded`/`failed`/`interrupted`) is what
+     * the row reports. These rows are history, not live jobs, so they are never
+     * cancellable: there is no job id to cancel, only the child session itself.
+     */
+    fun subagentJobsFromSessionList(response: JSONObject): List<AgentBackgroundJob> {
+        val list = response.optJSONArray("data") ?: return emptyList()
+        return buildList {
+            for (i in 0 until list.length()) {
+                val o = list.optJSONObject(i) ?: continue
+                val id = o.optString("id")
+                if (id.isBlank()) continue
+                val time = o.optJSONObject("time")
+                val busy = time?.optLong("busy")?.takeIf { it > 0L }
+                val idle = time?.optLong("idle")?.takeIf { it > 0L }
+                val running = busy != null && (idle == null || busy > idle)
+                add(
+                    AgentBackgroundJob(
+                        id = id,
+                        kind = "subagent",
+                        status = when {
+                            running -> "running"
+                            else -> when (o.optString("outcome")) {
+                                "failed" -> "error"
+                                "interrupted" -> "cancelled"
+                                else -> "completed"
+                            }
+                        },
+                        title = o.optString("title").takeIf { it.isNotBlank() },
+                        detail = o.optString("agent").takeIf { it.isNotBlank() },
+                        childSessionId = id,
+                        startedAt = time?.optLong("created")?.takeIf { it > 0L },
+                        completedAt = if (running) null else idle,
+                        cancellable = false,
                     )
                 )
             }

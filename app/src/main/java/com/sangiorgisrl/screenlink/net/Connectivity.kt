@@ -111,10 +111,6 @@ object NetworkPath {
             before.viaVpn != after.viaVpn ||
             before.hasVpnPath != after.hasVpnPath
 
-    /** True when the path is back after having been gone (dial now, do not wait out the backoff). */
-    fun cameBack(before: Connectivity, after: Connectivity): Boolean =
-        !before.online && after.online
-
     /**
      * What to wait before re-dial number [attempt] (1 for the first).
      *

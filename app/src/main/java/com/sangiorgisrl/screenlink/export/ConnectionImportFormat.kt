@@ -23,6 +23,7 @@ enum class ImportFileProblem {
     NOT_A_SCREENLINK_FILE,
     UNSUPPORTED_VERSION,
     MALFORMED,
+    TOO_LARGE,
 }
 
 /** A file that is not a readable ScreenLink export; see [ImportFileProblem]. */
@@ -75,14 +76,30 @@ data class ImportDocument(
 
 object ConnectionImportFormat {
 
+    /** Bound on the decoded document; the reader also caps raw bytes before UTF-8 decode. */
+    const val MAX_DOCUMENT_CHARS = 8 * 1024 * 1024
+    const val MAX_CONNECTIONS = 500
+    const val MAX_KEYS = 1_000
+    const val MAX_TEXT_FIELD_CHARS = 16_384
+    const val MAX_SECRET_FIELD_CHARS = 1_048_576
+    const val MAX_KEY_ALGO_CHARS = 128
+
     /**
      * Reads the outer file header only. Throws [ConnectionImportException]
      * when the bytes cannot be a ScreenLink export this build can read at all,
      * so the caller fails on a wrong file before asking for a passphrase.
      */
     fun inspect(text: String): ImportFileKind {
+        if (text.length > MAX_DOCUMENT_CHARS) {
+            throw ConnectionImportException(ImportFileProblem.TOO_LARGE)
+        }
+        if (ExportJsonGuard.exceedsDepth(text)) {
+            throw ConnectionImportException(ImportFileProblem.MALFORMED)
+        }
         val root = try {
             JSONObject(text)
+        } catch (e: StackOverflowError) {
+            throw ConnectionImportException(ImportFileProblem.MALFORMED, e)
         } catch (e: Exception) {
             throw ConnectionImportException(ImportFileProblem.NOT_A_SCREENLINK_FILE, e)
         }
@@ -96,8 +113,16 @@ object ConnectionImportFormat {
 
     /** Parses a PLAIN document (an envelope's content, already opened). */
     fun parse(documentJson: String): ImportDocument {
+        if (documentJson.length > MAX_DOCUMENT_CHARS) {
+            throw ConnectionImportException(ImportFileProblem.TOO_LARGE)
+        }
+        if (ExportJsonGuard.exceedsDepth(documentJson)) {
+            throw ConnectionImportException(ImportFileProblem.MALFORMED)
+        }
         val root = try {
             JSONObject(documentJson)
+        } catch (e: StackOverflowError) {
+            throw ConnectionImportException(ImportFileProblem.MALFORMED, e)
         } catch (e: Exception) {
             throw ConnectionImportException(ImportFileProblem.NOT_A_SCREENLINK_FILE, e)
         }
@@ -107,6 +132,11 @@ object ConnectionImportFormat {
             ?: throw ConnectionImportException(ImportFileProblem.MALFORMED)
         val keysArray = root.optJSONArray("keys")
             ?: throw ConnectionImportException(ImportFileProblem.MALFORMED)
+        if (connectionsArray.length() > MAX_CONNECTIONS ||
+            keysArray.length() > MAX_KEYS
+        ) {
+            throw ConnectionImportException(ImportFileProblem.TOO_LARGE)
+        }
 
         val keys = (0 until keysArray.length()).map { index ->
             parseKey(keysArray.getJSONObject(index))
@@ -143,6 +173,12 @@ object ConnectionImportFormat {
         if (displayName.isEmpty() || username.isEmpty() || host.isEmpty()) {
             throw ConnectionImportException(ImportFileProblem.MALFORMED)
         }
+        if (displayName.length > MAX_TEXT_FIELD_CHARS ||
+            username.length > MAX_TEXT_FIELD_CHARS ||
+            host.length > MAX_TEXT_FIELD_CHARS
+        ) {
+            throw ConnectionImportException(ImportFileProblem.TOO_LARGE)
+        }
         val port = json.optInt("port", -1)
         if (port !in 1..65535) {
             throw ConnectionImportException(ImportFileProblem.MALFORMED)
@@ -152,8 +188,22 @@ object ConnectionImportFormat {
         val screenSessionName = json.optString("screenSessionName")
             .let(ConnectionValidation::sanitizeSessionName)
             .takeIf { it.isNotEmpty() }
-        val password = json.optString("password").takeIf { it.isNotEmpty() }
+            ?.also {
+                if (it.length > MAX_TEXT_FIELD_CHARS) {
+                    throw ConnectionImportException(ImportFileProblem.TOO_LARGE)
+                }
+            }
+        val password = json.optString("password")
+            .takeIf { it.isNotEmpty() }
+            ?.also {
+                if (it.length > MAX_SECRET_FIELD_CHARS) {
+                    throw ConnectionImportException(ImportFileProblem.TOO_LARGE)
+                }
+            }
         val refs = json.optJSONArray("keys") ?: JSONArray()
+        if (refs.length() > MAX_KEYS) {
+            throw ConnectionImportException(ImportFileProblem.TOO_LARGE)
+        }
         val keyIds = (0 until refs.length()).map { index ->
             val id = refs.optLong(index, -1)
             if (id !in knownKeyIds) {
@@ -183,15 +233,51 @@ object ConnectionImportFormat {
         if (name.isEmpty()) {
             throw ConnectionImportException(ImportFileProblem.MALFORMED)
         }
+        if (name.length > MAX_TEXT_FIELD_CHARS) {
+            throw ConnectionImportException(ImportFileProblem.TOO_LARGE)
+        }
+        val privateKey = json.optString("privateKey").takeIf { it.isNotEmpty() }
+            ?.also {
+                if (it.length > MAX_SECRET_FIELD_CHARS) {
+                    throw ConnectionImportException(ImportFileProblem.TOO_LARGE)
+                }
+            }
+        // A present private half must at least look like a PEM: plain exports
+        // omit it entirely, so only "present but garbage" is rejected here.
+        // Full JSch parsing stays with the form path; import only stops the
+        // document from storing a string that can never be a key.
+        if (privateKey != null && !privateKey.trimStart().startsWith("-----BEGIN") ||
+            privateKey != null && !privateKey.contains("PRIVATE KEY") ||
+            privateKey != null && !privateKey.contains("-----END")
+        ) {
+            throw ConnectionImportException(ImportFileProblem.MALFORMED)
+        }
+        val keyAlgo = json.optString("keyAlgo").trim()
+            .takeIf { it.isNotEmpty() } ?: "unknown"
+        if (keyAlgo.length > MAX_KEY_ALGO_CHARS) {
+            throw ConnectionImportException(ImportFileProblem.TOO_LARGE)
+        }
+        val publicKey = json.optString("publicKey").trim().takeIf { it.isNotEmpty() }
+            ?.also {
+                if (it.length > MAX_SECRET_FIELD_CHARS) {
+                    throw ConnectionImportException(ImportFileProblem.TOO_LARGE)
+                }
+            }
+        val passphrase = json.optString("passphrase").takeIf { it.isNotEmpty() }
+            ?.also {
+                if (it.length > MAX_SECRET_FIELD_CHARS) {
+                    throw ConnectionImportException(ImportFileProblem.TOO_LARGE)
+                }
+            }
         return ImportKey(
             id = id,
             name = name,
             // A missing tag degrades to "unknown", which the keys UI already
             // renders as the generic badge; it is metadata, never a secret.
-            keyAlgo = json.optString("keyAlgo").trim().takeIf { it.isNotEmpty() } ?: "unknown",
-            publicKey = json.optString("publicKey").trim().takeIf { it.isNotEmpty() },
-            privateKey = json.optString("privateKey").takeIf { it.isNotEmpty() },
-            passphrase = json.optString("passphrase").takeIf { it.isNotEmpty() },
+            keyAlgo = keyAlgo,
+            publicKey = publicKey,
+            privateKey = privateKey,
+            passphrase = passphrase,
         )
     }
 }

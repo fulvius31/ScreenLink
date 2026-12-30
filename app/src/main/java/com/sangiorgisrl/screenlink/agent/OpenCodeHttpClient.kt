@@ -21,6 +21,8 @@ import org.json.JSONObject
 class OpenCodeHttpClient(
     private val baseUrl: String,
     password: String,
+    /** Loopback-forward token from [com.sangiorgisrl.screenlink.ssh.LocalPortForward]. */
+    private val localAuthToken: String? = null,
 ) {
     companion object {
         private const val TAG = "OpenCodeHttp"
@@ -272,6 +274,12 @@ class OpenCodeHttpClient(
                 readTimeout = READ_TIMEOUT_MS
                 useCaches = false
                 setRequestProperty("Authorization", auth)
+                localAuthToken?.takeIf { it.isNotEmpty() }?.let { token ->
+                    setRequestProperty(
+                        com.sangiorgisrl.screenlink.ssh.LocalForwardAuth.TOKEN_HEADER,
+                        token,
+                    )
+                }
                 setRequestProperty("Accept", accept)
                 setRequestProperty("Cache-Control", "no-cache")
                 if (body != null) {

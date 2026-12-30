@@ -156,6 +156,9 @@ interface TransferTransport : java.io.Closeable {
 
     fun download(remotePath: String, sink: LocalSink, progress: ProgressListener)
 
+    /** The server's own size for [path], or null when it cannot be stat'ed. */
+    fun remoteSize(path: String): Long? = null
+
     /**
      * Can this transport still answer?
      *

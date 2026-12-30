@@ -21,9 +21,9 @@
 # releases; a Play upload needs its own private key.
 #
 # What is being shipped, stated plainly: a debuggable, unminified build (`run-as` works,
-# app data is readable on a rooted device). No minified build is published or built in CI
-# at all; `./gradlew :app:assembleRelease` (R8 + lintVitalRelease) stays a local step for
-# anyone who wants it, and a prerequisite for a Play upload.
+# app data is readable on a rooted device). No minified build is published; the release
+# variant is built in CI (and in the gate below) as an R8/lintVitalRelease check only,
+# and a prerequisite for a Play upload.
 #
 # The instrumented suite (`:app:connectedDebugAndroidTest`) needs an emulator and runs in
 # neither job.
@@ -101,6 +101,9 @@ jobs:
       - name: Build the debug APK
         run: ./gradlew --no-daemon :app:assembleDebug
 
+      - name: Build release APK (gate only, not published)
+        run: ./gradlew --no-daemon :app:assembleRelease
+
       - name: The built APK is the version the tag says
         run: |
           set -euo pipefail
@@ -153,13 +156,15 @@ jobs:
           name: staging
           path: dist
 
-      # Nothing is signed or verified here: Gradle already signed the APK with the
-      # checked-in key and the build job pinned that certificate. This job checks out no
-      # code and reads no secret - it only renames, sums and uploads. Deliberately no
-      # `actions/checkout` either: this is the only job with write access, so it must not
-      # run anything from the pushed tag. Every `gh` call below therefore names the
-      # repository with --repo; without it gh tries to infer it from a git working tree
-      # and fails with "failed to run git: fatal: not a git repository".
+      # Nothing is signed or verified here: the APK arrives already signed with
+      # the throwaway debug key the build job generated on its own runner (see
+      # SIGNING above - nothing is checked in and no two runs share a key). This
+      # job checks out no code and reads no secret - it only renames, sums and
+      # uploads. Deliberately no `actions/checkout` either: this is the only job
+      # with write access, so it must not run anything from the pushed tag. Every
+      # `gh` call below therefore names the repository with --repo; without it gh
+      # tries to infer it from a git working tree and fails with "failed to run
+      # git: fatal: not a git repository".
       - name: Name the asset
         run: |
           set -euo pipefail
@@ -167,8 +172,9 @@ jobs:
           mv dist/debug.apk "$apk"
 
           # Sums over the shipped assets only. They attest the download; they are not a
-          # signature - whoever can replace the APK can replace this file too, and the
-          # signing key is public by design. This repository's releases are the anchor.
+          # signature - whoever can replace the APK can replace this file too. The
+          # debug key is throwaway and attests nothing; this repository's releases
+          # are the anchor.
           (cd dist && sha256sum ./*.apk > SHA256SUMS.txt)
           ls -l dist
 
@@ -181,7 +187,7 @@ jobs:
             echo
             printf -- '- %s\n' "${assets[@]##*/}"
             echo
-            echo "**Debug build**: debuggable and unminified - the variant the tests run against. No minified release build is published or built in CI: an unsigned release APK cannot be installed, and \`./gradlew :app:assembleRelease\` stays a local step."
+            echo "**Debug build**: debuggable and unminified - the variant the tests run against. No minified release build is published (an unsigned release APK cannot be installed); the release variant is built in CI only as an R8 gate."
             echo
             echo "Signed with a throwaway debug key generated on the build runner. It attests nothing about who built the APK - take it only from this repository's releases - and no other build shares it: installing this over a differently signed install (an earlier release, or a locally built APK) needs an uninstall first, which discards the saved connections, pinned host keys and SSH keys."
             echo

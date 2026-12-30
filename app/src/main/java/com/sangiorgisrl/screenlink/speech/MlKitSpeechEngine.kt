@@ -13,6 +13,7 @@ import com.google.mlkit.genai.speechrecognition.SpeechRecognizerRequest
 import com.google.mlkit.genai.speechrecognition.SpeechRecognizerResponse
 import com.google.mlkit.genai.speechrecognition.speechRecognizerOptions
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -216,14 +217,20 @@ class MlKitSpeechEngine(
         // Ends the utterance but keeps the client: the model still has to deliver the
         // last words, which arrive as FinalTextResponse and then CompletedResponse.
         val engine = client ?: return
-        scope.launch { runCatching { engine.stopRecognition() } }
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            runCatching { engine.stopRecognition() }
+        }
     }
 
     override fun cancel() {
         job?.cancel()
         job = null
         val engine = client ?: return
-        scope.launch { runCatching { engine.stopRecognition() } }
+        // Begin the stop call immediately (until its first suspension) regardless
+        // of the caller's thread, so the microphone teardown starts before return.
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            runCatching { engine.stopRecognition() }
+        }
     }
 
     override fun release() {

@@ -5,8 +5,8 @@ screen and behavior, in detail.
 
 ## Home
 
-- **Home** - saved connections with search and swipe-to-delete plus **Undo**, and recent
-  sessions pinned on top for one-tap starts.
+- **Home** - saved connections with search and swipe-to-delete plus **Undo**. Recent
+  sessions live in the Terminal launcher, not on Home.
 
 ## The bottom bar
 

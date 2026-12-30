@@ -32,8 +32,10 @@ class TerminalColors(
         reset()
     }
 
-    /** Put one index back to the colour the theme asked for. */
+    /** Put one index back to the colour the theme asked for. Out-of-range
+     *  indices from a remote OSC 104 are ignored, never a crash. */
     fun reset(index: Int) {
+        if (index !in currentColors.indices) return
         currentColors[index] = scheme.defaultColors[index]
     }
 
@@ -44,6 +46,7 @@ class TerminalColors(
 
     /** Parse [textParameter] and, only if it is a colour, store it at [intoIndex]. */
     fun tryParseColor(intoIndex: Int, textParameter: String) {
+        if (intoIndex !in currentColors.indices) return
         val color = parse(textParameter)
         if (color != 0) currentColors[intoIndex] = color
     }

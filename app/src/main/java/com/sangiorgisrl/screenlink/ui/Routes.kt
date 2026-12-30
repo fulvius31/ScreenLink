@@ -49,6 +49,10 @@ object Routes {
     // One persisted agent transcript. Kept under a distinct prefix so it cannot
     // collide with the hub's optional-argument route.
     const val AGENT_CHAT = "$AGENTS_BASE/session/{sessionId}"
+    // The sub-agents a session spawned, on a screen of its own: the list is
+    // long enough that a dialog clipped it, and each child opens as its own
+    // transcript from here.
+    const val AGENT_SUBAGENTS = "$AGENTS_BASE/session/{sessionId}/subagents"
 
     fun formEdit(id: Long): String = "connection/$id/edit"
 
@@ -72,6 +76,8 @@ object Routes {
     fun agentNew(id: Long = -1L): String = "$AGENTS_BASE/new?connectionId=$id"
 
     fun agentChat(sessionId: String): String = "$AGENTS_BASE/session/$sessionId"
+
+    fun agentSubagents(sessionId: String): String = "$AGENTS_BASE/session/$sessionId/subagents"
 
     /**
      * The terminal screen, optionally opening its launcher on this server (a

@@ -19,16 +19,21 @@ import java.time.Instant
  * every connection that uses it; a key attached to nothing is not exported -
  * the export describes servers you can reach, not the whole key store.
  */
+/** The export would exceed the size/count limits the importer accepts. */
+class ConnectionExportTooLargeException(message: String) : IllegalStateException(message)
+
 class ConnectionExporter(private val repository: ConnectionRepository) {
 
     /** Plain JSON export: server metadata and public key material only. */
     suspend fun buildPlainDocument(): String {
         val (connections, keys) = collect(includeSecrets = false)
-        return ConnectionExportFormat.buildDocument(
+        val document = ConnectionExportFormat.buildDocument(
             connections = connections,
             keys = keys,
             exportedAt = Instant.now().toString(),
         )
+        ensureImportable(document)
+        return document
     }
 
     /**
@@ -48,11 +53,35 @@ class ConnectionExporter(private val repository: ConnectionRepository) {
             keys = keys,
             exportedAt = Instant.now().toString(),
         )
-        return ExportCrypto.seal(documentJson = document, passphrase = passphrase, iterations = iterations)
+        ensureImportable(document)
+        val envelope = ExportCrypto.seal(
+            documentJson = document,
+            passphrase = passphrase,
+            iterations = iterations,
+        )
+        if (envelope.length > ConnectionImportFormat.MAX_DOCUMENT_CHARS) {
+            throw ConnectionExportTooLargeException(
+                "export is larger than the ${ConnectionImportFormat.MAX_DOCUMENT_CHARS / (1024 * 1024)} MiB import limit"
+            )
+        }
+        return envelope
+    }
+
+    private fun ensureImportable(document: String) {
+        if (document.length > ConnectionImportFormat.MAX_DOCUMENT_CHARS) {
+            throw ConnectionExportTooLargeException(
+                "export is larger than the ${ConnectionImportFormat.MAX_DOCUMENT_CHARS / (1024 * 1024)} MiB import limit"
+            )
+        }
     }
 
     private suspend fun collect(includeSecrets: Boolean): Pair<List<ExportConnection>, List<ExportKey>> {
         val entities = repository.connections.first()
+        if (entities.size > ConnectionImportFormat.MAX_CONNECTIONS) {
+            throw ConnectionExportTooLargeException(
+                "export has ${entities.size} connections; the import limit is ${ConnectionImportFormat.MAX_CONNECTIONS}"
+            )
+        }
 
         // Key references per connection, in connection order; the distinct set
         // keeps a shared key from being exported twice.
@@ -64,6 +93,11 @@ class ConnectionExporter(private val repository: ConnectionRepository) {
             .flatten()
             .distinct()
             .mapNotNull { keyId -> repository.getKey(keyId) }
+        if (keyEntities.size > ConnectionImportFormat.MAX_KEYS) {
+            throw ConnectionExportTooLargeException(
+                "export has ${keyEntities.size} keys; the import limit is ${ConnectionImportFormat.MAX_KEYS}"
+            )
+        }
 
         // Local ids: 1-based position in the keys list. Database ids never
         // leave the device - they mean nothing on the receiving side.

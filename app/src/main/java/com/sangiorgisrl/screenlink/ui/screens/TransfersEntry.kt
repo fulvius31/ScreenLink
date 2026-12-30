@@ -40,7 +40,7 @@ import com.sangiorgisrl.screenlink.transfer.TransferQueueView
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TransfersEntry(badge: TransferQueueView.Badge, onOpen: () -> Unit) {
-    val description = badgeDescription(badge)
+    val description = TransferQueueView.badgeDescription(badge)
     IconButton(onClick = onOpen) {
         BadgedBox(
             badge = {
@@ -86,23 +86,3 @@ fun TransfersEntry(badge: TransferQueueView.Badge, onOpen: () -> Unit) {
  * "99+" floor: the floor exists so the icon is not pushed off the bar, and someone
  * asking the button what it holds deserves the exact answer.
  */
-@Composable
-private fun badgeDescription(badge: TransferQueueView.Badge): String {
-    if (badge.kind == TransferQueueView.BadgeKind.None) {
-        return stringResource(R.string.files_open_transfers)
-    }
-    val detail = when (badge.kind) {
-        TransferQueueView.BadgeKind.Active -> pluralStringResource(
-            R.plurals.files_badge_active,
-            badge.count,
-            badge.count,
-        )
-        TransferQueueView.BadgeKind.Attention -> pluralStringResource(
-            R.plurals.files_badge_failed,
-            badge.count,
-            badge.count,
-        )
-        TransferQueueView.BadgeKind.None -> ""
-    }
-    return stringResource(R.string.files_open_transfers_desc, detail)
-}

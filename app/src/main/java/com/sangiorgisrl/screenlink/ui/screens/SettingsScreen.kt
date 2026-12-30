@@ -1,5 +1,6 @@
 package com.sangiorgisrl.screenlink.ui.screens
 
+import android.annotation.SuppressLint
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -135,16 +136,19 @@ fun SettingsScreen(
     fun shareStagedExport(export: PreparedExport) {
         scope.launch {
             val staged = runCatching { viewModel.stageExportForSharing(export) }.getOrNull()
-            val uri = staged?.let { file ->
-                runCatching {
-                    FileProvider.getUriForFile(
-                        context,
-                        "${context.packageName}.fileprovider",
-                        file,
-                    )
-                }.getOrNull()
+            if (staged == null) {
+                snackbarHostState.showSnackbar(context.getString(R.string.export_share_failed))
+                return@launch
             }
+            val uri = runCatching {
+                FileProvider.getUriForFile(
+                    context,
+                    "${context.packageName}.fileprovider",
+                    staged,
+                )
+            }.getOrNull()
             if (uri == null) {
+                runCatching { staged.parentFile?.deleteRecursively() }
                 snackbarHostState.showSnackbar(context.getString(R.string.export_share_failed))
                 return@launch
             }
@@ -159,8 +163,13 @@ fun SettingsScreen(
                 )
             }.isSuccess
             if (!launched) {
+                runCatching { staged.parentFile?.deleteRecursively() }
                 snackbarHostState.showSnackbar(context.getString(R.string.export_share_failed))
+                return@launch
             }
+            // Do not delete on ON_RESUME: a share target may still read its URI,
+            // and the chooser result says nothing about when the read finished.
+            viewModel.scheduleStagedExportCleanup(staged)
         }
     }
 
@@ -192,11 +201,15 @@ fun SettingsScreen(
             ImportFileProblem.NOT_A_SCREENLINK_FILE -> R.string.import_failed_not_screenlink
             ImportFileProblem.UNSUPPORTED_VERSION -> R.string.import_failed_version
             ImportFileProblem.MALFORMED -> R.string.import_failed_malformed
+            ImportFileProblem.TOO_LARGE -> R.string.import_failed_too_large
         }
         failure is ExportDecryptException -> R.string.import_passphrase_wrong
         else -> R.string.import_failed_read
     }
 
+    // Plain Context code, not a composable: plurals need getQuantityString
+    // from Resources here, and stringResource() is unavailable outside @Composable.
+    @SuppressLint("LocalContextResourcesRead")
     fun showImportSummary(summary: ImportSummary) {
         val totalImported = summary.connectionsImported + summary.keysImported
         val message = if (totalImported == 0) {

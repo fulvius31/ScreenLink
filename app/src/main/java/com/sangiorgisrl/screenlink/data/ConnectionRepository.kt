@@ -100,10 +100,7 @@ class ConnectionRepository(
             }
             // Replace the associated key set in the same transaction as the row
             // update, so a failure cannot leave a connection with no key links.
-            keyDao.clearConnectionKeys(connectionId)
-            keyIds.distinct().forEach { keyId ->
-                keyDao.insertCrossRef(ConnectionKeyCrossRef(connectionId, keyId))
-            }
+            replaceConnectionKeys(connectionId, keyIds)
             connectionId
         }
     }
@@ -112,6 +109,14 @@ class ConnectionRepository(
         transactionRunner.inTransaction {
             keyDao.clearConnectionKeys(connection.id)
             dao.delete(connection)
+        }
+    }
+
+    /** Replace a connection's key set, inside the caller's transaction. */
+    private suspend fun replaceConnectionKeys(connectionId: Long, keyIds: List<Long>) {
+        keyDao.clearConnectionKeys(connectionId)
+        keyIds.distinct().forEach { keyId ->
+            keyDao.insertCrossRef(ConnectionKeyCrossRef(connectionId, keyId))
         }
     }
 
@@ -128,10 +133,7 @@ class ConnectionRepository(
             // Update first: it preserves the primary key. Only if the row really is
             // gone do we re-insert it (Room keeps an explicit non-zero id on insert).
             if (dao.update(connection) == 0) dao.insert(connection)
-            keyDao.clearConnectionKeys(connection.id)
-            keyIds.distinct().forEach { keyId ->
-                keyDao.insertCrossRef(ConnectionKeyCrossRef(connection.id, keyId))
-            }
+            replaceConnectionKeys(connection.id, keyIds)
         }
     }
 
@@ -140,9 +142,32 @@ class ConnectionRepository(
      * positively identified the key (first contact, or a match against the legacy
      * fingerprint format of the same key) - never on a genuine mismatch.
      */
-    suspend fun rebindFingerprint(id: Long, fingerprint: String) {
-        dao.getById(id)?.let {
-            dao.update(it.copy(serverFingerprint = fingerprint, updatedAt = System.currentTimeMillis()))
+    suspend fun rebindFingerprint(
+        id: Long,
+        host: String,
+        port: Int,
+        expectedPriorFingerprint: String?,
+        fingerprint: String,
+    ) {
+        // Run the read-check-write in the same transaction as save()/restore():
+        // otherwise a concurrent profile edit can be overwritten by this stale
+        // copy of the row. Also require the endpoint AND the prior pin to still
+        // match (a second connect or forgetFingerprint() wins instead of being
+        // resurrected by a late first-contact answer).
+        transactionRunner.inTransaction {
+            val existing = dao.getById(id) ?: return@inTransaction
+            if (existing.host.trim() != host.trim() || existing.port != port) {
+                return@inTransaction
+            }
+            if (existing.serverFingerprint != expectedPriorFingerprint) {
+                return@inTransaction
+            }
+            dao.update(
+                existing.copy(
+                    serverFingerprint = fingerprint,
+                    updatedAt = System.currentTimeMillis(),
+                )
+            )
         }
     }
 
@@ -223,6 +248,37 @@ class ConnectionRepository(
         )
         return keyDao.insert(key)
     }
+
+    /**
+     * Give a stored key a private half it did not have (re-importing an
+     * encrypted export over a plain one). Only the secret fields move; the
+     * name, public half and creation time stay. Returns false when no such
+     * row exists.
+     */
+    suspend fun updateKeySecret(
+        id: Long,
+        privateKeyPlain: String,
+        passphrasePlain: String,
+        keyAlgoOverride: String? = null,
+    ): Boolean {
+        val existing = keyDao.getById(id) ?: return false
+        keyDao.update(
+            existing.copy(
+                privateKeyEnc = crypto.encrypt(privateKeyPlain),
+                passphraseEnc = if (passphrasePlain.isNotEmpty()) {
+                    crypto.encrypt(passphrasePlain)
+                } else {
+                    existing.passphraseEnc
+                },
+                keyAlgo = keyAlgoOverride ?: KeyValidation.keyAlgoTag(privateKeyPlain),
+            )
+        )
+        return true
+    }
+
+    /** Whether a stored key decrypts to a non-blank private half. */
+    fun hasPrivateKey(key: SshKeyEntity): Boolean =
+        runCatching { crypto.decrypt(key.privateKeyEnc).isNotBlank() }.getOrDefault(false)
 
     /** Delete a key and remove it from all connections. */
     suspend fun deleteKey(key: SshKeyEntity) {

@@ -8,6 +8,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.OutputStreamWriter
 import java.nio.charset.StandardCharsets
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -42,6 +43,11 @@ interface AgentLiveHandle {
     /** Cancel one background job. */
     suspend fun cancelBackgroundJob(id: String) {
         throw AgentException("This harness cannot cancel a background job")
+    }
+
+    /** The child sessions this session spawned, for the session-details list. */
+    suspend fun listSubagents(): List<AgentBackgroundJob> {
+        throw AgentException("This harness does not list sub-agents")
     }
 
     /**
@@ -229,22 +235,119 @@ class AgentSessionStore(
     fun timeline(sessionId: String): AgentTimeline =
         _timelines.value[sessionId] ?: AgentTimeline()
 
+    /**
+     * Rebuild the page of rows immediately older than [before] from the persisted
+     * JSONL event log. The live timeline stays bounded; paging reads only up to
+     * the matching event and replays through the same bounded reducer.
+     */
+    suspend fun olderTimelinePage(
+        sessionId: String,
+        before: AgentTimelineEntry,
+        excludeIds: Set<String> = emptySet(),
+    ): AgentTimelinePage? {
+        if (!isSafeSessionId(sessionId)) return null
+        return withContext(Dispatchers.IO) {
+            AgentTimelinePager.pageBefore(
+                events = eventLogSequence(sessionId),
+                before = before,
+                excludeIds = excludeIds,
+            )
+        }
+    }
+
     suspend fun create(session: AgentSession) {
         require(isSafeSessionId(session.id)) { "agent session id must be a UUID" }
         withContext(Dispatchers.IO) {
             lockFor(session.id).withLock {
-                closeWriter(session.id)
-                logFile(session.id).delete()
-                File(logFile(session.id).path + ".1").delete()
-                loadedTimelines += session.id
-                _timelines.update { it + (session.id to AgentTimeline()) }
-                metadataLock.withLock {
-                    _sessions.update { current ->
-                        current.filterNot { it.id == session.id } + session
-                    }
-                    persist()
-                }
+                metadataLock.withLock { createLocked(session) }
             }
+        }
+    }
+
+    /**
+     * Insert a session into the list and reset its log. The caller must
+     * already hold [metadataLock] (Kotlin mutexes are not re-entrant), so
+     * [openSubagent] can dedup and insert atomically under one lock.
+     */
+    private suspend fun createLocked(session: AgentSession) {
+        closeWriter(session.id)
+        logFile(session.id).delete()
+        File(logFile(session.id).path + ".1").delete()
+        loadedTimelines += session.id
+        _timelines.update { it + (session.id to AgentTimeline()) }
+        _sessions.update { current ->
+            current.filterNot { it.id == session.id } + session
+        }
+        persist()
+    }
+
+    /**
+     * Open a sub-agent's child session as a session of its own.
+     *
+     * A child inherits the parent's connection, workspace, permission mode
+     * and effort and attaches with its own remote id; the parent row keeps
+     * recording where it came from. Opening the same child twice reuses the
+     * row, so a job list that refreshes never mints a second transcript for
+     * one remote child. OpenCode children are live sessions, Codex children
+     * are live threads, and Claude children are read-only transcripts: the
+     * harness has no resumable child process, only a JSONL file on the host.
+     */
+    /**
+     * Returns the child and whether this call created it. The caller must
+     * start a newly created (or non-live) child: a fresh row is
+     * [AgentSessionStatus.DISCONNECTED], never `CONNECTING`, because no
+     * transport exists until the service is started.
+     */
+    suspend fun openSubagent(
+        parentSessionId: String,
+        childRemoteSessionId: String,
+        titleHint: String?,
+    ): Pair<AgentSession, Boolean> = withContext(Dispatchers.IO) {
+        // Dedup and insert under one metadataLock hold: two taps racing on
+        // the same child must mint exactly one row.
+        metadataLock.withLock {
+            val parent = session(parentSessionId)
+                ?: throw AgentException("Parent session is missing")
+            if (parent.harness == AgentHarness.CLAUDE && parent.parentSessionId != null) {
+                throw AgentException("Claude sub-agents do not nest in ScreenLink")
+            }
+            val remoteId = childRemoteSessionId.trim().takeIf { it.isNotBlank() }
+                ?: throw AgentException("The sub-agent has no child session id")
+            val existing = _sessions.value.firstOrNull {
+                it.parentSessionId == parentSessionId && it.remoteSessionId == remoteId
+            }
+            if (existing != null) return@withLock Pair(existing, false)
+            val now = System.currentTimeMillis()
+            val child = AgentSession(
+                id = UUID.randomUUID().toString(),
+                connectionId = parent.connectionId,
+                connectionName = parent.connectionName,
+                harness = parent.harness,
+                workspace = parent.workspace,
+                model = parent.model,
+                permissionMode = parent.permissionMode,
+                thinkingEffort = parent.thinkingEffort,
+                profile = parent.profile,
+                remoteSessionId = remoteId,
+                title = AgentSessionTitles.resolve(
+                    custom = titleHint.orEmpty(),
+                    workspace = parent.workspace,
+                    fallback = parent.title,
+                ),
+                status = AgentSessionStatus.DISCONNECTED,
+                createdAt = now,
+                updatedAt = now,
+                version = parent.version,
+                parentSessionId = parentSessionId,
+                parentRemoteSessionId = parent.remoteSessionId,
+                readOnly = parent.harness == AgentHarness.CLAUDE,
+                // A live OpenCode child lives on the parent's server, not a new
+                // one; private servers are handed off by owner session id.
+                externalServerPort = subagentServerHandoff(parent, parentSessionId).port,
+                externalServerOwnerId = subagentServerHandoff(parent, parentSessionId).ownerSessionId,
+            )
+            createLocked(child)
+            Pair(child, true)
         }
     }
 
@@ -315,8 +418,11 @@ class AgentSessionStore(
                 val loaded = loadedTimelines.contains(sessionId)
                 val current = if (loaded) _timelines.value[sessionId] ?: AgentTimeline() else null
                 val next = current?.apply(event)
-                if (loaded && event is AgentEvent.AssistantMessage && event.history &&
-                    next == current
+                if (loaded && next == current && when (event) {
+                        is AgentEvent.AssistantMessage -> event.history
+                        is AgentEvent.UserMessage -> event.history
+                        else -> false
+                    }
                 ) {
                     return@withLock
                 }
@@ -795,6 +901,12 @@ class AgentSessionStore(
         handle.cancelBackgroundJob(jobId)
     }
 
+    /** The child sessions this session spawned, loaded on demand for its details. */
+    suspend fun listSubagents(sessionId: String): List<AgentBackgroundJob> {
+        val handle = live[sessionId] ?: throw AgentException(noLiveMessage())
+        return handle.listSubagents()
+    }
+
     /**
      * Repair the transcript from the harness's own history. Called when a chat
      * screen opens on an already-live session, where a reconnect never happened
@@ -1062,19 +1174,30 @@ class AgentSessionStore(
     }
 
     private fun readTimeline(sessionId: String): AgentTimeline {
-        val files = listOf(File(logFile(sessionId).path + ".1"), logFile(sessionId))
-            .filter { it.isFile }
         var timeline = AgentTimeline()
-        for (file in files) {
-            runCatching {
-                file.bufferedReader(StandardCharsets.UTF_8).useLines { lines ->
-                    lines.forEach { line ->
-                        AgentEventCodec.fromJson(line)?.let { timeline = timeline.apply(it) }
-                    }
-                }
-            }
+        for (event in eventLogSequence(sessionId)) {
+            timeline = timeline.apply(event)
         }
         return timeline
+    }
+
+    /** Stream persisted events across the rotated log and current log, oldest first. */
+    private fun eventLogSequence(sessionId: String): Sequence<AgentEvent> = sequence {
+        val files = listOf(File(logFile(sessionId).path + ".1"), logFile(sessionId))
+            .filter { it.isFile }
+        for (file in files) {
+            try {
+                file.bufferedReader(StandardCharsets.UTF_8).use { reader ->
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        AgentEventCodec.fromJson(line)?.let { yield(it) }
+                    }
+                }
+            } catch (_: Exception) {
+                // A damaged/truncated tail is treated like a missing line; never
+                // let one bad log line block opening or paging the transcript.
+            }
+        }
     }
 
     private fun closeWriter(sessionId: String) {
@@ -1101,4 +1224,34 @@ class AgentSessionStore(
             prefs.edit { putString(KEY_SESSIONS, arr.toString()) }
         }
     }
+}
+
+
+/** The OpenCode server a child row must borrow from its parent. */
+internal data class SubagentServerHandoff(
+    val port: Int?,
+    val ownerSessionId: String?,
+)
+
+/**
+ * Where a sub-agent child finds its live harness server.
+ *
+ * - OpenCode private parent: owner is the parent session (its screen has the port/env).
+ * - OpenCode discovered parent: copy the parent's external port and owner as-is.
+ * - OpenCode child of a child: keep the root owner instead of nesting ownership.
+ * - Codex/Claude: no OpenCode server handoff.
+ */
+internal fun subagentServerHandoff(
+    parent: AgentSession,
+    parentSessionId: String,
+): SubagentServerHandoff {
+    if (parent.harness != AgentHarness.OPENCODE) {
+        return SubagentServerHandoff(port = null, ownerSessionId = null)
+    }
+    val owner = parent.externalServerOwnerId
+        ?: if (parent.externalServerPort == null) parentSessionId else null
+    return SubagentServerHandoff(
+        port = parent.externalServerPort,
+        ownerSessionId = owner,
+    )
 }

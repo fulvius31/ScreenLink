@@ -16,6 +16,22 @@ class AgentTimelineTest {
     }
 
     @Test
+    fun `a history prompt read twice is not appended twice`() {
+        // Opening a child session reads its whole history; the second read
+        // (after the stream handshake) must repair, not duplicate, the rows.
+        val prompt = AgentEvent.UserMessage(eventId = "msg_u", at = 10, text = "first prompt", history = true)
+        val timeline = apply(
+            prompt,
+            AgentEvent.AssistantMessage(
+                eventId = "msg_a", at = 20, text = "first answer", history = true,
+            ),
+            prompt.copy(at = 30),
+        )
+        assertEquals(2, timeline.entries.size)
+        assertEquals("first prompt", (timeline.entries[0] as AgentTimelineEntry.UserMessage).text)
+    }
+
+    @Test
     fun `assistant deltas coalesce into one streaming message`() {
         val timeline = apply(
             AgentEvent.AssistantDelta(eventId = "a1", at = 1, text = "Hel"),
@@ -133,17 +149,17 @@ class AgentTimelineTest {
     }
 
     @Test
-    fun `a host clock behind the phone still repairs the partial answer`() {
-        // The snapshot's `at` is the SERVER's clock and the local rows carry this
-        // device's, so the two cannot be compared. On a host a few seconds behind the
-        // phone, a genuine current answer used to look like it belonged to an earlier
-        // turn and was dropped - the exact bug the reconnect reader exists to fix.
+    fun `a snapshot stamped behind the phone still repairs the partial answer`() {
+        // History ordering compares identity and text, never timestamps: the
+        // recovered snapshot is stamped when this device read it, but a legacy
+        // log or a synthetic event can still carry an `at` behind the local rows.
+        // A genuine current answer therefore repairs the partial row regardless.
         val timeline = apply(
             AgentEvent.UserMessage(eventId = "u1", at = 10_000, text = "prompt"),
             AgentEvent.AssistantDelta(eventId = "d1", at = 10_100, text = "The test"),
             AgentEvent.AssistantMessage(
                 eventId = "msg_1",
-                // Older than anything the phone recorded: server clock skew.
+                // Behind anything the phone recorded: timestamps must not drive it.
                 at = 4_000,
                 text = "The tests pass.",
                 streaming = false,
@@ -201,7 +217,8 @@ class AgentTimelineTest {
             ),
             AgentEvent.UserMessage(eventId = "u2", at = 30, text = "second"),
             AgentEvent.AssistantMessage(
-                eventId = "a2",
+                // Same server message id re-read after a failed prompt.
+                eventId = "a1",
                 at = 20,
                 text = "first answer",
                 history = true,
@@ -497,33 +514,42 @@ class AgentTimelineTest {
 
     @Test
     fun `the entry cap keeps the newest entries`() {
+        val rows = (0 until AgentTimeline.MAX_ENTRIES + 25).map { i ->
+            AgentTimelineEntry.Notice(id = "s$i", at = i.toLong(), text = "status $i")
+        }
+        val kept = AgentTimeline().trim(rows)
+        assertEquals(AgentTimeline.MAX_ENTRIES, kept.size)
+        assertTrue((kept.last() as AgentTimelineEntry.Notice).text.endsWith("${AgentTimeline.MAX_ENTRIES + 24}"))
+    }
+
+    @Test
+    fun `apply enforces the entry cap, not just trim`() {
+        // Pins the apply() -> trim() wiring: a regression that skipped trim
+        // in apply would pass the trim-only tests above.
         var timeline = AgentTimeline()
-        repeat(AgentTimeline.MAX_ENTRIES + 25) { i ->
+        repeat(AgentTimeline.MAX_ENTRIES + 3) { i ->
             timeline = timeline.apply(
                 AgentEvent.Status(eventId = "s$i", at = i.toLong(), text = "status $i")
             )
         }
         assertEquals(AgentTimeline.MAX_ENTRIES, timeline.entries.size)
-        assertTrue((timeline.entries.last() as AgentTimelineEntry.Notice).text.endsWith("${AgentTimeline.MAX_ENTRIES + 24}"))
+        assertTrue((timeline.entries.last() as AgentTimelineEntry.Notice).text.endsWith("${AgentTimeline.MAX_ENTRIES + 2}"))
     }
 
     @Test
     fun `the cap never drops an unanswered approval`() {
-        var timeline = AgentTimeline()
-        timeline = timeline.apply(
-            AgentEvent.ApprovalRequest(
-                eventId = "approval",
-                at = 0,
-                approval = AgentApproval(id = "ap-important", title = "Needs an answer"),
-            )
+        val approval = AgentTimelineEntry.Approval(
+            id = "approval",
+            at = 0,
+            approval = AgentApproval(id = "ap-important", title = "Needs an answer"),
         )
-        repeat(AgentTimeline.MAX_ENTRIES + 10) { i ->
-            timeline = timeline.apply(
-                AgentEvent.Status(eventId = "s$i", at = i + 1L, text = "status $i")
-            )
+        val rows = listOf(approval) + (0 until AgentTimeline.MAX_ENTRIES + 10).map { i ->
+            AgentTimelineEntry.Notice(id = "s$i", at = i + 1L, text = "status $i")
         }
-        assertEquals(AgentTimeline.MAX_ENTRIES, timeline.entries.size)
-        assertNotNull(timeline.pendingApprovals.firstOrNull { it.id == "ap-important" })
+        val kept = AgentTimeline().trim(rows)
+        assertEquals(AgentTimeline.MAX_ENTRIES, kept.size)
+        assertEquals(approval, kept.first())
+        assertTrue(kept.any { it is AgentTimelineEntry.Approval && it.approval.id == "ap-important" })
     }
 
     @Test
@@ -711,7 +737,7 @@ class AgentTimelineTest {
     }
 
     @Test
-    fun `form text counts toward the total transcript budget`() {
+    fun `form text is capped per request and fits the transcript budget`() {
         val form = AgentForm(
             id = "frm_budget",
             title = "",
@@ -732,7 +758,7 @@ class AgentTimelineTest {
                 ),
             )
         )
-        repeat(10) { i ->
+        repeat(8) { i ->
             timeline = timeline.apply(
                 AgentEvent.AssistantMessage(
                     eventId = "a$i",
@@ -750,8 +776,7 @@ class AgentTimelineTest {
             message.length <= AgentTimeline.MAX_APPROVAL_DESCRIPTION + 64,
             "form message should be capped: ${message.length}",
         )
-        // Eight 120k messages plus the capped form fit the 1M budget; the ninth
-        // would exceed it, so the oldest messages are dropped.
+        // Eight 120k messages fit the 1M transcript budget, so none is dropped.
         assertEquals(8, timeline.entries.count { it is AgentTimelineEntry.AssistantMessage })
     }
 
@@ -826,6 +851,32 @@ class AgentTimelineTest {
     }
 
     @Test
+    fun `a command answer appends under the command instead of replacing the old card`() {
+        val timeline = apply(
+            AgentEvent.BackgroundJobs(
+                eventId = "jobs-1",
+                at = 1,
+                jobs = listOf(AgentBackgroundJob(id = "job-1", kind = "shell", status = "running")),
+            ),
+            AgentEvent.UserMessage(eventId = "u1", at = 2, text = "/subagents"),
+            AgentEvent.BackgroundJobs(
+                eventId = "jobs-2",
+                at = 3,
+                jobs = listOf(AgentBackgroundJob(id = "ses-child", kind = "subagent", status = "completed")),
+                replace = false,
+            ),
+        )
+        // The /subagents answer must be visible where the user asked for it,
+        // not folded back into the earlier card.
+        val jobs = timeline.entries.filterIsInstance<AgentTimelineEntry.BackgroundJobs>()
+        assertEquals(2, jobs.size)
+        assertEquals("jobs-1", jobs[0].id)
+        assertEquals("jobs-2", jobs[1].id)
+        assertEquals(listOf("ses-child"), jobs[1].jobs.map { it.id })
+        assertEquals(2, timeline.entries.indexOf(jobs[1]))
+    }
+
+    @Test
     fun `a job snapshot does not split a streaming answer`() {
         val timeline = apply(
             AgentEvent.AssistantDelta(eventId = "d1", at = 1, text = "Hel"),
@@ -861,17 +912,21 @@ class AgentTimelineTest {
 
     @Test
     fun `the total transcript text budget drops the oldest non-approval rows`() {
+        val messages = AgentTimeline.MAX_TOTAL_TEXT_CHARS / AgentSanitizer.MAX_TEXT_CHARS + 5
         var timeline = AgentTimeline()
-        repeat(20) { i ->
+        repeat(messages) { i ->
             timeline = timeline.apply(
                 AgentEvent.AssistantMessage(
                     eventId = "a$i",
                     at = i.toLong(),
-                    text = "x".repeat(AgentSanitizer.MAX_TEXT_CHARS),
+                    // Distinct texts so the duplicate-envelope merge does not
+                    // collapse them into one row before the budget is tested.
+                    text = "x".repeat(AgentSanitizer.MAX_TEXT_CHARS - 8) +
+                        i.toString().padStart(8, '0'),
                 )
             )
         }
-        assertTrue(timeline.entries.size < 20)
+        assertTrue(timeline.entries.size < messages)
         val total = timeline.entries.sumOf { entry ->
             when (entry) {
                 is AgentTimelineEntry.AssistantMessage -> entry.text.length
@@ -1380,4 +1435,175 @@ class AgentTimelineTest {
         )
         assertNull(timeline.latestContextUsage)
     }
+
+    @Test
+    fun `the last user and agent message timestamps follow transcript order`() {
+        val timeline = apply(
+            AgentEvent.UserMessage(eventId = "u1", at = 1_000, text = "first"),
+            AgentEvent.AssistantMessage(eventId = "a1", at = 1_500, text = "first answer"),
+            AgentEvent.UserMessage(eventId = "u2", at = 3_000, text = "second"),
+            AgentEvent.AssistantDelta(eventId = "d1", at = 4_000, text = "second answer"),
+            // Later non-message rows must not steal the agent's last-message slot.
+            AgentEvent.ReasoningMessage(eventId = "r1", at = 4_200, text = "thinking"),
+            AgentEvent.Aside(eventId = "btw", at = 4_300, question = "q", text = "side"),
+            AgentEvent.ToolStarted(eventId = "t1", at = 4_400, toolId = "tool-1", name = "Read"),
+            AgentEvent.TurnFinished(eventId = "f1", at = 4_500, status = "completed"),
+        )
+        assertEquals(3_000L, timeline.lastUserMessageAt)
+        assertEquals(4_000L, timeline.lastAssistantMessageAt)
+    }
+
+    @Test
+    fun `a recovered history answer carries its own local timestamp`() {
+        val timeline = apply(
+            AgentEvent.UserMessage(eventId = "u1", at = 10_000, text = "prompt"),
+            AgentEvent.AssistantMessage(
+                eventId = "msg_history",
+                at = 10_050,
+                text = "Recovered answer",
+                history = true,
+            ),
+        )
+        assertEquals(10_000L, timeline.lastUserMessageAt)
+        assertEquals(10_050L, timeline.lastAssistantMessageAt)
+    }
+
+    @Test
+    fun `an empty transcript has no last message timestamps`() {
+        val timeline = AgentTimeline()
+        assertNull(timeline.lastUserMessageAt)
+        assertNull(timeline.lastAssistantMessageAt)
+    }
+
+    @Test
+    fun `full history keeps repeated assistant and reasoning text as distinct rows`() {
+        val timeline = apply(
+            AgentEvent.UserMessage(eventId = "u1", at = 1, text = "go", history = true, fullHistory = true),
+            AgentEvent.AssistantMessage(
+                eventId = "a1", at = 2, text = "Done.",
+                history = true, fullHistory = true,
+            ),
+            AgentEvent.ToolStarted(eventId = "t1", at = 3, toolId = "tool-1", name = "shell"),
+            AgentEvent.AssistantMessage(
+                eventId = "a2", at = 4, text = "Done.",
+                history = true, fullHistory = true,
+            ),
+            AgentEvent.ReasoningMessage(
+                eventId = "r1", at = 5, text = "same thought",
+                history = true, fullHistory = true,
+            ),
+            AgentEvent.ReasoningMessage(
+                eventId = "r2", at = 6, text = "same thought",
+                history = true, fullHistory = true,
+            ),
+        )
+        assertEquals(
+            listOf("a1", "a2"),
+            timeline.entries.filterIsInstance<AgentTimelineEntry.AssistantMessage>().map { it.id },
+        )
+        assertEquals(
+            listOf("r1", "r2"),
+            timeline.entries.filterIsInstance<AgentTimelineEntry.ReasoningMessage>().map { it.id },
+        )
+    }
+
+    @Test
+    fun `reconnect snapshot still skips a duplicate settled answer without full history`() {
+        val timeline = apply(
+            AgentEvent.UserMessage(eventId = "u1", at = 1, text = "go"),
+            AgentEvent.AssistantMessage(eventId = "a1", at = 2, text = "Done."),
+            AgentEvent.AssistantMessage(
+                eventId = "a-snapshot", at = 3, text = "Done.", history = true,
+            ),
+        )
+        assertEquals(1, timeline.entries.count { it is AgentTimelineEntry.AssistantMessage })
+    }
+
+    @Test
+    fun `trimming older rows sets hasOlder`() {
+        var timeline = AgentTimeline()
+        repeat(AgentTimeline.MAX_ENTRIES + 1) { i ->
+            timeline = timeline.apply(AgentEvent.Status(eventId = "s$i", at = i.toLong(), text = "s$i"))
+        }
+        assertTrue(timeline.hasOlder)
+    }
+
+
+    @Test
+    fun `a snapshot answer in a new turn with the same text but a new id is kept`() {
+        val timeline = apply(
+            AgentEvent.UserMessage(eventId = "u1", at = 10, text = "first"),
+            AgentEvent.AssistantMessage(eventId = "a1", at = 20, text = "Done.", history = true),
+            AgentEvent.UserMessage(eventId = "u2", at = 30, text = "second"),
+            AgentEvent.AssistantMessage(eventId = "a2", at = 40, text = "Done.", history = true),
+        )
+        assertEquals(
+            listOf("a1", "a2"),
+            timeline.entries.filterIsInstance<AgentTimelineEntry.AssistantMessage>().map { it.id },
+        )
+    }
+
+
+    @Test
+    fun `full history settles a streaming delta row and adopts the stable id`() {
+        val timeline = apply(
+            AgentEvent.UserMessage(eventId = "u1", at = 1, text = "go"),
+            AgentEvent.AssistantDelta(eventId = "delta-1", at = 2, text = "Hel"),
+            AgentEvent.AssistantMessage(
+                eventId = "item-1", at = 3, text = "Hello",
+                streaming = false, history = true, fullHistory = true,
+            ),
+        )
+        val rows = timeline.entries.filterIsInstance<AgentTimelineEntry.AssistantMessage>()
+        assertEquals(1, rows.size)
+        assertEquals("item-1", rows.single().id)
+        assertEquals("Hello", rows.single().text)
+        assertFalse(rows.single().streaming)
+    }
+
+    @Test
+    fun `full history repairs a corrected shorter text instead of keeping the longer one`() {
+        val timeline = apply(
+            AgentEvent.AssistantMessage(
+                eventId = "a1", at = 1, text = "longer draft",
+                history = true, fullHistory = true,
+            ),
+            AgentEvent.AssistantMessage(
+                eventId = "a1", at = 2, text = "fixed",
+                history = true, fullHistory = true,
+            ),
+        )
+        assertEquals(
+            "fixed",
+            timeline.entries.filterIsInstance<AgentTimelineEntry.AssistantMessage>().single().text,
+        )
+    }
+
+    @Test
+    fun `a refreshed background job list keeps its stable row id`() {
+        val timeline = apply(
+            AgentEvent.BackgroundJobs(
+                eventId = "jobs-1", at = 1,
+                jobs = listOf(AgentBackgroundJob(id = "j1", kind = "shell", status = "running")),
+            ),
+            AgentEvent.BackgroundJobs(
+                eventId = "jobs-2", at = 2,
+                jobs = listOf(AgentBackgroundJob(id = "j1", kind = "shell", status = "completed")),
+            ),
+        )
+        val row = timeline.entries.single() as AgentTimelineEntry.BackgroundJobs
+        assertEquals("jobs-1", row.id)
+    }
+
+    @Test
+    fun `a diff row with the same event id is replaced instead of duplicated`() {
+        val timeline = apply(
+            AgentEvent.Diff(eventId = "diff-1", at = 1, path = "a.kt", patch = "-old"),
+            AgentEvent.Diff(eventId = "diff-1", at = 2, path = "a.kt", patch = "+new"),
+        )
+        val rows = timeline.entries.filterIsInstance<AgentTimelineEntry.Diff>()
+        assertEquals(1, rows.size)
+        assertEquals("+new", rows.single().patch)
+    }
+
 }

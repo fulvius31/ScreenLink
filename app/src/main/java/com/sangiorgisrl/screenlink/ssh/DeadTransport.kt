@@ -93,22 +93,24 @@ fun isDeadTransportSignal(error: Throwable): Boolean {
  * the JDK's pipe errors and the socket itself as the *cause* of a generic SFTP
  * failure, so the top exception is usually the least informative one.
  */
-fun isDeadTransport(error: Throwable?): Boolean {
-    var cause: Throwable? = error
-    var depth = 0
-    while (cause != null && depth < MAX_CAUSE_DEPTH) {
-        if (isDeadTransportSignal(cause)) return true
-        cause = cause.cause
-        depth++
-    }
-    return false
-}
+fun isDeadTransport(error: Throwable?): Boolean =
+    error.causeChain().any(::isDeadTransportSignal)
 
 /**
- * Bound on the walk.
+ * Every link of [error]'s cause chain, bounded.
  *
  * A `cause` chain is supposed to be finite, but `getCause` is overridable and a
  * self-referencing exception would otherwise hang the thread that is only trying
  * to name the failure - and a hung error path is how a crash becomes an ANR.
+ * Both cause-walking readers ([isDeadTransport], [TransportEnd.needsAHuman])
+ * share this bound instead of each re-deriving it.
  */
-private const val MAX_CAUSE_DEPTH = 32
+internal fun Throwable?.causeChain(maxDepth: Int = 32): Sequence<Throwable> = sequence {
+    var cause = this@causeChain
+    var depth = 0
+    while (cause != null && depth < maxDepth) {
+        yield(cause)
+        cause = cause.cause
+        depth++
+    }
+}

@@ -59,17 +59,21 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.async
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Foreground service that OWNS live agent transports.
@@ -780,7 +784,9 @@ class AgentSessionService : Service() {
         @Volatile private var sink: AgentEventSink? = null
         @Volatile private var liveHandle: AgentLiveHandle? = null
         @Volatile private var terminateOnCleanup = false
+        @Volatile private var liveRegistered = false
         private var runJob: Job? = null
+        private var eventCollector: Deferred<Unit>? = null
 
         /** True while this runner is still the one that owns the session's row. */
         private fun ownsSession(): Boolean = runnerOwnership.isCurrent(sessionId, epoch)
@@ -838,6 +844,41 @@ class AgentSessionService : Service() {
                         vpnSafe = smallMss,
                     )
                     adapter = liveAdapter
+                    // Start draining the event sink BEFORE connect(). Child
+                    // history hydration emits many events during connect(); with no
+                    // consumer they fill the bounded channel, block the connecting
+                    // thread for 5 s per event and are then dropped.
+                    // UNDISPATCHED starts collection immediately until receive()
+                    // suspends, so a consumer is guaranteed ready before connect().
+                    // async (not launch on SupervisorJob) preserves a collector
+                    // failure so await() rethrows it into the runner's catch.
+                    eventCollector = runScope.async(start = CoroutineStart.UNDISPATCHED) {
+                        liveAdapter.events.collect { event ->
+                            // A replacement runner may own the session by now; its
+                            // events are the ones the row should reflect.
+                            if (!ownsSession()) return@collect
+                            // appendEvent() applies the same AgentStatusPolicy that
+                            // the JVM tests exercise, so the collector must not issue
+                            // a second, unconditional status write that could override
+                            // a preserved ERROR or a pending approval.
+                            store.appendEvent(sessionId, event)
+                            when (event) {
+                                is AgentEvent.AssistantMessage -> store.noteAnswer(sessionId, event.text)
+                                is AgentEvent.TurnFinished ->
+                                    if (liveRegistered) raiseTurnAlert(event)
+                                is AgentEvent.ApprovalRequest ->
+                                    if (liveRegistered) raiseAskAlert(event)
+                                is AgentEvent.ApprovalResolved ->
+                                    if (liveRegistered) settleAskAlert(event)
+                                else -> Unit
+                            }
+                            if (event is AgentEvent.SessionStarted) {
+                                // appendEvent() already persisted the remote id; only
+                                // the harness-reported model needs an extra write.
+                                event.model?.let { store.setModel(sessionId, it) }
+                            }
+                        }
+                    }
                     // A harness that is still running is still waiting on any
                     // approval it asked for. Clearing those cards would resolve
                     // them in the UI while the remote turn stays blocked forever,
@@ -865,6 +906,8 @@ class AgentSessionService : Service() {
                         override suspend fun cancelForm(id: String) = liveAdapter.cancelForm(id)
                         override suspend fun refreshBackgroundJobs() =
                             liveAdapter.refreshBackgroundJobs()
+                        override suspend fun listSubagents() =
+                            liveAdapter.listSubagents()
                         override suspend fun cancelBackgroundJob(id: String) =
                             liveAdapter.cancelBackgroundJob(id)
                         override suspend fun refreshHistory() =
@@ -889,36 +932,23 @@ class AgentSessionService : Service() {
                             }
                         }
                         if (registeredNow) {
-                            store.markStatus(sessionId, AgentSessionStatus.CONNECTED)
+                            // Hydration events may already have moved the row to
+                            // IDLE/WAITING/ERROR/RUNNING; only a still-CONNECTING row
+                            // is promoted, never clobbering a meaningful status.
+                            if (store.session(sessionId)?.status == AgentSessionStatus.CONNECTING) {
+                                store.markStatus(sessionId, AgentSessionStatus.CONNECTED)
+                            }
                             liveAdapter.remoteSessionId?.let {
                                 store.setRemoteSessionId(sessionId, it)
                             }
+                            liveRegistered = true
                             registered = true
                         }
                     }
                     if (!registered) return@launch
-                    liveAdapter.events.collect { event ->
-                        // A replacement runner may own the session by now; its
-                        // events are the ones the row should reflect.
-                        if (!ownsSession()) return@collect
-                        // appendEvent() applies the same AgentStatusPolicy that
-                        // the JVM tests exercise, so the collector must not issue
-                        // a second, unconditional status write that could override
-                        // a preserved ERROR or a pending approval.
-                        store.appendEvent(sessionId, event)
-                        when (event) {
-                            is AgentEvent.AssistantMessage -> store.noteAnswer(sessionId, event.text)
-                            is AgentEvent.TurnFinished -> raiseTurnAlert(event)
-                            is AgentEvent.ApprovalRequest -> raiseAskAlert(event)
-                            is AgentEvent.ApprovalResolved -> settleAskAlert(event)
-                            else -> Unit
-                        }
-                        if (event is AgentEvent.SessionStarted) {
-                            // appendEvent() already persisted the remote id; only
-                            // the harness-reported model needs an extra write.
-                            event.model?.let { store.setModel(sessionId, it) }
-                        }
-                    }
+                    // Wait for the drain started before connect() to finish. It ends
+                    // when the harness stream ends or cleanup closes the sink.
+                    eventCollector?.await()
                     // The harness's event stream ended while this runner still owned the
                     // row. If the SSH session still CLAIMS to be connected, that claim is
                     // the zombie shape: over a handover a stale socket keeps accepting
@@ -939,6 +969,13 @@ class AgentSessionService : Service() {
                     // Expected when the user disconnects or the service stops.
                     throw e
                 } catch (e: Exception) {
+                    // Let already-buffered transport/hydration events drain before
+                    // writing the connection error, so transcript order stays real
+                    // and pre-error alerts are not racing the failure path.
+                    runCatching { sink?.close() }
+                    eventCollector?.let { collector ->
+                        withTimeoutOrNull(500L) { collector.join() }
+                    }
                     if (!stopping.get() && ownsSession() &&
                         store.session(sessionId)?.status != AgentSessionStatus.ERROR
                     ) {
@@ -1148,8 +1185,6 @@ class AgentSessionService : Service() {
             // Deleting a session must also end the detached harness; a plain stop
             // only detaches from it.
             if (terminateOnCleanup) runCatching { adapter?.terminateRemote() }
-            runCatching { sink?.close() }
-            sink = null
             // Detach, rather than closeLive(): closeLive() invokes the
             // handle's close(), which would set stopping=true even for a
             // natural process exit and turn it into a misleading STOPPED
@@ -1159,8 +1194,19 @@ class AgentSessionService : Service() {
                 liveHandle?.let { store.detachLive(sessionId, it) }
                 liveHandle = null
             }
+            // Close the adapter (which closes the sink) first, then give the
+            // collector a bounded moment to drain already-buffered terminal events
+            // before cancelling it.
             runCatching { adapter?.close() }
             adapter = null
+            runCatching { sink?.close() }
+            sink = null
+            val collector = eventCollector
+            eventCollector = null
+            if (collector != null) {
+                withTimeoutOrNull(500L) { collector.join() }
+                collector.cancel()
+            }
             runCatching { jschSession?.disconnect() }
             jschSession = null
             // Closing the adapter and disconnecting SSH take real time. A

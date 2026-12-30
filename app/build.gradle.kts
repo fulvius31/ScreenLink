@@ -117,15 +117,18 @@ android {
         // These checks are "a newer version exists" advisories; the SDK and
         // dependency versions are a deliberate, separately-controlled choice (see
         // README "Tech"), not lint defects. targetSdk 36 is the latest stable API;
-        // API 37 is a preview and is intentionally not targeted. Every other
-        // warning/error fails the build.
+        // API 37 is a preview and is intentionally not targeted. PluralsCandidate
+        // flags "%d tok" style counts, which are unit abbreviations, not plurals.
+        // Every other warning or error fails the build.
         disable += setOf(
             "GradleDependency",
             "NewerVersionAvailable",
             "AndroidGradlePluginVersion",
             "OldTargetApi",
+            "PluralsCandidate",
         )
         abortOnError = true
+        warningsAsErrors = true
     }
 }
 

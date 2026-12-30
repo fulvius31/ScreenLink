@@ -291,15 +291,37 @@ class SshClient(
     data class ExecResult(val exitStatus: Int, val stdout: String, val stderr: String)
 
     /** Run a single remote command through an exec channel and wait for it to finish. */
-    fun exec(session: Session, command: String, timeoutMs: Int = 30_000): ExecResult {
+    fun exec(session: Session, command: String, timeoutMs: Int = 30_000): ExecResult =
+        runExec(session, command, stdin = null, timeoutMs = timeoutMs)
+
+    /**
+     * Run a short command and feed [stdin] to it, for setup steps that need a
+     * secret on stdin instead of on the remote command line (e.g. an OpenCode
+     * server password file). Output is bounded the same way as [exec].
+     */
+    fun execWithInput(
+        session: Session,
+        command: String,
+        stdin: ByteArray,
+        timeoutMs: Int = 30_000,
+    ): ExecResult = runExec(session, command, stdin, timeoutMs)
+
+    private fun runExec(
+        session: Session,
+        command: String,
+        stdin: ByteArray?,
+        timeoutMs: Int,
+    ): ExecResult {
         val channel = session.openChannel("exec") as ChannelExec
         val out = ByteArrayOutputStream()
         val err = ByteArrayOutputStream()
         var exitStatus = -1
         try {
             channel.setCommand(command)
+            channel.setPty(false)
             channel.setLocalPacketSize(VPN_SAFE_PACKET_SIZE)
             channel.setLocalWindowSizeMax(VPN_SAFE_WINDOW_SIZE)
+            stdin?.let { channel.setInputStream(it.inputStream()) }
             // Drain stdout + stderr CONCURRENTLY (this JSch fork has no blocking
             // Channel.waitFor). Reading both pipes at once is required so a full pipe
             // can't deadlock; the pump threads block on read() and the latch wakes
@@ -339,11 +361,11 @@ class SshClient(
             }
             pump(channel.inputStream, out, MAX_EXEC_STDOUT_BYTES)
             pump(channel.errStream, err, MAX_EXEC_STDERR_BYTES)
+            // Fix the deadline BEFORE connect so a slow handshake cannot eat
+            // the command's own budget (the total stays one timeoutMs).
+            val deadline = System.currentTimeMillis() + timeoutMs
             channel.connect(timeoutMs)
             // Block (efficiently) until both streams hit EOF or the deadline elapses.
-            // The deadline is fixed BEFORE connect so a slow handshake cannot eat the
-            // command's own budget.
-            val deadline = System.currentTimeMillis() + timeoutMs
             val waited = done.await(
                 (deadline - System.currentTimeMillis()).coerceAtLeast(0L),
                 java.util.concurrent.TimeUnit.MILLISECONDS,
@@ -399,87 +421,6 @@ class SshClient(
             throw e
         }
         return channel
-    }
-
-    /**
-     * Run a short command and feed [stdin] to it, for setup steps that need a
-     * secret on stdin instead of on the remote command line (e.g. an OpenCode
-     * server password file). Output is bounded the same way as [exec].
-     */
-    fun execWithInput(
-        session: Session,
-        command: String,
-        stdin: ByteArray,
-        timeoutMs: Int = 30_000,
-    ): ExecResult {
-        val channel = session.openChannel("exec") as ChannelExec
-        val out = ByteArrayOutputStream()
-        val err = ByteArrayOutputStream()
-        var exitStatus = -1
-        try {
-            channel.setCommand(command)
-            channel.setPty(false)
-            channel.setLocalPacketSize(VPN_SAFE_PACKET_SIZE)
-            channel.setLocalWindowSizeMax(VPN_SAFE_WINDOW_SIZE)
-            channel.setInputStream(stdin.inputStream())
-            val done = java.util.concurrent.CountDownLatch(2)
-            fun pump(
-                stream: java.io.InputStream?,
-                sink: ByteArrayOutputStream,
-                limit: Int,
-            ) {
-                Thread {
-                    try {
-                        if (stream != null) {
-                            val buf = ByteArray(8192)
-                            var written = 0
-                            while (true) {
-                                val n = stream.read(buf)
-                                if (n <= 0) break
-                                val room = (limit - written).coerceAtLeast(0)
-                                if (room > 0) {
-                                    val take = minOf(n, room)
-                                    sink.write(buf, 0, take)
-                                    written += take
-                                }
-                            }
-                        }
-                    } catch (_: Exception) {
-                        // Remote closed - nothing more to read.
-                    } finally {
-                        done.countDown()
-                    }
-                }.apply {
-                    isDaemon = true
-                    name = "screenlink-exec-input-pump"
-                    start()
-                }
-            }
-            pump(channel.inputStream, out, MAX_EXEC_STDOUT_BYTES)
-            pump(channel.errStream, err, MAX_EXEC_STDERR_BYTES)
-            channel.connect(timeoutMs)
-            val deadline = System.currentTimeMillis() + timeoutMs
-            val waited = done.await(
-                (deadline - System.currentTimeMillis()).coerceAtLeast(0L),
-                java.util.concurrent.TimeUnit.MILLISECONDS,
-            )
-            if (!waited) {
-                runCatching { channel.disconnect() }
-                done.await(1000L, java.util.concurrent.TimeUnit.MILLISECONDS)
-            }
-            val closeDeadline = System.currentTimeMillis() + 500L
-            while (!channel.isClosed && System.currentTimeMillis() < closeDeadline) {
-                Thread.sleep(10L)
-            }
-            exitStatus = if (channel.isClosed) channel.exitStatus else -1
-        } finally {
-            runCatching { channel.disconnect() }
-        }
-        return ExecResult(
-            exitStatus = exitStatus,
-            stdout = String(out.toByteArray(), Charsets.UTF_8).trim(),
-            stderr = String(err.toByteArray(), Charsets.UTF_8).trim(),
-        )
     }
 
     fun isScreenInstalled(session: Session): Boolean {

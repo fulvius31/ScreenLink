@@ -20,20 +20,21 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Dns
-import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -237,7 +238,16 @@ internal fun TerminalLaunchPanel(
     }
 }
 
-/** A server, chosen here. */
+/**
+ * A server, chosen here.
+ *
+ * Anchored on a read-only [OutlinedTextField] like the agent and Files
+ * pickers: `menuAnchor` adds its own tap handler, which a Button/OutlinedButton
+ * would fight (see MenuAnchorGuardTest), while a read-only field has none to
+ * duplicate. The field also shows the picked server as its value, so a
+ * selection is visible even after the menu closes.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ServerPicker(
     connections: List<ConnectionEntity>,
@@ -245,34 +255,34 @@ private fun ServerPicker(
     onPick: (Long) -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
-    Box {
-        OutlinedButton(
-            onClick = { open = true },
-            modifier = Modifier.fillMaxWidth(),
+    ExposedDropdownMenuBox(
+        expanded = open,
+        onExpandedChange = { open = it },
+    ) {
+        OutlinedTextField(
+            value = picked?.let { "${it.displayName} · ${it.username}@${it.host}" }
+                ?: stringResource(R.string.terminal_pick_server),
+            onValueChange = {},
+            readOnly = true,
+            label = { Text(stringResource(R.string.terminal_pick_server)) },
+            leadingIcon = {
+                Icon(
+                    Icons.Outlined.Dns,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+            },
+            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = open) },
+            singleLine = true,
             shape = MaterialTheme.shapes.large,
+            modifier = Modifier
+                .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                .fillMaxWidth(),
+        )
+        ExposedDropdownMenu(
+            expanded = open,
+            onDismissRequest = { open = false },
         ) {
-            Icon(
-                Icons.Outlined.Dns,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-            )
-            Spacer(Modifier.width(12.dp))
-            Text(
-                text = picked?.let { "${it.displayName} · ${it.username}@${it.host}" }
-                    ?: stringResource(R.string.terminal_pick_server),
-                style = MaterialTheme.typography.bodyLarge,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                // Takes only what the arrow leaves over, so a long host name shrinks the
-                // label instead of pushing the arrow past the edge of the button.
-                modifier = Modifier.weight(1f, fill = false),
-            )
-            Icon(Icons.Outlined.ExpandMore, contentDescription = null)
-        }
-        // A plain menu, not an anchored dropdown: an anchor puts its own tap handler on
-        // the widget it is given, and a button already answers that tap - the menu would
-        // open and close in one gesture. (See MenuAnchorGuardTest.)
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             connections.forEach { connection ->
                 DropdownMenuItem(
                     text = {

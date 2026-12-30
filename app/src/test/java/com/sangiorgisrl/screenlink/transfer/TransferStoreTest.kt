@@ -82,6 +82,7 @@ class TransferStoreTest {
         override fun observeAll(): Flow<List<SshKeyEntity>> = MutableStateFlow(emptyList())
         override suspend fun getById(id: Long): SshKeyEntity? = null
         override suspend fun insert(key: SshKeyEntity): Long = key.id
+        override suspend fun update(key: SshKeyEntity): Int = 0
         override suspend fun delete(key: SshKeyEntity) = Unit
         override suspend fun getKeysForConnection(connectionId: Long): List<SshKeyEntity> = emptyList()
         override suspend fun getKeyIdsForConnection(connectionId: Long): List<Long> = emptyList()
@@ -200,6 +201,14 @@ class TransferStoreTest {
         var failStreamDeadLink = 0
         /** A server that will not answer "is this name taken?" (the honest failure). */
         var refusesStat = false
+        /** Simulate a remote that reports a body but returns zero bytes for download. */
+        var skipDownloadPayload = false
+        /** Simulate an upload transport that succeeds without consuming bytes. */
+        var skipUploadPayload = false
+        /** Force stat to be unavailable (null remoteSize). */
+        var hideRemoteSize = false
+        /** Override the size stat reports for a path. */
+        val sizeOverrides = LinkedHashMap<String, Long>()
 
         fun addDir(path: String, vararg names: String) {
             dirs[path] = names.map { RemoteEntry(name = it, path = "$path/$it", isDirectory = false) }
@@ -278,8 +287,19 @@ class TransferStoreTest {
             fs.madeDirs += path
         }
 
+        override fun remoteSize(path: String): Long? {
+            if (fs.hideRemoteSize) return null
+            fs.sizeOverrides[path]?.let { return it }
+            return fs.uploads[path]?.size?.toLong()
+                ?: fs.files[path]?.size?.toLong()
+        }
+
         override fun upload(source: LocalSource, remotePath: String, progress: ProgressListener) {
             failIfAny(remotePath)
+            if (fs.skipUploadPayload) {
+                fs.uploads[remotePath] = ByteArray(0)
+                return
+            }
             try {
                 source.open().use { raw ->
                     val counting = CountingInputStream(raw, progress)
@@ -311,6 +331,7 @@ class TransferStoreTest {
                 ?: throw SftpException(ChannelSftp.SSH_FX_NO_SUCH_FILE, "no such file")
             try {
                 sink.open().use { raw ->
+                    if (fs.skipDownloadPayload) return
                     val counting = CountingOutputStream(raw, progress)
                     var offset = 0
                     while (offset < bytes.size) {
@@ -635,6 +656,97 @@ class TransferStoreTest {
         // The user is told what is missing, in words they can act on.
         assertEquals(UiText.Resource(R.string.files_snack_no_folder), job.error)
         assertTrue(ctx.local.written.isEmpty())
+    }
+
+    @Test
+    fun `a known-size download that writes no bytes fails instead of completing`() = transfer() { ctx, scope ->
+        val store = ctx.store(scope)
+        ctx.fs.files["$REMOTE_DIR/plan.pdf"] = ByteArray(500)
+        ctx.fs.skipDownloadPayload = true
+
+        store.enqueueDownload(CONNECTION_ID, "Lab server", DEVICE_DIR, listOf(
+            RemoteEntry(name = "plan.pdf", path = "$REMOTE_DIR/plan.pdf", isDirectory = false, sizeBytes = 500L),
+        ))
+
+        ctx.settle()
+
+        val job = ctx.job(store, "g1-1")
+        assertEquals(TransferStatus.Failed, job.status)
+        assertTrue(ctx.local.discarded.contains("$DEVICE_DIR/plan.pdf"))
+    }
+
+    @Test
+    fun `an upload whose transport writes no bytes fails and removes the committed target`() = transfer() { ctx, scope ->
+        val store = ctx.store(scope)
+        ctx.local.contents["file://notes.txt"] = ByteArray(500)
+        ctx.fs.addDir(REMOTE_DIR)
+        ctx.fs.skipUploadPayload = true
+
+        store.enqueueUpload(CONNECTION_ID, "Lab server", REMOTE_DIR, listOf(
+            LocalItem(uri = "file://notes.txt", name = "notes.txt", sizeBytes = 500L),
+        ))
+
+        ctx.settle()
+
+        val job = ctx.job(store, "g1-1")
+        assertEquals(TransferStatus.Failed, job.status)
+        assertTrue(ctx.fs.deleted.contains("$REMOTE_DIR/notes.txt"))
+        assertTrue(!ctx.fs.uploads.containsKey("$REMOTE_DIR/notes.txt"))
+    }
+
+    @Test
+    fun `an upload whose remote stat disagrees fails and removes the bad destination`() = transfer() { ctx, scope ->
+        val store = ctx.store(scope)
+        ctx.local.contents["file://notes.txt"] = ByteArray(500)
+        ctx.fs.addDir(REMOTE_DIR)
+        ctx.fs.sizeOverrides["$REMOTE_DIR/notes.txt"] = 499L
+
+        store.enqueueUpload(CONNECTION_ID, "Lab server", REMOTE_DIR, listOf(
+            LocalItem(uri = "file://notes.txt", name = "notes.txt", sizeBytes = 500L),
+        ))
+
+        ctx.settle()
+
+        val job = ctx.job(store, "g1-1")
+        assertEquals(TransferStatus.Failed, job.status)
+        assertTrue(ctx.fs.deleted.contains("$REMOTE_DIR/notes.txt"))
+    }
+
+    @Test
+    fun `an unknown-size download without a remote stat fails closed`() = transfer() { ctx, scope ->
+        val store = ctx.store(scope)
+        ctx.fs.files["$REMOTE_DIR/empty.bin"] = ByteArray(0)
+        ctx.fs.hideRemoteSize = true
+
+        store.enqueueDownload(CONNECTION_ID, "Lab server", DEVICE_DIR, listOf(
+            RemoteEntry(name = "empty.bin", path = "$REMOTE_DIR/empty.bin", isDirectory = false, sizeBytes = 0L),
+        ))
+
+        ctx.settle()
+
+        val job = ctx.job(store, "g1-1")
+        assertEquals(TransferStatus.Failed, job.status)
+        assertEquals("", job.localUri)
+        assertTrue(ctx.local.discarded.contains("$DEVICE_DIR/empty.bin"))
+    }
+
+    @Test
+    fun `a stale listing size is replaced by the fresh remote stat`() = transfer() { ctx, scope ->
+        val store = ctx.store(scope)
+        // Listing said 500, the file is now 700 bytes; fresh stat must win.
+        ctx.fs.files["$REMOTE_DIR/plan.pdf"] = ByteArray(700) { 9 }
+
+        store.enqueueDownload(CONNECTION_ID, "Lab server", DEVICE_DIR, listOf(
+            RemoteEntry(name = "plan.pdf", path = "$REMOTE_DIR/plan.pdf", isDirectory = false, sizeBytes = 500L),
+        ))
+
+        ctx.settle()
+
+        val job = ctx.job(store, "g1-1")
+        assertEquals(TransferStatus.Completed, job.status)
+        assertEquals(700L, job.totalBytes)
+        assertEquals(700L, job.transferredBytes)
+        assertEquals(700, ctx.local.written.getValue("$DEVICE_DIR/plan.pdf").size())
     }
 
     // --- progress -------------------------------------------------------------

@@ -210,14 +210,14 @@ class AgentStreamDeathTest {
         // The server's output is what the tunnel drops; every long-lived channel
         // must advertise the small max packet size before it connects.
         assertEquals(
-            5,
+            4,
             Regex("setLocalPacketSize\\(VPN_SAFE_PACKET_SIZE\\)").findAll(ssh).count(),
-            "exec, input-exec, openExecChannel, shell and SFTP all need the bound",
+            "runExec (exec and execWithInput share it), openExecChannel, shell and SFTP all need the bound",
         )
         assertEquals(
-            3,
+            2,
             Regex("setLocalWindowSizeMax\\(VPN_SAFE_WINDOW_SIZE\\)").findAll(ssh).count(),
-            "exec, input-exec and openExecChannel must not queue packets TCP can coalesce",
+            "runExec (exec and execWithInput share it) and openExecChannel must not queue packets TCP can coalesce",
         )
     }
 }

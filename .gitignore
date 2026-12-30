@@ -69,6 +69,7 @@ PLAY_STORE_POLICY_REVIEW.md
 ADVERSARIAL_REVIEW.md
 review.md
 review-*.md
+plan*.md
 
 # Unredacted screenshots. The captures in `screenshots/` are what the README (and a
 # future Play listing) publish: LAN addresses, user@host lines, the pinned host-key

@@ -52,6 +52,14 @@ object ExportCrypto {
      */
     const val ITERATIONS = 600_000
 
+    /**
+     * The fixed historical floor for envelopes read from disk. It is deliberately
+     * a literal, not an alias to [ITERATIONS]: raising the production KDF cost in
+     * the future must not make already-exported 600k files unreadable.
+     */
+    const val MIN_IMPORT_ITERATIONS = 600_000
+    const val MAX_IMPORT_ITERATIONS = 2_000_000
+
     private const val KEY_BITS = 256
     private const val SALT_BYTES = 16
     private const val IV_BYTES = 12
@@ -67,7 +75,9 @@ object ExportCrypto {
      */
     fun seal(documentJson: String, passphrase: CharArray, iterations: Int = ITERATIONS): String {
         require(passphrase.isNotEmpty()) { "an export passphrase cannot be empty" }
-        require(iterations > 0) { "iterations must be positive" }
+        require(iterations in MIN_IMPORT_ITERATIONS..MAX_IMPORT_ITERATIONS) {
+            "iterations must be in $MIN_IMPORT_ITERATIONS..$MAX_IMPORT_ITERATIONS"
+        }
 
         val salt = ByteArray(SALT_BYTES).also { random.nextBytes(it) }
         val iv = ByteArray(IV_BYTES).also { random.nextBytes(it) }
@@ -96,13 +106,16 @@ object ExportCrypto {
      * file was tampered with - GCM cannot tell those apart, and neither can
      * the user, so they are deliberately one error.
      */
-    fun open(envelopeJson: String, passphrase: CharArray, expectedFormat: String = ConnectionExportFormat.FORMAT_ID): String {
+    fun open(envelopeJson: String, passphrase: CharArray): String {
+        if (ExportJsonGuard.exceedsDepth(envelopeJson)) throw ExportDecryptException()
         val envelope = try {
             JSONObject(envelopeJson)
+        } catch (e: StackOverflowError) {
+            throw ExportDecryptException(e)
         } catch (e: Exception) {
             throw ExportDecryptException(e)
         }
-        requireFormat(envelope, expectedFormat)
+        requireFormat(envelope)
         if (!envelope.optBoolean("encrypted", false)) {
             // Not an envelope at all: hand a plain document back untouched so
             // callers can treat "open" as "read", whichever kind they got.
@@ -117,7 +130,11 @@ object ExportCrypto {
         // A damaged or foreign envelope is one user-facing failure (wrong
         // passphrase or damaged file), so every structural problem here is an
         // ExportDecryptException, never a raw require().
-        if (iterations <= 0) throw ExportDecryptException()
+        // Cap iterations and require the exact salt/IV sizes seal() emits: an
+        // untrusted file with iterations = Int.MAX_VALUE would otherwise burn
+        // CPU for hours in deriveKey before failing.
+        if (iterations !in MIN_IMPORT_ITERATIONS..MAX_IMPORT_ITERATIONS) throw ExportDecryptException()
+        if (salt.size != SALT_BYTES || iv.size != IV_BYTES) throw ExportDecryptException()
         if (envelope.optString("kdf") != KDF) throw ExportDecryptException()
         if (envelope.optString("cipher") != CIPHER) throw ExportDecryptException()
 
@@ -131,8 +148,8 @@ object ExportCrypto {
         }
     }
 
-    private fun requireFormat(envelope: JSONObject, expectedFormat: String) {
-        if (envelope.optString("format") != expectedFormat) {
+    private fun requireFormat(envelope: JSONObject) {
+        if (envelope.optString("format") != ConnectionExportFormat.FORMAT_ID) {
             throw ExportDecryptException()
         }
         val version = envelope.optInt("version", -1)

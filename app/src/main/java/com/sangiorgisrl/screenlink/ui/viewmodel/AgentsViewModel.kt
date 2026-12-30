@@ -17,6 +17,8 @@ import com.sangiorgisrl.screenlink.agent.AgentSessionTitles
 import com.sangiorgisrl.screenlink.agent.AgentStreamDeath
 import com.sangiorgisrl.screenlink.agent.AgentThinkingEffort
 import com.sangiorgisrl.screenlink.agent.CodexProfiles
+import com.sangiorgisrl.screenlink.agent.OpenCodeInstance
+import com.sangiorgisrl.screenlink.agent.OpenCodeInstanceDiscovery
 import com.sangiorgisrl.screenlink.data.ConnectionEntity
 import com.sangiorgisrl.screenlink.data.SshEndpoint
 import com.sangiorgisrl.screenlink.data.endpoint
@@ -68,7 +70,7 @@ class AgentsViewModel(
         if (e.message == AgentStreamDeath.BROKE_MESSAGE) {
             appContext.getString(R.string.agent_stream_dead)
         } else {
-            errorDetail(e)
+            e.message ?: appContext.getString(R.string.agent_error_unknown)
         }
     private val repository = app.repository
     private val detector = AgentDetector(app.sshClient)
@@ -96,6 +98,12 @@ class AgentsViewModel(
         val permissionMode: AgentPermissionMode = AgentPermissionMode.ASK,
         val thinkingEffort: AgentThinkingEffort = AgentThinkingEffort.DEFAULT,
         val error: UiText? = null,
+        /** OpenCode servers found on the host by [discoverOpenCodeInstances]. */
+        val instances: List<OpenCodeInstance> = emptyList(),
+        val discoveringInstances: Boolean = false,
+        /** True once the current connection's first discovery scan has settled. */
+        val instancesLoaded: Boolean = false,
+        val instancesError: UiText? = null,
     )
 
     /**
@@ -130,6 +138,8 @@ class AgentsViewModel(
     private var detectJob: Job? = null
     private val detectMutex = Mutex()
     private var detectGeneration = 0
+    private var discoveryJob: Job? = null
+    private var discoveryGeneration = 0
     private var startInFlight = false
     private val browse = BrowseSession(
         open = { ensureBrowseTransport() },
@@ -178,12 +188,20 @@ class AgentsViewModel(
 
     fun selectConnection(id: Long) {
         if (_state.value.connectionId == id) return
+        // Invalidate and cancel the previous host's OpenCode scan too: a late
+        // result must not display A's servers under B or wedge the spinner.
+        discoveryJob?.cancel()
+        discoveryGeneration++
         _state.update {
             it.copy(
                 connectionId = id,
                 availability = emptyMap(),
                 error = null,
                 folders = FolderPicker.Hidden,
+                instances = emptyList(),
+                discoveringInstances = false,
+                instancesLoaded = false,
+                instancesError = null,
                 // A remembered model belongs to the connection being left, so it
                 // goes with it; one the user typed themselves stays on screen.
                 model = if (it.modelEdited) it.model else "",
@@ -500,6 +518,146 @@ class AgentsViewModel(
                         )
                     )
                 }
+            } finally {
+                startInFlight = false
+            }
+        }
+    }
+
+    /**
+     * Scan the host for every running OpenCode server and probe each one's
+     * session list. Best-effort like [detect]: a host without `ps`/`ss` or a
+     * server that refuses the probe still reports what was found.
+     */
+    fun discoverOpenCodeInstances() {
+        val connectionId = _state.value.connectionId
+        if (connectionId <= 0L) return
+        discoveryJob?.cancel()
+        discoveryGeneration++
+        val generation = discoveryGeneration
+        discoveryJob = viewModelScope.launch {
+            _state.update {
+                it.copy(
+                    discoveringInstances = true,
+                    instancesLoaded = false,
+                    instances = emptyList(),
+                    instancesError = null,
+                )
+            }
+            var opened: com.jcraft.jsch.Session? = null
+            try {
+                val connection = repository.getSshConnection(connectionId)
+                    ?: throw AgentMissingConnection()
+                val keys = repository.getSshKeysForConnection(connectionId)
+                val session = app.sshConnector.connect(connection, keys)
+                opened = session
+                val instances = withContext(Dispatchers.IO) {
+                    OpenCodeInstanceDiscovery(app.sshClient).discover(session)
+                }
+                if (generation == discoveryGeneration && _state.value.connectionId == connectionId) {
+                    _state.update {
+                        it.copy(
+                            discoveringInstances = false,
+                            instancesLoaded = true,
+                            instances = instances,
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (generation == discoveryGeneration &&
+                    _state.value.connectionId == connectionId
+                ) {
+                    _state.update {
+                        it.copy(
+                            discoveringInstances = false,
+                            instancesLoaded = true,
+                            instances = emptyList(),
+                            instancesError = if (e is AgentMissingConnection) {
+                                UiText.Resource(R.string.agent_error_connection_missing)
+                            } else {
+                                UiText.Resource(
+                                    R.string.agent_error_detect,
+                                    friendlySshError(e),
+                                )
+                            },
+                        )
+                    }
+                }
+            } finally {
+                runCatching { opened?.disconnect() }
+            }
+        }
+    }
+
+    /**
+     * Create a session attached to a discovered server: no private server is
+     * started, the existing server is forwarded instead. [remoteSessionId]
+     * opens an existing server session when given, else a new one is minted
+     * on that server by the adapter.
+     */
+    fun attachToInstance(
+        instance: OpenCodeInstance,
+        remoteSessionId: String? = null,
+        onStarted: (String) -> Unit,
+    ) {
+        val state = _state.value
+        val connectionId = state.connectionId
+        if (connectionId <= 0L || instance.port == null) {
+            _messages.trySend(UiText.Resource(R.string.agent_error_connection_missing))
+            return
+        }
+        if (startInFlight) return
+        startInFlight = true
+        viewModelScope.launch {
+            try {
+                val connection = repository.get(connectionId)
+                    ?: throw AgentMissingConnection()
+                val now = System.currentTimeMillis()
+                val session = AgentSession(
+                    id = UUID.randomUUID().toString(),
+                    connectionId = connectionId,
+                    connectionName = connection.displayName.ifBlank { connection.host },
+                    harness = AgentHarness.OPENCODE,
+                    workspace = instance.workspace?.takeIf { it.isNotBlank() }
+                        ?: state.workspace.trim().ifBlank { "~/" },
+                    model = state.model.trim().takeIf { it.isNotEmpty() },
+                    permissionMode = state.permissionMode,
+                    thinkingEffort = state.thinkingEffort,
+                    remoteSessionId = remoteSessionId,
+                    title = AgentSessionTitles.resolve(
+                        custom = state.name,
+                        workspace = instance.workspace.orEmpty(),
+                        fallback = appContext.getString(AgentHarness.OPENCODE.labelRes),
+                    ),
+                    status = AgentSessionStatus.CONNECTING,
+                    createdAt = now,
+                    updatedAt = now,
+                    externalServerPort = instance.port,
+                    externalServerOwnerId = instance.ownerSessionId,
+                )
+                app.agents.create(session)
+                try {
+                    AgentSessionService.start(appContext, session.id)
+                    onStarted(session.id)
+                } catch (e: CancellationException) {
+                    app.appScope.launch {
+                        app.agents.markStatus(session.id, AgentSessionStatus.DISCONNECTED)
+                    }
+                    throw e
+                } catch (e: Exception) {
+                    app.agents.markStatus(session.id, AgentSessionStatus.ERROR, errorDetail(e))
+                    _messages.trySend(
+                        UiText.Resource(R.string.agent_error_start, uiArg(errorDetail(e)))
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _messages.trySend(
+                    UiText.Resource(R.string.agent_error_start, uiArg(errorDetail(e)))
+                )
             } finally {
                 startInFlight = false
             }

@@ -245,7 +245,12 @@ class SlashCommandsTest {
 
         // An alias is the same command: hiding "compact" has to hide "/summarize" too,
         // or the popup advertises the refused route under its other name.
-        assertTrue(SlashCommands.autocomplete(AgentHarness.OPENCODE, "/su", setOf("compact")).isEmpty())
+        // ...but the prefix also matches /subagents, which stays offered.
+        assertEquals(
+            listOf("subagents"),
+            SlashCommands.autocomplete(AgentHarness.OPENCODE, "/su", setOf("compact"))
+                .map { it.name },
+        )
         assertTrue(
             SlashCommands.autocomplete(AgentHarness.OPENCODE, "/", setOf("share", "unshare"))
                 .none { it.name == "share" || it.name == "unshare" },
@@ -301,6 +306,33 @@ class SlashCommandsTest {
         assertEquals("background", SlashCommands.resolve(AgentHarness.CLAUDE, "bg")?.name)
         // Not advertised in the popup, but typing it still explains itself.
         assertTrue(SlashCommands.autocomplete(AgentHarness.CLAUDE, "/ba").isEmpty())
+    }
+
+    @Test
+    fun `subagents lists child sessions on every harness that can answer`() {
+        // OpenCode reads its job list, Codex lists descendant threads, and
+        // Claude enumerates the transcripts on the host. Antigravity's
+        // stream has no child-session list, so it is refused, not promised.
+        for (harness in AgentHarness.entries) {
+            val expected = if (harness == AgentHarness.ANTIGRAVITY) {
+                SlashAction.UNSUPPORTED
+            } else {
+                SlashAction.REMOTE
+            }
+            assertEquals(
+                expected,
+                SlashCommands.resolve(harness, "subagents")?.action,
+                harness.id,
+            )
+        }
+        assertEquals("subagents", SlashCommands.resolve(AgentHarness.OPENCODE, "children")?.name)
+        assertEquals("subagents", SlashCommands.resolve(AgentHarness.CODEX, "children")?.name)
+        // Offered in the popup: the whole point is to ask on demand rather
+        // than wait for the background card to refresh itself.
+        assertTrue(
+            SlashCommands.autocomplete(AgentHarness.OPENCODE, "/sub")
+                .any { it.name == "subagents" }
+        )
     }
 
     @Test

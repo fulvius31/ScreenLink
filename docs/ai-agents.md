@@ -7,6 +7,17 @@ permission-prompt channel) and **OpenCode** (`opencode serve` on the remote loop
 through an SSH local port forward). The app never opens a PTY or scrapes a terminal for an
 agent.
 
+## Discovering OpenCode servers
+
+The New session screen scans the host over SSH for every running `opencode serve`/`web`
+process (its port from `ss`, its workspace from `/proc/<pid>/cwd`) and probes each one
+through a temporary forward for its API version and session list. ScreenLink's own
+detached servers are recognised by their recorded port/password files and attach with
+those; a user-started server attaches when it answers without a password, and is
+marked password-protected when it answers 401. Attaching forwards the existing server
+instead of starting a private one — terminating the local session only detaches,
+never kills an external server.
+
 ## How it works
 
 The harnesses stream into a native Compose transcript: messages,
@@ -55,7 +66,9 @@ and ScreenLink shows them - a **Background work** card listing each job with its
 and command, background shells appearing as their own live rows (they are reported outside
 the tool call, on `session.shell.started/ended`), a running tool's `tool.progress` metadata
 instead of silence, and the inbox events by which a background result reaches the agent.
-`/jobs` re-reads the list, `/background` moves the blocking tools into background observation,
+`/jobs` re-reads the list, `/subagents` shows only the child sessions the parent
+spawned, read from the session list by `parentID` rather than the experimental job list
+(each openable as its own session), `/background` moves the blocking tools into background observation. On Codex, `/subagents` lists descendant threads and opening one resumes it as a live session with its persisted history loaded; on Claude Code it enumerates the sub-agent transcripts under the parent session on the host, and opening one shows a read-only transcript, since a Claude sub-agent has no resumable live process.
 and a running job can be cancelled from the card. A child session's text is never merged into
 the answer you are reading: every event is attributed to the session that owns it. The job
 list route is marked *experimental* by OpenCode, so a server that has no such route says so

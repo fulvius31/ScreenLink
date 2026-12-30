@@ -103,7 +103,15 @@ class SshConnectorTest {
         }
     }
 
-    private val pins = mutableListOf<Pair<Long, String>>()
+    private data class Pin(
+        val id: Long,
+        val host: String,
+        val port: Int,
+        val expectedPrior: String?,
+        val fingerprint: String,
+    )
+
+    private val pins = mutableListOf<Pin>()
 
     private fun connector(
         gateway: SshGateway,
@@ -111,9 +119,9 @@ class SshConnectorTest {
         confirmWindowMs: Long = SshConnector.CONFIRM_WINDOW_MS,
     ) = SshConnector(
         ssh = gateway,
-        rebindFingerprint = { id, fingerprint ->
+        rebindFingerprint = { id, host, port, expectedPrior, fingerprint ->
             trace += "pin"
-            pins += id to fingerprint
+            pins += Pin(id, host, port, expectedPrior, fingerprint)
         },
         confirmation = confirmation,
         confirmWindowMs = confirmWindowMs,
@@ -163,7 +171,11 @@ class SshConnectorTest {
         // enforced during the credential-bearing handshake, then persisted only
         // after that handshake succeeds.
         assertEquals(listOf("probe", "ask", "connect", "fingerprint", "pin"), trace)
-        assertEquals(listOf(42L to "SHA256:PROBED"), pins)
+        assertEquals(
+            listOf(Pin(42L, "host.example", 22, null, "SHA256:PROBED")),
+            pins,
+            "a first-contact pin records the verified endpoint and expects no prior pin",
+        )
         assertEquals("SHA256:PROBED", gateway.connectSaw?.serverFingerprint, "the real handshake must be checked against the confirmed key")
         assertEquals(keys, gateway.connectSawKeys)
     }
@@ -284,7 +296,11 @@ class SshConnectorTest {
         connector(gateway, confirmation).connect(connection("LEGACY:AAA"), keys)
 
         assertEquals(listOf("connect", "fingerprint", "pin"), trace)
-        assertEquals(listOf(42L to "SHA256:AAA"), pins, "the pin is upgraded to the standard format")
+        assertEquals(
+            listOf(Pin(42L, "host.example", 22, "LEGACY:AAA", "SHA256:AAA")),
+            pins,
+            "the legacy pin is conditionally upgraded to the standard format",
+        )
     }
 
     @Test

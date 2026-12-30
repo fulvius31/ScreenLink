@@ -48,7 +48,7 @@ JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 ./gradlew \
   :app:testDebugUnitTest :app:lint :app:assembleRelease :app:assembleDebug
 ```
 
-The normal gate runs 1412 JVM tests and skips 10 opt-in E2E tests unless the E2E environment is
+The normal gate runs 1516 JVM tests and skips 10 opt-in E2E tests unless the E2E environment is
 configured. Keep the README badge and the test-count line in `docs/building.md` in sync if the
 count changes.
 
@@ -403,9 +403,10 @@ result onto text styles.
 - A start that fails before the harness speaks produces no harness events, so `AgentRunner` writes
   the failure into the transcript itself: without that row the chat is empty and the only trace is
   one line under the status chip.
-- Transcripts rotate at 8 MB, cap events at 120k characters, cap the rendered timeline at
-  4000 entries and keep a 1M-character ordinary-transcript budget. Pending approvals are
-  preserved within those bounds.
+- Transcripts rotate at 8 MB, cap events at 120k characters, cap the live rendered timeline
+  at 4000 entries and keep a 1M-character ordinary-transcript budget. Pending approvals are
+  preserved within those bounds. Older rows are not lost: they stay in the JSONL log and are
+  paged back in on demand through `AgentTimelinePager.pageBefore` / `AgentSessionStore.olderTimelinePage`.
 - Do not reduce these caps without a deliberate memory-safety rationale and tests.
 
 ### Finished-turn notifications
@@ -904,7 +905,7 @@ a terminal result; the E2E suite does not require successful model authenticatio
 
 On 2026-12-10:
 
-- 1412 JVM tests, 0 failures, 10 skipped opt-in E2E tests.
+- 1516 JVM tests, 0 failures, 10 skipped opt-in E2E tests.
 - Lint: 0 errors, 3 pre-existing `PluralsCandidate` advisories in `strings.xml` (no new advisories).
 - Debug and release APKs built.
 - The network-follow fix (Wi-Fi/5G and VPN handovers) is covered by `NetworkPathTest`,

@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 
@@ -87,9 +88,6 @@ class TerminalViewModel(
         LiveTerminalStore.setActive(id)
     }
 
-    /** True while at least one tab has a live (or connecting) SSH session. */
-    fun anyLive(): Boolean = LiveTerminalStore.tabs.value.any { it.state.isLive }
-
     // --- launcher -------------------------------------------------------------
 
     fun pickConnection(id: Long) {
@@ -100,10 +98,17 @@ class TerminalViewModel(
         _launcher.update { it.copy(half = half) }
     }
 
-    /** The picked server, for the panel's labels (null = none picked yet). */
-    fun pickedConnection(): ConnectionEntity? =
-        _launcher.value.connectionId.takeIf { it > 0L }
-            ?.let { id -> connections.value.firstOrNull { it.id == id } }
+    /**
+     * The picked server, derived reactively from the launcher and the
+     * connection list. A plain method reading `.value` would only refresh on
+     * the caller's own recomposition; exposing it as state guarantees the
+     * picker label and the probe follow every selection.
+     */
+    val pickedConnection: StateFlow<ConnectionEntity?> =
+        combine(connections, _launcher) { list, launcher ->
+            launcher.connectionId.takeIf { it > 0L }
+                ?.let { id -> list.firstOrNull { it.id == id } }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     /** True while the Screen half is open on a real server, i.e. worth a tunnel. */
     fun probeWanted(): Boolean =

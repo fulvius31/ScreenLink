@@ -45,7 +45,6 @@ class KeyFormViewModel internal constructor(
         val privateKey: String = "",
         val passphrase: String = "",
         val publicKey: String = "",
-        val showKey: Boolean = false,
         val showPassphrase: Boolean = false,
         val isLoading: Boolean = false,
         val error: UiText? = null,
@@ -63,7 +62,7 @@ class KeyFormViewModel internal constructor(
         /** The PEM and its passphrase must never be printed by a debugger or log. */
         override fun toString(): String =
             "KeyFormState(name=$name, privateKey=<redacted>, passphrase=<redacted>, " +
-                "publicKey=$publicKey, showKey=$showKey, showPassphrase=$showPassphrase, " +
+                "publicKey=$publicKey, showPassphrase=$showPassphrase, " +
                 "isLoading=$isLoading, error=$error, generating=$generating, " +
                 "generatedPublicKey=${generatedPublicKey != null}, " +
                 "confirmOverwrite=$confirmOverwrite)"
@@ -116,7 +115,6 @@ class KeyFormViewModel internal constructor(
     }
     fun updatePassphrase(value: String) = _state.update { it.copy(passphrase = value) }
     fun updatePublicKey(value: String) = _state.update { it.copy(publicKey = value) }
-    fun toggleKeyVisibility() = _state.update { it.copy(showKey = !it.showKey) }
     fun togglePassphraseVisibility() = _state.update { it.copy(showPassphrase = !it.showPassphrase) }
 
     /**

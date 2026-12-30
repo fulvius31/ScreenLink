@@ -35,6 +35,12 @@ enum class AgentHarness(
         binary = "opencode",
         labelRes = R.string.agent_opencode,
         descriptionRes = R.string.agent_opencode_desc,
+    ),
+    ANTIGRAVITY(
+        id = "antigravity",
+        binary = "agy",
+        labelRes = R.string.agent_antigravity,
+        descriptionRes = R.string.agent_antigravity_desc,
     );
 
     companion object {
@@ -188,9 +194,40 @@ data class AgentSession(
      * forwarded to the harness at launch and on the mid-session switch.
      */
     val thinkingEffort: AgentThinkingEffort = AgentThinkingEffort.DEFAULT,
+    /**
+     * The local id of the parent session this one was spawned from, when it is
+     * a sub-agent's child session (OpenCode child sessions today). Null for a
+     * session the user started directly. The child is a full session of its own:
+     * it attaches to the same harness with its own remote id and transcript.
+     */
+    val parentSessionId: String? = null,
+    /**
+     * The parent session's *remote* (harness-side) id, when the parent had
+     * one. Claude sub-agent transcripts live under a directory named by the
+     * parent's remote id, so a child needs it to find its file without
+     * scanning every project on the host.
+     */
+    val parentRemoteSessionId: String? = null,
+    /**
+     * A session whose transcript can be read but never written: a Claude
+     * sub-agent, which exists only as a JSONL file on the host and has no
+     * resumable live process. The chat renders its history and nothing else.
+     */
+    val readOnly: Boolean = false,
+    /**
+     * Remote loopback port of an already-running OpenCode server this session
+     * attaches to (discovered via SSH), instead of starting its own server.
+     * Null for sessions that start their own server. The password is never
+     * stored here: app-owned servers re-read it from their screen directory,
+     * and external servers are expected to be passwordless.
+     */
+    val externalServerPort: Int? = null,
+    /** Local id of the app-owned session whose screen runs [externalServerPort]. */
+    val externalServerOwnerId: String? = null,
 ) {
     val isLive: Boolean get() = status.isLive
     val isWorking: Boolean get() = status.isWorking
+    val isSubagent: Boolean get() = parentSessionId != null
 }
 
 /** Whether a server request is a permission decision, a structured question, or an OpenCode form. */
@@ -237,9 +274,18 @@ data class AgentBackgroundJob(
     val childSessionId: String? = null,
     val startedAt: Long? = null,
     val completedAt: Long? = null,
+    /**
+     * False for rows built from the session list rather than the job list:
+     * their [id] is a child session id, and there is no background job to
+     * cancel. The UI must not offer Cancel for them.
+     */
+    val cancellable: Boolean = true,
 ) {
     /** Still going, so the row gets a spinner and a Cancel action. */
     val isRunning: Boolean get() = status == "running"
+
+    /** True when this job's work can be opened as its own session. */
+    val opensChildSession: Boolean get() = kind == "subagent" && !childSessionId.isNullOrBlank()
 
     /**
      * The kind as a word the user knows. Unknown kinds keep the generic label
@@ -431,6 +477,10 @@ enum class AgentStatusKind(@StringRes val textRes: Int) {
     OPENCODE_JOBS_UNSUPPORTED(R.string.agent_status_opencode_jobs_unsupported),
     /** /jobs asked, and the harness answered "nothing is running". */
     SLASH_JOBS_NONE(R.string.agent_slash_jobs_none),
+    /** /subagents asked, and the harness answered "no child sessions". */
+    SLASH_SUBAGENTS_NONE(R.string.agent_slash_subagents_none),
+    /** /subagents asked, and the harness answered with this many child sessions. */
+    SLASH_SUBAGENTS_COUNT(R.string.agent_slash_subagents_count),
     APPROVAL_RESOLVED(R.string.agent_approval_resolved),
     APPROVAL_CLEARED(R.string.agent_approval_cleared),
     PROCESS_ENDED(R.string.agent_status_process_ended),
@@ -488,16 +538,6 @@ data class AgentUsage(
         }
 }
 
-/** Tool-call presentation metadata. */
-data class AgentToolInfo(
-    val id: String,
-    val name: String,
-    val input: String? = null,
-    val output: String? = null,
-    val status: String = "running",
-    val exitCode: Int? = null,
-)
-
 /**
  * The normalized event stream every adapter produces. UI and persistence know
  * only this type, so adding a harness does not add branches to the timeline.
@@ -510,6 +550,19 @@ sealed interface AgentEvent {
         override val eventId: String = newId(),
         override val at: Long = System.currentTimeMillis(),
         val text: String,
+        /**
+         * True when this prompt came from the harness's history read rather
+         * than from the composer: a child session's past prompts are recovered
+         * this way, and a re-read must not append the same prompt twice.
+         */
+        val history: Boolean = false,
+        /**
+         * True when [history] comes from a full historical replay (a child
+         * transcript or a paginated log replay) rather than a single reconnect
+         * snapshot. Full-history rows dedupe only by event id, never by text, so
+         * two distinct repeated answers are both kept.
+         */
+        val fullHistory: Boolean = false,
     ) : AgentEvent
 
     data class AssistantDelta(
@@ -536,6 +589,8 @@ sealed interface AgentEvent {
          * that failed while the connection was down).
          */
         val history: Boolean = false,
+        /** See [UserMessage.fullHistory]. */
+        val fullHistory: Boolean = false,
     ) : AgentEvent
 
     data class ReasoningDelta(
@@ -548,6 +603,10 @@ sealed interface AgentEvent {
         override val eventId: String = newId(),
         override val at: Long = System.currentTimeMillis(),
         val text: String,
+        /** True when this reasoning row came from a full historical replay. */
+        val history: Boolean = false,
+        /** See [UserMessage.fullHistory]. */
+        val fullHistory: Boolean = false,
     ) : AgentEvent
 
     data class ToolStarted(
@@ -627,13 +686,17 @@ sealed interface AgentEvent {
 
     /**
      * The session's background jobs, read from the harness when the transcript needs
-     * to say what is still running. It is a snapshot row, not a turn: it replaces the
-     * previous one instead of appending, and it must not move the session status.
+     * to say what is still running. It is a snapshot row, not a turn: by default it
+     * replaces the previous one instead of appending, and it must not move the
+     * session status. A command the user just asked (`/subagents`) passes
+     * `replace = false` so its answer lands under the command instead of
+     * silently rewriting a card from earlier in the transcript.
      */
     data class BackgroundJobs(
         override val eventId: String = newId(),
         override val at: Long = System.currentTimeMillis(),
         val jobs: List<AgentBackgroundJob>,
+        val replace: Boolean = true,
     ) : AgentEvent
 
     /**

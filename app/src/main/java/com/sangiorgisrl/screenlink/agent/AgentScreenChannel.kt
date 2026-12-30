@@ -100,10 +100,6 @@ class AgentScreenChannel(
         }
     }
 
-    /** Recent harness stderr, used to explain a process that died at once. */
-    fun logTail(): String =
-        run("agentLogTail") { AgentCommandBuilder.agentLogTail(agentSessionId) }.trim()
-
     /**
      * Launch a detached process that needs no stdio pipes (the OpenCode HTTP
      * server). Reuses the same kill/status bookkeeping as [start].

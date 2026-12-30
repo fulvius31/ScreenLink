@@ -1,5 +1,6 @@
 package com.sangiorgisrl.screenlink.ui.screens
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -12,23 +13,29 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Clear
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.SearchOff
 import androidx.compose.material.icons.outlined.SmartToy
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -46,6 +53,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,7 +72,10 @@ import com.sangiorgisrl.screenlink.agent.AgentSessionStatus
 import com.sangiorgisrl.screenlink.agent.AgentSessionTitles
 import com.sangiorgisrl.screenlink.i18n.resolve
 import com.sangiorgisrl.screenlink.ui.adaptive.AdaptiveContent
-import com.sangiorgisrl.screenlink.ui.theme.statusColors
+import com.sangiorgisrl.screenlink.ui.AgentSessionFilter
+import com.sangiorgisrl.screenlink.ui.filterAgentSessions
+import com.sangiorgisrl.screenlink.ui.groupAgentSessions
+import com.sangiorgisrl.screenlink.ui.theme.agentStatusColor
 import com.sangiorgisrl.screenlink.ui.viewmodel.AgentsViewModel
 import java.text.DateFormat
 import java.util.Date
@@ -97,11 +108,29 @@ fun AgentsScreen(
     val locale: Locale = LocalConfiguration.current.locales[0] ?: Locale.getDefault()
     var sessionToDelete by remember { mutableStateOf<AgentSession?>(null) }
     var sessionToRename by remember { mutableStateOf<AgentSession?>(null) }
+    // Saveable: a rotation must not throw away a search the user just typed.
+    var query by rememberSaveable { mutableStateOf("") }
+    var statusFilter by rememberSaveable { mutableStateOf<AgentSessionStatus?>(null) }
+    var machineFilter by rememberSaveable { mutableStateOf<String?>(null) }
+    val filter = AgentSessionFilter(query, statusFilter, machineFilter)
+    val machines = remember(sessions) {
+        sessions.map { it.connectionName }.distinct().sorted()
+    }
+    val listState = rememberLazyListState()
 
     LaunchedEffect(Unit) {
         for (message in viewModel.messages) {
             snackbarHostState.showSnackbar(message.resolve(resources))
         }
+    }
+    // Search/filter first, then nest: a match keeps its ancestors so a
+    // sub-agent found by name still sits under its parent.
+    val filtered = remember(sessions, filter) { filterAgentSessions(sessions, filter) }
+    val groupedRows = remember(filtered) { groupAgentSessions(filtered) }
+    // A new search/filter starts at the top of its results; keeping the old
+    // offset on a shorter list leaves the first match scrolled off-screen.
+    LaunchedEffect(filter) {
+        if (groupedRows.isNotEmpty()) listState.scrollToItem(0)
     }
 
     Scaffold(
@@ -138,29 +167,68 @@ fun AgentsScreen(
         containerColor = MaterialTheme.colorScheme.background,
     ) { padding ->
         AdaptiveContent(modifier = Modifier.padding(padding)) { _, contentModifier ->
-            LazyColumn(
-                modifier = contentModifier,
-                // Bottom room for the floating start button, which would otherwise
-                // cover the newest session - the one row the user is looking for.
-                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 96.dp),
+            Column(
+                modifier = contentModifier.padding(start = 20.dp, end = 20.dp, top = 20.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                if (connections.isEmpty()) {
-                    item(key = "no-connections") {
-                        AddFirstConnectionCard(onAddConnection = onAddConnection)
-                    }
-                } else if (sessions.isEmpty()) {
-                    item(key = "no-sessions") { NoSessionsCard() }
-                } else {
-                    items(sessions, key = { it.id }) { session ->
-                        SessionRow(
-                            session = session,
-                            locale = locale,
-                            onOpen = { onOpenSession(session.id) },
-                            onReconnect = { viewModel.reconnect(session.id) },
-                            onRename = { sessionToRename = session },
-                            onDelete = { sessionToDelete = session },
-                        )
+                // Search and filters are only meaningful once sessions exist:
+                // on the first-run cards they would just be dead controls.
+                if (connections.isNotEmpty() && sessions.isNotEmpty()) {
+                    SessionSearchField(
+                        query = query,
+                        onQueryChange = { query = it },
+                    )
+                    FilterChipRow(
+                        label = stringResource(R.string.agent_filter_status),
+                        options = AgentSessionStatus.entries,
+                        selected = statusFilter,
+                        labelFor = { stringResource(it.labelRes) },
+                        onSelected = { statusFilter = it },
+                    )
+                    FilterChipRow(
+                        label = stringResource(R.string.agent_filter_machine),
+                        options = machines,
+                        selected = machineFilter,
+                        labelFor = { it },
+                        onSelected = { machineFilter = it },
+                    )
+                }
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.weight(1f),
+                    // Bottom room for the floating start button, which would otherwise
+                    // cover the newest session - the one row the user is looking for.
+                    contentPadding = PaddingValues(bottom = 96.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    if (connections.isEmpty()) {
+                        item(key = "no-connections") {
+                            AddFirstConnectionCard(onAddConnection = onAddConnection)
+                        }
+                    } else if (sessions.isEmpty()) {
+                        item(key = "no-sessions") { NoSessionsCard() }
+                    } else if (groupedRows.isEmpty()) {
+                        item(key = "no-matches") {
+                            NoMatchesCard(
+                                onClearFilters = {
+                                    query = ""
+                                    statusFilter = null
+                                    machineFilter = null
+                                },
+                            )
+                        }
+                    } else {
+                        items(groupedRows, key = { it.session.id }) { row ->
+                            SessionRow(
+                                session = row.session,
+                                locale = locale,
+                                depth = row.depth,
+                                onOpen = { onOpenSession(row.session.id) },
+                                onReconnect = { viewModel.reconnect(row.session.id) },
+                                onRename = { sessionToRename = row.session },
+                                onDelete = { sessionToDelete = row.session },
+                            )
+                        }
                     }
                 }
             }
@@ -203,6 +271,116 @@ fun AgentsScreen(
                 sessionToRename = null
             },
         )
+    }
+}
+
+/** Search the hub's sessions by title, workspace, server or model. */
+@Composable
+private fun SessionSearchField(
+    query: String,
+    onQueryChange: (String) -> Unit,
+) {
+    OutlinedTextField(
+        value = query,
+        onValueChange = onQueryChange,
+        modifier = Modifier.fillMaxWidth(),
+        label = { Text(stringResource(R.string.agent_search)) },
+        placeholder = { Text(stringResource(R.string.agent_search_hint)) },
+        leadingIcon = {
+            Icon(Icons.Outlined.Search, contentDescription = null)
+        },
+        trailingIcon = {
+            if (query.isNotEmpty()) {
+                IconButton(onClick = { onQueryChange("") }) {
+                    Icon(Icons.Outlined.Clear, contentDescription = stringResource(R.string.action_clear))
+                }
+            }
+        },
+        singleLine = true,
+        shape = MaterialTheme.shapes.large,
+    )
+}
+
+/**
+ * One labelled, horizontally scrolling row of filter chips: an "All" chip
+ * that clears this filter, then one chip per enum value. The selected chip
+ * is filled; tapping the selected chip again clears it. The label above the
+ * row is what tells the two "All" chips apart, for the eye and for TalkBack.
+ */
+@Composable
+private fun <T> FilterChipRow(
+    label: String,
+    options: List<T>,
+    selected: T?,
+    labelFor: @Composable (T) -> String,
+    onSelected: (T?) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            FilterChip(
+                selected = selected == null,
+                onClick = { onSelected(null) },
+                label = { Text(stringResource(R.string.agent_filter_all)) },
+            )
+            options.forEach { option ->
+                FilterChip(
+                    selected = selected == option,
+                    onClick = { onSelected(if (selected == option) null else option) },
+                    label = { Text(labelFor(option)) },
+                )
+            }
+        }
+    }
+}
+
+/** Sessions exist, but the current search/filter combination hides every one. */
+@Composable
+private fun NoMatchesCard(onClearFilters: () -> Unit) {
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        ),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Icon(
+                Icons.Outlined.SearchOff,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(40.dp),
+            )
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = stringResource(R.string.agent_no_matches),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = stringResource(R.string.agent_no_matches_help),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(8.dp))
+            TextButton(onClick = onClearFilters) {
+                Text(stringResource(R.string.action_clear_filters))
+            }
+        }
     }
 }
 
@@ -341,18 +519,13 @@ internal fun AddFirstConnectionCard(onAddConnection: () -> Unit) {
 private fun SessionRow(
     session: AgentSession,
     locale: Locale,
+    depth: Int = 0,
     onOpen: () -> Unit,
     onReconnect: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
 ) {
-    val status = statusColors()
-    val statusColor = when (session.status) {
-        AgentSessionStatus.RUNNING, AgentSessionStatus.CONNECTED -> status.active
-        AgentSessionStatus.CONNECTING, AgentSessionStatus.WAITING_APPROVAL -> status.connecting
-        AgentSessionStatus.ERROR -> MaterialTheme.colorScheme.error
-        else -> status.idle
-    }
+    val statusColor = agentStatusColor(session.status)
     val date = remember(session.updatedAt, locale) {
         DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT, locale)
             .format(Date(session.updatedAt))
@@ -360,7 +533,11 @@ private fun SessionRow(
     Card(
         onClick = onOpen,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
-        modifier = Modifier.fillMaxWidth(),
+        // Each nesting level steps right, so a child reads as belonging to
+        // the card above it without needing a tree widget.
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp * depth),
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -400,6 +577,13 @@ private fun SessionRow(
                         // belonging to the machine the user is already looking at -
                         // and Reconnect reaches that other server.
                         MachineChip(name = session.connectionName)
+                        if (session.isSubagent) {
+                            Text(
+                                text = stringResource(R.string.agent_subagent),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                         Text(
                             text = "${stringResource(session.harness.labelRes)} · $date",
                             style = MaterialTheme.typography.bodySmall,
@@ -417,7 +601,7 @@ private fun SessionRow(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (session.isLive) {
+                if (session.isLive || session.readOnly) {
                     OutlinedButton(onClick = onOpen) {
                         Text(stringResource(R.string.agent_open))
                         Spacer(Modifier.width(4.dp))
@@ -427,7 +611,11 @@ private fun SessionRow(
                             modifier = Modifier.size(18.dp),
                         )
                     }
-                } else {
+                }
+                if (!session.isLive) {
+                    // A dead read-only transcript still needs a way to re-read
+                    // its file: Open only navigates, so Reconnect starts the
+                    // runner that loads the transcript.
                     OutlinedButton(onClick = onReconnect) {
                         Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))

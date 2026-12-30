@@ -626,6 +626,15 @@
     <!-- ================= AI agents (Codex / Claude Code / OpenCode) ================= -->
     <string name="agent_title">AI agents</string>
     <string name="agent_subtitle">Every session on every server, newest first</string>
+    <string name="agent_search">Search sessions</string>
+    <string name="agent_search_hint">Title, workspace, server or model</string>
+    <string name="agent_filter_all">All</string>
+    <string name="agent_filter_status">Status</string>
+    <string name="agent_filter_machine">Machine</string>
+    <string name="action_clear_filters">Clear filters</string>
+    <string name="agent_no_matches">No sessions match</string>
+    <string name="agent_no_matches_help">Try a different search or clear the filters.</string>
+    <string name="action_clear">Clear search</string>
     <string name="agent_connection">Connection</string>
     <string name="agent_choose_connection">Choose a server</string>
     <string name="agent_no_connections">No connections yet</string>
@@ -673,6 +682,8 @@
     <string name="agent_claude_desc">Claude Code print mode with streaming JSON input and output.</string>
     <string name="agent_opencode">OpenCode</string>
     <string name="agent_opencode_desc">OpenCode headless server with an HTTP API and live event stream.</string>
+    <string name="agent_antigravity">Antigravity</string>
+    <string name="agent_antigravity_desc">Google Antigravity CLI (agy) with streaming JSON input and output.</string>
     <string name="agent_start">Start session</string>
     <string name="agent_new_title">New session</string>
     <string name="agent_new_subtitle">Choose the server, then the agent</string>
@@ -687,6 +698,17 @@
     <string name="agent_auth_unknown">Sign-in status unknown</string>
     <string name="agent_server_supported">Headless server available</string>
     <string name="agent_server_unsupported">Headless server unavailable</string>
+    <string name="agent_instances_title">Running OpenCode servers</string>
+    <string name="agent_instances_help">Found on this host over SSH. Attach to one instead of starting a new server.</string>
+    <string name="agent_instances_none">No OpenCode servers are running on this host.</string>
+    <string name="agent_instance_owned">ScreenLink server</string>
+    <string name="agent_instance_external">External server</string>
+    <string name="agent_instance_pid_port">PID %1$d · port %2$d</string>
+    <string name="agent_instance_pid">PID %1$d</string>
+    <string name="agent_instance_no_sessions">No sessions yet</string>
+    <string name="agent_instance_attach_new">New session</string>
+    <string name="agent_instance_not_attachable">Password-protected or unreachable</string>
+    <string name="agent_instances_discovering">Searching for servers…</string>
     <string name="agent_no_sessions">No agent sessions yet</string>
     <string name="agent_no_sessions_help">Use the New session button to start one. Its transcript stays on this device.</string>
     <string name="agent_open">Open</string>
@@ -696,8 +718,8 @@
     <string name="agent_reconnect">Reconnect</string>
     <string name="agent_stop">Stop</string>
     <string name="agent_send">Send</string>
-    <string name="agent_scroll_up">Scroll up</string>
-    <string name="agent_scroll_down">Scroll down</string>
+    <string name="agent_previous_message">Previous message</string>
+    <string name="agent_next_message">Next message</string>
     <string name="agent_prompt_hint">Ask the agent to change something…</string>
     <string name="agent_approval_allow_once">Allow once</string>
     <string name="agent_approval_allow_session">Allow for session</string>
@@ -720,10 +742,10 @@
     <string name="agent_usage" tools:ignore="PluralsCandidate">%1$d input tokens · %2$d output tokens</string>
     <string name="agent_turn_rate">%1$d tok/s</string>
     <string name="agent_streaming_rate">≈ %1$d tok/s</string>
-    <string name="agent_remote_session">Remote session: %1$s</string>
+    <string name="agent_remote_session">Remote session</string>
     <string name="agent_workspace_label">Working directory</string>
     <string name="agent_model_label">Model</string>
-    <string name="agent_connection_label">Server: %1$s</string>
+    <string name="agent_connection_label">Server</string>
     <string name="agent_notification_channel">Agent sessions</string>
     <string name="agent_notification_tap">Tap to open the agent transcript</string>
     <string name="agent_turn_done_title">%1$s finished its turn</string>
@@ -760,6 +782,8 @@
     <string name="agent_last_error">Last error</string>
     <string name="agent_created">Created</string>
     <string name="agent_updated">Updated</string>
+    <string name="agent_last_user_message">Your last message · %1$s</string>
+    <string name="agent_last_agent_message">Agent\'s last message · %1$s</string>
     <string name="agent_error_connection_missing">The SSH connection for this agent was deleted.</string>
     <string name="agent_stream_dead">The agent\'s tunnel into its server on the host died mid-session. Reconnecting now - nothing on the server needs to change.</string>
     <string name="agent_error_workspace">Enter a remote working directory.</string>
@@ -944,8 +968,14 @@
          the turn that started them, and ScreenLink lists them so the user can see
          and stop what is still going on the server. -->
     <string name="agent_cmd_jobs">List the work this session runs in the background</string>
+    <string name="agent_cmd_subagents">List only the sub-agents this session spawned</string>
     <string name="agent_cmd_background">Move the tools blocking this session into the background</string>
     <string name="agent_slash_jobs_none">OpenCode reported no background work for this session</string>
+    <string name="agent_slash_subagents_none">No sub-agent sessions for this session</string>
+    <string name="agent_slash_subagents_count">%1$d sub-agent session(s) for this session</string>
+    <string name="agent_subagents_title">Sub-agents</string>
+    <string name="agent_subagents_refresh">Refresh sub-agents</string>
+    <string name="agent_readonly_notice">This sub-agent session is read-only: its transcript was recorded on the host and cannot be continued here.</string>
     <string name="agent_jobs_title">Background work</string>
     <string name="agent_jobs_empty">Nothing is running in the background</string>
     <string name="agent_jobs_refresh">Ask the harness what is still running</string>
@@ -961,6 +991,12 @@
     <string name="agent_job_status_error">Failed</string>
     <string name="agent_job_status_cancelled">Cancelled</string>
     <string name="agent_job_status_unknown">Unknown state</string>
+    <string name="agent_subagent">Sub-agent session</string>
+    <string name="agent_load_older">Load older messages</string>
+    <string name="agent_loading_older">Loading older messages…</string>
+    <string name="agent_error_older_messages">Could not load older messages: %1$s</string>
+    <string name="agent_open_subagent">Open</string>
+    <string name="agent_error_subagent_open">Could not open the sub-agent session: %1$s</string>
 
     <!-- Appearance, terminal defaults, diagnostics and about. -->
     <string name="settings_appearance_title">Appearance</string>
@@ -1067,6 +1103,7 @@
     <string name="import_failed_version">This export was written by a different version of the app and cannot be imported.</string>
     <string name="import_failed_malformed">The export file is damaged or incomplete.</string>
     <string name="import_failed_read">The file could not be read.</string>
+    <string name="import_failed_too_large">That export file is too large to import.</string>
     <string name="import_preparing">Importing…</string>
     <string name="import_result_summary">Imported %1$s and %2$s.</string>
     <string name="import_result_nothing_new">Nothing new - everything in the file was already saved.</string>

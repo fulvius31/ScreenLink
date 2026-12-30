@@ -190,6 +190,65 @@ class OpenCodeHistoryTest {
     }
 
     @Test
+    fun `the child transcript is oldest-first even when the page is newest-first`() {
+        // v2 pages newest-first; a child session opened for the first time
+        // must still read prompt, answer, prompt, answer.
+        val messages = JSONArray(
+            "[" + listOf(
+                v2Assistant("msg_b", 40, "second answer", completed = 50),
+                v2User("msg_u2", 30, "second prompt"),
+                v2Assistant("msg_a", 20, "first answer", completed = 25),
+                v2User("msg_u1", 10, "first prompt"),
+            ).joinToString(",") + "]",
+        )
+
+        val transcript = OpenCodeHistory.transcript(messages)
+
+        assertEquals(
+            listOf("msg_u1" to "user", "msg_a" to "assistant", "msg_u2" to "user", "msg_b" to "assistant"),
+            transcript.map { it.id to it.role },
+        )
+        assertEquals("first prompt", transcript[0].text)
+        assertTrue(transcript[1].settled)
+    }
+
+    @Test
+    fun `the child transcript reads the v1 info-and-parts shape too`() {
+        val messages = JSONArray(
+            """
+            [
+              {"info": {"id": "msg_u", "role": "user", "time": {"created": 10}},
+               "parts": [{"type": "text", "text": "v1 prompt"}]},
+              {"info": {"id": "msg_a", "role": "assistant", "time": {"created": 20, "completed": 30}},
+               "parts": [{"type": "reasoning", "text": "thinking"},
+                         {"type": "text", "text": "v1 answer"}]}
+            ]
+            """.trimIndent(),
+        )
+
+        val transcript = OpenCodeHistory.transcript(messages)
+
+        assertEquals(listOf("msg_u", "msg_a"), transcript.map { it.id })
+        assertEquals("v1 prompt", transcript[0].text)
+        assertEquals("v1 answer", transcript[1].text)
+    }
+
+    @Test
+    fun `tool-only rows never enter the child transcript`() {
+        val messages = JSONArray(
+            """
+            [
+              {"id": "msg_u", "type": "user", "time": {"created": 10}, "text": "go"},
+              {"id": "msg_tool", "type": "assistant", "time": {"created": 20},
+               "content": [{"type": "tool", "id": "call_1", "name": "shell"}]}
+            ]
+            """.trimIndent(),
+        )
+
+        assertEquals(listOf("msg_u"), OpenCodeHistory.transcript(messages).map { it.id })
+    }
+
+    @Test
     fun `an empty or unknown page yields nothing`() {
         assertNull(OpenCodeHistory.latestAssistant(JSONArray()))
         assertNull(

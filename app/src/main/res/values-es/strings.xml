@@ -622,6 +622,15 @@
     <!-- ================= Agentes de IA (Codex / Claude Code / OpenCode) ================= -->
     <string name="agent_title">Agentes de IA</string>
     <string name="agent_subtitle">Todas las sesiones en todos los servidores, las más recientes primero</string>
+    <string name="agent_search">Buscar sesiones</string>
+    <string name="agent_search_hint">Título, carpeta, servidor o modelo</string>
+    <string name="agent_filter_all">Todas</string>
+    <string name="agent_filter_status">Estado</string>
+    <string name="agent_filter_machine">Máquina</string>
+    <string name="action_clear_filters">Limpiar filtros</string>
+    <string name="agent_no_matches">Ninguna sesión coincide</string>
+    <string name="agent_no_matches_help">Prueba otra búsqueda o limpia los filtros.</string>
+    <string name="action_clear">Borrar búsqueda</string>
     <string name="agent_connection">Conexión</string>
     <string name="agent_choose_connection">Elige un servidor</string>
     <string name="agent_no_connections">Aún no hay conexiones</string>
@@ -669,6 +678,8 @@
     <string name="agent_claude_desc">Modo de impresión de Claude Code con entrada y salida JSON en streaming.</string>
     <string name="agent_opencode">OpenCode</string>
     <string name="agent_opencode_desc">Servidor sin interfaz de OpenCode con API HTTP y flujo de eventos en vivo.</string>
+    <string name="agent_antigravity">Antigravity</string>
+    <string name="agent_antigravity_desc">Antigravity CLI de Google (agy) con entrada y salida JSON en streaming.</string>
     <string name="agent_start">Iniciar sesión</string>
     <string name="agent_new_title">Nueva sesión</string>
     <string name="agent_new_subtitle">Elige el servidor y luego el agente</string>
@@ -682,6 +693,17 @@
     <string name="agent_auth_required">Inicio de sesión necesario</string>
     <string name="agent_auth_unknown">Estado de inicio de sesión desconocido</string>
     <string name="agent_server_supported">Servidor sin interfaz disponible</string>
+    <string name="agent_instances_title">Servidores OpenCode en ejecución</string>
+    <string name="agent_instances_help">Encontrados en este host mediante SSH. Conéctate a uno en lugar de iniciar un servidor nuevo.</string>
+    <string name="agent_instances_none">No hay servidores OpenCode en ejecución en este host.</string>
+    <string name="agent_instance_owned">Servidor de ScreenLink</string>
+    <string name="agent_instance_external">Servidor externo</string>
+    <string name="agent_instance_pid_port">PID %1$d · puerto %2$d</string>
+    <string name="agent_instance_pid">PID %1$d</string>
+    <string name="agent_instance_no_sessions">Aún no hay sesiones</string>
+    <string name="agent_instance_attach_new">Sesión nueva</string>
+    <string name="agent_instance_not_attachable">Protegido con contraseña o inalcanzable</string>
+    <string name="agent_instances_discovering">Buscando servidores…</string>
     <string name="agent_server_unsupported">Servidor sin interfaz no disponible</string>
     <string name="agent_no_sessions">Aún no hay sesiones de agentes</string>
     <string name="agent_no_sessions_help">Usa el botón Nueva sesión para iniciar una. Su transcripción se guarda en este dispositivo.</string>
@@ -692,8 +714,8 @@
     <string name="agent_reconnect">Reconectar</string>
     <string name="agent_stop">Detener</string>
     <string name="agent_send">Enviar</string>
-    <string name="agent_scroll_up">Desplazar hacia arriba</string>
-    <string name="agent_scroll_down">Desplazar hacia abajo</string>
+    <string name="agent_previous_message">Mensaje anterior</string>
+    <string name="agent_next_message">Mensaje siguiente</string>
     <string name="agent_prompt_hint">Pide al agente que cambie algo…</string>
     <string name="agent_approval_allow_once">Permitir una vez</string>
     <string name="agent_approval_allow_session">Permitir durante la sesión</string>
@@ -716,10 +738,10 @@
     <string name="agent_usage" tools:ignore="PluralsCandidate">%1$d tokens de entrada · %2$d tokens de salida</string>
     <string name="agent_turn_rate">%1$d tok/s</string>
     <string name="agent_streaming_rate">≈ %1$d tok/s</string>
-    <string name="agent_remote_session">Sesión remota: %1$s</string>
+    <string name="agent_remote_session">Sesión remota</string>
     <string name="agent_workspace_label">Directorio de trabajo</string>
     <string name="agent_model_label">Modelo</string>
-    <string name="agent_connection_label">Servidor: %1$s</string>
+    <string name="agent_connection_label">Servidor</string>
     <string name="agent_notification_channel">Sesiones de agentes</string>
     <string name="agent_notification_tap">Toca para abrir la transcripción del agente</string>
     <string name="agent_turn_done_title">%1$s terminó su turno</string>
@@ -758,6 +780,8 @@
     <string name="agent_last_error">Último error</string>
     <string name="agent_created">Creada</string>
     <string name="agent_updated">Actualizada</string>
+    <string name="agent_last_user_message">Tu último mensaje · %1$s</string>
+    <string name="agent_last_agent_message">Último mensaje del agente · %1$s</string>
     <string name="agent_error_connection_missing">La conexión SSH de este agente fue eliminada.</string>
     <string name="agent_stream_dead">El túnel del agente hacia su servidor en el host murió a mitad de sesión. Reconectando ahora: nada en el servidor necesita cambiar.</string>
     <string name="agent_error_workspace">Introduce un directorio de trabajo remoto.</string>
@@ -942,8 +966,14 @@
          subagentes después del turno que los inició, y ScreenLink los enumera para
          poder ver y detener lo que sigue activo en el servidor. -->
     <string name="agent_cmd_jobs">Enumera el trabajo que esta sesión ejecuta en segundo plano</string>
+    <string name="agent_cmd_subagents">Enumera solo los subagentes que esta sesión creó</string>
     <string name="agent_cmd_background">Pasa al segundo plano las herramientas que bloquean esta sesión</string>
     <string name="agent_slash_jobs_none">OpenCode no informó trabajo en segundo plano en esta sesión</string>
+    <string name="agent_slash_subagents_none">Sin sesiones de subagente para esta sesión</string>
+    <string name="agent_slash_subagents_count">%1$d sesión(es) de subagente para esta sesión</string>
+    <string name="agent_subagents_title">Subagentes</string>
+    <string name="agent_subagents_refresh">Actualizar subagentes</string>
+    <string name="agent_readonly_notice">Esta sesión de subagente es de solo lectura: su transcripción se grabó en el host y no puede continuarse aquí.</string>
     <string name="agent_jobs_title">Trabajo en segundo plano</string>
     <string name="agent_jobs_empty">No hay nada ejecutándose en segundo plano</string>
     <string name="agent_jobs_refresh">Pregunta al harness qué sigue ejecutándose</string>
@@ -959,6 +989,12 @@
     <string name="agent_job_status_error">Fallido</string>
     <string name="agent_job_status_cancelled">Cancelado</string>
     <string name="agent_job_status_unknown">Estado desconocido</string>
+    <string name="agent_subagent">Sesión de subagente</string>
+    <string name="agent_load_older">Cargar mensajes anteriores</string>
+    <string name="agent_loading_older">Cargando mensajes anteriores…</string>
+    <string name="agent_error_older_messages">No se pudieron cargar los mensajes anteriores: %1$s</string>
+    <string name="agent_open_subagent">Abrir</string>
+    <string name="agent_error_subagent_open">No se pudo abrir la sesión del subagente: %1$s</string>
 
     <!-- Appearance, terminal defaults, diagnostics and about. -->
     <string name="settings_appearance_title">Apariencia</string>
@@ -1065,6 +1101,7 @@
     <string name="import_failed_version">Esta exportación fue escrita por otra versión de la app y no se puede importar.</string>
     <string name="import_failed_malformed">El archivo de exportación está dañado o incompleto.</string>
     <string name="import_failed_read">No se pudo leer el archivo.</string>
+    <string name="import_failed_too_large">Ese archivo de exportación es demasiado grande para importarlo.</string>
     <string name="import_preparing">Importando…</string>
     <string name="import_result_summary">Importadas %1$s y %2$s.</string>
     <string name="import_result_nothing_new">Nada nuevo: todo lo que hay en el archivo ya estaba guardado.</string>

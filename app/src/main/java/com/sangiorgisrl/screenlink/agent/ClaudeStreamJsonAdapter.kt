@@ -40,6 +40,13 @@ class ClaudeStreamJsonAdapter(
     private val questionTextById = ConcurrentHashMap<String, Map<String, String>>()
     private val closed = AtomicBoolean(false)
     private val processClosed = AtomicBoolean(false)
+    /**
+     * Last fingerprint offered per identity from a read-only sub-agent
+     * transcript. Re-reads re-offer only events whose content changed, so a
+     * block that grew between reads repairs instead of being suppressed.
+     */
+    private val transcriptSeen = ConcurrentHashMap<String, String>()
+    private var transcriptStarted = false
     private var channel: SshLineChannel? = null
     /** The detached remote harness this adapter attaches to; survives disconnects. */
     private val screen = AgentScreenChannel(ssh, sshSession, agent.id)
@@ -50,6 +57,14 @@ class ClaudeStreamJsonAdapter(
 
     override suspend fun connect() = withContext(Dispatchers.IO) {
         if (connected) return@withContext
+        // A Claude sub-agent has no live process to attach to: its whole
+        // history is one JSONL file on the host. Load it read-only and stop;
+        // there is no channel, no handshake and nothing to send back.
+        if (agent.parentSessionId != null) {
+            loadSubagentTranscript()
+            connected = true
+            return@withContext
+        }
         val newId = if (agent.remoteSessionId.isNullOrBlank()) agent.id else null
         val remote = AgentBinaryResolver.resolveOrThrow(ssh, sshSession, agent.harness)
         val resumed = screen.isAlive()
@@ -128,6 +143,9 @@ class ClaudeStreamJsonAdapter(
     }
 
     override suspend fun sendPrompt(text: String) = withContext(Dispatchers.IO) {
+        if (agent.parentSessionId != null) {
+            throw AgentException("This sub-agent session is read-only")
+        }
         if (!connected || closed.get()) throw AgentException("Claude session is not connected")
         val lineChannel = channel ?: throw AgentException("Claude channel is closed")
         val sessionId = state.sessionId ?: agent.remoteSessionId.orEmpty()
@@ -215,6 +233,7 @@ class ClaudeStreamJsonAdapter(
     }
 
     override suspend fun interrupt() = withContext(Dispatchers.IO) {
+        if (agent.parentSessionId != null) return@withContext
         if (channel == null) return@withContext
         val requestId = ids.nextString("interrupt")
         val response = sendControlAndAwait(
@@ -224,7 +243,69 @@ class ClaudeStreamJsonAdapter(
         ) ?: throw AgentException("Claude did not acknowledge the interrupt in time")
         if (response.optString("subtype") == "error") {
             throw AgentException(
-                "Claude could not interrupt the turn: ${response.optString("error")}"
+                "Claude could not interrupt the turn: ${errorText(response)}"
+            )
+        }
+    }
+
+    override suspend fun listSubagents(): List<AgentBackgroundJob> = withContext(Dispatchers.IO) {
+        if (!connected || closed.get()) throw AgentException("Claude session is not connected")
+        loadSubagents()
+    }
+
+    /**
+     * Enumerate the sub-agent transcripts this session's directory already
+     * holds: no live protocol lists sub-agents, so the on-disk transcripts
+     * are the source for both the `/subagents` answer and the details list.
+     */
+    private suspend fun loadSubagents(): List<AgentBackgroundJob> {
+        val parentId = state.sessionId
+            ?: (if (agent.parentSessionId == null) agent.remoteSessionId
+                else agent.parentRemoteSessionId)
+            ?: throw AgentException("Claude session id is not known yet")
+        if (!ClaudeSubagentTranscript.isSafeId(parentId)) {
+            throw AgentException("Claude session id is not safe to look up")
+        }
+        val listed = ssh.exec(
+            sshSession, ClaudeSubagentTranscript.listCommand(parentId), timeoutMs = 15_000,
+        )
+        if (listed.exitStatus != 0) {
+            throw AgentException(
+                "Could not list Claude sub-agent transcripts: " +
+                    listed.stderr.ifBlank { listed.stdout }.take(300)
+            )
+        }
+        val paths = listed.stdout.lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .filter { ClaudeSubagentTranscript.agentIdOf(it) != null }
+            .toList()
+        // All sidecars in one exec; a failed batch just leaves
+        // every sub-agent unlabelled rather than failing the list.
+        val metaByPath = if (paths.isEmpty()) emptyMap() else {
+            runCatching {
+                ssh.exec(
+                    sshSession, ClaudeSubagentTranscript.metaAllCommand(paths),
+                    timeoutMs = 15_000,
+                ).stdout.lineSequence()
+                    .mapNotNull { line ->
+                        val tab = line.indexOf('\t')
+                        if (tab <= 0) return@mapNotNull null
+                        val jsonText = line.substring(tab + 1).trim()
+                            .takeIf { it.isNotBlank() }?.let { runCatching { JSONObject(it) }.getOrNull() }
+                        line.substring(0, tab) to jsonText
+                    }
+            }.getOrNull()?.toMap().orEmpty()
+        }
+        return paths.mapNotNull { path ->
+            val agentId = ClaudeSubagentTranscript.agentIdOf(path) ?: return@mapNotNull null
+            val info = ClaudeSubagentTranscript.metaFromJson(metaByPath[path])
+            AgentBackgroundJob(
+                id = agentId,
+                kind = "subagent",
+                status = if (info.finished) "completed" else "running",
+                detail = info.description ?: info.agentType,
+                childSessionId = agentId,
             )
         }
     }
@@ -232,6 +313,7 @@ class ClaudeStreamJsonAdapter(
     override suspend fun runCommand(name: String, args: String) = withContext(Dispatchers.IO) {
         if (!connected || closed.get()) throw AgentException("Claude session is not connected")
         when (name) {
+            "subagents" -> sink.publishSubagents(loadSubagents(), "Claude")
             "models" -> {
                 val requestId = ids.nextString("list-models")
                 val response = sendControlAndAwait(
@@ -241,7 +323,7 @@ class ClaudeStreamJsonAdapter(
                 ) ?: throw AgentException("Claude did not answer the model list in time")
                 if (response.optString("subtype") == "error") {
                     throw AgentException(
-                        "Claude could not list models: ${response.optString("error")}"
+                        "Claude could not list models: ${errorText(response)}"
                     )
                 }
                 val models = ClaudeStreamJsonProtocol.modelsFromControl(response)
@@ -290,7 +372,7 @@ class ClaudeStreamJsonAdapter(
                 ) ?: throw AgentException("Claude did not acknowledge the model change in time")
                 if (response.optString("subtype") == "error") {
                     throw AgentException(
-                        "Claude rejected the model change: ${response.optString("error")}"
+                        "Claude rejected the model change: ${errorText(response)}"
                     )
                 }
                 state.model = model
@@ -313,7 +395,7 @@ class ClaudeStreamJsonAdapter(
                 ) ?: throw AgentException("Claude did not acknowledge the permission change in time")
                 if (response.optString("subtype") == "error") {
                     throw AgentException(
-                        "Claude rejected the permission mode: ${response.optString("error")}"
+                        "Claude rejected the permission mode: ${errorText(response)}"
                     )
                 }
                 sink.offer(
@@ -326,6 +408,69 @@ class ClaudeStreamJsonAdapter(
             }
             else -> throw AgentException("Claude does not support the /$name command")
         }
+    }
+
+    /**
+     * Read the sub-agent's trace file into the timeline. Best-effort on a
+     * missing file (the session still opens and says so), fatal only when
+     * the host cannot be reached at all.
+     */
+    private fun loadSubagentTranscript() {
+        val agentId = agent.remoteSessionId?.takeIf { it.isNotBlank() }
+            ?: throw AgentException("This sub-agent has no transcript id")
+        if (!ClaudeSubagentTranscript.isSafeId(agentId)) {
+            throw AgentException("This sub-agent id is not safe to look up")
+        }
+        val found = ssh.exec(
+            sshSession,
+            ClaudeSubagentTranscript.findByAgentIdCommand(agentId, agent.parentRemoteSessionId),
+            timeoutMs = 15_000,
+        )
+        if (found.exitStatus != 0) {
+            // A failed search (timeout, unreadable tree) is not "not found".
+            throw AgentException(
+                "Could not locate the sub-agent transcript: " +
+                    found.stderr.ifBlank { found.stdout }.take(300)
+            )
+        }
+        val path = found.stdout.lineSequence().firstOrNull { it.isNotBlank() }?.trim()
+        if (path == null) {
+            sink.offer(
+                AgentEvent.Status(
+                    text = "The sub-agent transcript was not found on the host",
+                )
+            )
+            return
+        }
+        val read = ssh.exec(
+            sshSession, ClaudeSubagentTranscript.readCommand(path), timeoutMs = 15_000,
+        )
+        if (read.exitStatus != 0) {
+            throw AgentException("Could not read the sub-agent transcript: ${read.stderr.take(300)}")
+        }
+        if (!transcriptStarted) {
+            transcriptStarted = true
+            sink.offer(AgentEvent.SessionStarted(remoteSessionId = agentId))
+        }
+        for (event in ClaudeSubagentTranscript.parse(read.stdout)) {
+            val identity = when (event) {
+                is AgentEvent.UserMessage -> "user:${event.eventId}" to event.text
+                is AgentEvent.AssistantMessage -> "assistant:${event.eventId}" to event.text
+                is AgentEvent.ReasoningMessage -> "reasoning:${event.eventId}" to event.text
+                is AgentEvent.ToolStarted -> "tool:${event.toolId}" to "${event.name}\u0001${event.input}"
+                is AgentEvent.ToolOutput -> "output:${event.toolId}" to event.text
+                is AgentEvent.ToolFinished -> "finished:${event.toolId}" to "${event.status}\u0001${event.exitCode}"
+                else -> null
+            } ?: continue
+            if (transcriptSeen[identity.first] == identity.second) continue
+            transcriptSeen[identity.first] = identity.second
+            sink.offer(event)
+        }
+    }
+
+    /** Re-read a read-only sub-agent transcript; live sessions have no history view. */
+    override suspend fun refreshHistory() = withContext(Dispatchers.IO) {
+        if (agent.parentSessionId != null) loadSubagentTranscript()
     }
 
     override fun close() {
@@ -341,7 +486,9 @@ class ClaudeStreamJsonAdapter(
         connected = false
     }
 
-    override fun terminateRemote() = screen.kill()
+    override fun terminateRemote() {
+        if (agent.parentSessionId == null) screen.kill()
+    }
 
     private fun onLine(line: String) {
         val json = runCatching { JSONObject(line) }.getOrNull()
@@ -548,4 +695,8 @@ class ClaudeStreamJsonAdapter(
             pendingControl.remove(requestId)
         }
     }
+
+    /** The error text a failed control response carries, or the response itself. */
+    private fun errorText(response: JSONObject): String =
+        response.optString("error").takeIf { it.isNotBlank() } ?: response.toString()
 }

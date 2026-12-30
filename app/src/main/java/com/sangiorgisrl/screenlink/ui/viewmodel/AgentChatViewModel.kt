@@ -5,6 +5,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.sangiorgisrl.screenlink.R
 import com.sangiorgisrl.screenlink.ScreenLinkApp
+import com.sangiorgisrl.screenlink.agent.AgentBackgroundJob
 import com.sangiorgisrl.screenlink.agent.AgentEvent
 import com.sangiorgisrl.screenlink.agent.AgentFormValue
 import com.sangiorgisrl.screenlink.agent.AgentSession
@@ -12,6 +13,7 @@ import com.sangiorgisrl.screenlink.agent.AgentSessionStatus
 import com.sangiorgisrl.screenlink.agent.AgentStreamDeath
 import com.sangiorgisrl.screenlink.agent.AgentSanitizer
 import com.sangiorgisrl.screenlink.agent.AgentTimeline
+import com.sangiorgisrl.screenlink.agent.AgentTimelineEntry
 import com.sangiorgisrl.screenlink.agent.ApprovalDecision
 import com.sangiorgisrl.screenlink.agent.SlashCommands
 import com.sangiorgisrl.screenlink.agent.SlashOutcome
@@ -26,6 +28,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
@@ -39,6 +42,8 @@ class AgentChatViewModel(
 
     private val app = application as ScreenLinkApp
     private val appContext: Application = application
+    private val MAX_OLDER_ENTRIES = AgentTimeline.MAX_ENTRIES
+    private val MAX_OLDER_TEXT_CHARS = AgentTimeline.MAX_TOTAL_TEXT_CHARS
 
     /**
      * The sentence for a failed action. The adapter's tunnel-death literal is the
@@ -61,6 +66,15 @@ class AgentChatViewModel(
     val timeline: StateFlow<AgentTimeline> = store.timelines
         .map { map -> map[sessionId] ?: AgentTimeline() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), store.timeline(sessionId))
+
+    /** Older transcript rows paged in on demand from the JSONL log. */
+    private val _olderEntries = MutableStateFlow<List<AgentTimelineEntry>>(emptyList())
+    val olderEntries: StateFlow<List<AgentTimelineEntry>> = _olderEntries.asStateFlow()
+    private val _loadingOlder = MutableStateFlow(false)
+    val loadingOlder: StateFlow<Boolean> = _loadingOlder.asStateFlow()
+    private val _hasOlder = MutableStateFlow(false)
+    val hasOlder: StateFlow<Boolean> = _hasOlder.asStateFlow()
+    private var lastDroppedCount = 0
 
     private val _messages = Channel<UiText>(Channel.BUFFERED)
     val messages: Channel<UiText> = _messages
@@ -85,6 +99,34 @@ class AgentChatViewModel(
     private val _slashUnavailable = MutableStateFlow(emptySet<String>())
     val slashUnavailable: StateFlow<Set<String>> = _slashUnavailable.asStateFlow()
 
+    /**
+     * This session's sub-agents for the session-details dialog. Null until the
+     * dialog first asks for them: the list is read from the live harness on
+     * demand, not kept in sync, because it is only ever looked at when opened.
+     */
+    private val _subagents = MutableStateFlow<List<AgentBackgroundJob>?>(null)
+    val subagents: StateFlow<List<AgentBackgroundJob>?> = _subagents.asStateFlow()
+    private val _subagentsLoading = MutableStateFlow(false)
+    val subagentsLoading: StateFlow<Boolean> = _subagentsLoading.asStateFlow()
+    private val _subagentsError = MutableStateFlow<String?>(null)
+    val subagentsError: StateFlow<String?> = _subagentsError.asStateFlow()
+
+    /** (Re)load the sub-agent list for the details dialog; a second tap while loading is ignored. */
+    fun loadSubagents() {
+        if (_subagentsLoading.value) return
+        _subagentsLoading.value = true
+        _subagentsError.value = null
+        viewModelScope.launch {
+            try {
+                _subagents.value = store.listSubagents(sessionId)
+            } catch (e: Exception) {
+                _subagentsError.value = errorDetail(e)
+            } finally {
+                _subagentsLoading.value = false
+            }
+        }
+    }
+
     init {
         viewModelScope.launch(Dispatchers.IO) {
             store.ensureTimeline(sessionId)
@@ -95,6 +137,24 @@ class AgentChatViewModel(
                 runCatching { store.refreshHistory(sessionId) }
             }
             refreshSlashAvailability()
+            val tl = store.timeline(sessionId)
+            lastDroppedCount = tl.droppedEntryCount
+            _hasOlder.value = tl.hasOlder
+        }
+        // If the live window trims again after older pages were loaded, drop the
+        // stale page (it no longer adjoins the live window) and re-show Load older.
+        viewModelScope.launch {
+            timeline.collect { tl ->
+                if (tl.droppedEntryCount != lastDroppedCount) {
+                    lastDroppedCount = tl.droppedEntryCount
+                    if (_olderEntries.value.isNotEmpty()) {
+                        _olderEntries.value = emptyList()
+                    }
+                    _hasOlder.value = tl.hasOlder
+                } else if (_olderEntries.value.isEmpty() && _hasOlder.value != tl.hasOlder) {
+                    _hasOlder.value = tl.hasOlder
+                }
+            }
         }
     }
 
@@ -133,10 +193,13 @@ class AgentChatViewModel(
         // only ordinary prompts reach the model directly.
         val invocation = SlashCommands.parse(prompt)
         if (invocation != null) {
-            // `/jobs` answers with a snapshot row that replaces the old one, so the
-            // wait between the tap and the answer is invisible unless the card says
-            // something: the spinner lives here, where the request is known.
-            if (invocation.name == "jobs") _jobsRefreshing.value = true
+            // `/jobs` and `/subagents` answer with a snapshot row that replaces
+            // the old one, so the wait between the tap and the answer is
+            // invisible unless the card says something: the spinner lives
+            // here, where the request is known.
+            if (invocation.name == "jobs" || invocation.name == "subagents") {
+                _jobsRefreshing.value = true
+            }
             _sending.value = true
             viewModelScope.launch {
                 try {
@@ -184,6 +247,64 @@ class AgentChatViewModel(
                 )
             } finally {
                 _sending.value = false
+            }
+        }
+    }
+
+    /**
+     * Page older transcript rows in from the append-only JSONL event log. The
+     * live [AgentTimeline] stays bounded to the safe memory window; loaded pages
+     * are prepended to the visible list and never re-enter the live reducer.
+     */
+    /** Oldest ordinary row is the paging anchor; a displaced pending approval is not. */
+    private fun pagingAnchor(entries: List<AgentTimelineEntry>): AgentTimelineEntry? =
+        entries.firstOrNull { it !is AgentTimelineEntry.Approval } ?: entries.firstOrNull()
+
+    fun loadOlder() {
+        if (_loadingOlder.value) return
+        val current = store.timeline(sessionId)
+        val older = _olderEntries.value
+        val before = pagingAnchor(older) ?: pagingAnchor(current.entries) ?: return
+        _loadingOlder.value = true
+        viewModelScope.launch {
+            try {
+                val excludeIds = (older + current.entries).mapTo(HashSet()) { it.id }
+                val page = store.olderTimelinePage(sessionId, before, excludeIds)
+                if (page == null || page.entries.isEmpty()) {
+                    _hasOlder.value = false
+                    return@launch
+                }
+                val liveIds = store.timeline(sessionId).entries.mapTo(HashSet()) { it.id }
+                _olderEntries.update { existing ->
+                    val liveNow = existing.filterNot { it.id in liveIds }
+                    val known = liveNow.mapTo(HashSet()) { it.id }
+                    val additions = page.entries.filterNot { it.id in known }
+                    // Bound loaded history too: keep an adjacent suffix of the new
+                    // page up to the same entry/text budget as the live window.
+                    var roomEntries = (MAX_OLDER_ENTRIES - liveNow.size).coerceAtLeast(0)
+                    var roomChars = (MAX_OLDER_TEXT_CHARS - liveNow.sumOf(AgentTimeline::textChars))
+                        .coerceAtLeast(0)
+                    val take = ArrayList<AgentTimelineEntry>()
+                    for (entry in additions.asReversed()) {
+                        if (roomEntries <= 0) break
+                        val cost = AgentTimeline.textChars(entry)
+                        if (cost > roomChars && take.isNotEmpty()) break
+                        take.add(entry)
+                        roomEntries--
+                        roomChars = (roomChars - cost).coerceAtLeast(0)
+                    }
+                    val added = take.asReversed()
+                    val partial = added.size < additions.size
+                    _hasOlder.value = page.hasOlder && !partial &&
+                        added.isNotEmpty() && roomEntries > 0
+                    added + liveNow
+                }
+            } catch (e: Exception) {
+                _messages.trySend(
+                    UiText.Resource(R.string.agent_error_older_messages, uiArg(errorDetail(e)))
+                )
+            } finally {
+                _loadingOlder.value = false
             }
         }
     }
@@ -351,6 +472,57 @@ class AgentChatViewModel(
      */
     private fun withdrawAskNotification() {
         AgentSessionService.cancelAskAlert(appContext, sessionId)
+    }
+
+    /**
+     * Open a sub-agent job's child session. The child is created (or found,
+     * when it was opened before) as its own session, started if it is not
+     * already live, and handed back so the screen can navigate to it. A start
+     * failure still navigates: the child row carries the error and offers
+     * Reconnect, exactly like a session started from the hub.
+     */
+    /** One child open at a time: double taps must not race two starts. */
+    private var openingSubagent = false
+
+    fun openSubagent(job: AgentBackgroundJob, onOpened: (String) -> Unit) {
+        val childRemoteId = job.childSessionId?.takeIf { it.isNotBlank() } ?: return
+        if (openingSubagent) return
+        openingSubagent = true
+        viewModelScope.launch {
+            try {
+                val (child, created) = store.openSubagent(
+                    parentSessionId = sessionId,
+                    childRemoteSessionId = childRemoteId,
+                    titleHint = job.title ?: job.detail,
+                )
+                // Only an already-live reused child needs no start. A fresh
+                // row is DISCONNECTED and a reused dead one needs a runner,
+                // so both fall through to AgentSessionService.start below.
+                if (!created && child.status.isLive) {
+                    onOpened(child.id)
+                    return@launch
+                }
+                try {
+                    AgentSessionService.start(appContext, child.id)
+                } catch (e: Exception) {
+                    store.markStatus(
+                        child.id,
+                        AgentSessionStatus.ERROR,
+                        errorDetail(e),
+                    )
+                }
+                onOpened(child.id)
+            } catch (e: Exception) {
+                _messages.trySend(
+                    UiText.Resource(
+                        R.string.agent_error_subagent_open,
+                        uiArg(errorDetail(e)),
+                    )
+                )
+            } finally {
+                openingSubagent = false
+            }
+        }
     }
 
     fun reconnect() {

@@ -60,6 +60,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -95,6 +98,7 @@ import com.sangiorgisrl.screenlink.i18n.rememberResolved
 import com.sangiorgisrl.screenlink.i18n.resolve
 import com.sangiorgisrl.screenlink.session.LiveTerminalStore
 import com.sangiorgisrl.screenlink.session.LiveTerminalStore.SessionState
+import com.sangiorgisrl.screenlink.session.TerminalLaunchRules
 import com.sangiorgisrl.screenlink.session.TerminalLaunchRules.Half
 import com.sangiorgisrl.screenlink.speech.DictationState
 import com.sangiorgisrl.screenlink.speech.SpeechDictation
@@ -207,12 +211,13 @@ fun TerminalScreen(
     val launch: (String?) -> Unit = { tabId ->
         if (tabId != null) panelRequested = false
     }
-    val picked = viewModel.pickedConnection()
+    val picked by viewModel.pickedConnection.collectAsStateWithLifecycle()
 
     // Only the half that displays the Screen list asks the server for it, and only once a
     // server is picked: pressing the Terminal tab must never dial a connection by itself.
+    // Derived from the collected launcher so a pick triggers the probe immediately.
     val probeVm: OverviewViewModel? =
-        if (launching && viewModel.probeWanted()) {
+        if (launching && TerminalLaunchRules.probeWanted(launcher.connectionId, launcher.half)) {
             viewModel(
                 key = "terminal-probe-${launcher.connectionId}",
                 factory = probeFactory(launcher.connectionId),
@@ -301,9 +306,20 @@ fun TerminalScreen(
     // it. shouldShowRequestPermissionRationale is the only signal that a refusal was
     // permanent - showing the dialog again there would do nothing at all, so that
     // case offers Settings instead of a retry.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    // STARTED stays true through the transient pause of the permission dialog while
+    // still going false on Home/background (ON_STOP), so a late grant cannot reopen
+    // the microphone off-screen and a normal permission flow still works.
+    var screenStarted by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+    }
     val audioPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
+        if (!screenStarted) {
+            dictation.cancel()
+            return@rememberLauncherForActivityResult
+        }
         val canAskAgain = !granted && activity != null &&
             ActivityCompat.shouldShowRequestPermissionRationale(
                 activity,
@@ -321,9 +337,29 @@ fun TerminalScreen(
         if (granted) dictation.toggle() else audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
     }
 
+    // An active->active tab switch reuses the same AndroidView (no onRelease), so
+    // cancel dictation explicitly whenever the active tab changes.
+    LaunchedEffect(activeId) { dictation.cancel() }
+
     // Back closes the dictation, never the session - and never leaves a live
     // microphone behind when the screen itself goes away.
     BackHandler(enabled = dictationState.isActive) { dictation.cancel() }
+    // Composition survives Home/recents/screen-off, so composition disposal alone
+    // is not enough: leaving the foreground must close the microphone too.
+    DisposableEffect(lifecycleOwner, dictation) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START, Lifecycle.Event.ON_RESUME -> screenStarted = true
+                Lifecycle.Event.ON_STOP -> screenStarted = false
+                else -> Unit
+            }
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                dictation.cancel()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     DisposableEffect(dictation) {
         onDispose { dictation.dispose() }
     }

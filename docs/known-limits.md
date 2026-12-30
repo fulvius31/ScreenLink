@@ -24,12 +24,15 @@ Part of the [ScreenLink](../README.md) docs. What the app does not do - and why.
   localized notice instead of leaving the turn parked. Reconnecting a live v2 session
   reloads pending permissions and forms. OpenCode model selection expects `provider/model`;
   other harnesses use their own model id.
-- Agent output is capped at 120k characters per event, the rendered timeline at 4000 entries
-  with a 1M-character ordinary-transcript text budget (pending approvals are preserved), and
-  each JSONL transcript rotates at 8 MB. Those bounds
-  are deliberate: a runaway tool must not be able to OOM the phone. An error that the harness
-  reports as non-terminal (for example a denied tool call that the turn continues past) is
-  shown in the transcript without leaving the live session permanently marked ERROR.
+- Agent output is capped at 120k characters per event. The live `AgentTimeline` window keeps
+  4000 entries / 1M characters; pending approvals are exempt from the entry cap and every
+  approval row (resolved or not) is exempt from the text budget, so the character bound is not
+  strict while approval cards are present. Older rows are paged in on demand from the JSONL log;
+  paging can recover only the last two rotated log generations (8 MB each - a second rotation
+  discards older history), and loaded older pages are capped by the same 4000-entry / 1M-character
+  budget. Those bounds are deliberate: a runaway tool must not be able to OOM the phone. An error
+  that the harness reports as non-terminal (for example a denied tool call that the turn continues
+  past) is shown in the transcript without leaving the live session permanently marked ERROR.
 - The **tokens-per-second** reading is honest about what it can measure: while a turn streams the
   harness has only sent characters, so the live number is an estimate (characters ÷ 4) and is
   shown as `≈ N tok/s`. The exact figure appears on the finished turn's row, computed from the
@@ -42,7 +45,8 @@ Part of the [ScreenLink](../README.md) docs. What the app does not do - and why.
   pick a current one from the `/models` picker inside a session.
 - **Advanced dictation is alpha software on a short list of devices** (`1.0.0-alpha1`, no
   compatibility promise): Pixel 10/11 only, never with an unlocked bootloader, model downloaded
-  on demand (hundreds of MB), one app at a time, inference only in the foreground. Any of those
-  falls through to the device's own recognizer, so the feature survives.
+  on demand (hundreds of MB), one app at a time, inference only in the foreground. Missing/busy
+  AICore falls through to the device recognizer; disk-full and outdated-AICore failures show their
+  own error rather than pretending the fallback answers them.
 - Recognition of shell punctuation is inherently fuzzy - say "slash", "pipe", "space" out loud,
   or finish the command with the keyboard. Dictated text is never auto-executed.

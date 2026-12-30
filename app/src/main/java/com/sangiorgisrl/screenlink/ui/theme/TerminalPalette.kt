@@ -20,7 +20,6 @@ object TerminalPalette {
 
     /** Secondary text on the terminal canvas (supporting copy). */
     val foregroundMuted = Color.White.copy(alpha = 0.8f)
-    val foregroundFaint = Color.White.copy(alpha = 0.75f)
 }
 
 /**

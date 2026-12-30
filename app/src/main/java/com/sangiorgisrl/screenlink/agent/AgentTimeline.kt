@@ -136,6 +136,14 @@ sealed interface AgentTimelineEntry {
  */
 data class AgentTimeline(
     val entries: List<AgentTimelineEntry> = emptyList(),
+    /**
+     * True when the live in-memory window has dropped older rows because it hit
+     * the entry/text budget. Those rows are still in the append-only JSONL log;
+     * the chat can page them back in through AgentSessionStore.olderTimelinePage().
+     */
+    val hasOlder: Boolean = false,
+    /** Monotonic count of ordinary rows dropped from the live window so far. */
+    val droppedEntryCount: Int = 0,
 ) {
 
     val pendingApprovals: List<AgentTimelineEntry.Approval>
@@ -224,13 +232,66 @@ data class AgentTimeline(
             return started
         }
 
-    fun apply(event: AgentEvent): AgentTimeline {
+    /**
+     * The timestamp of the newest user message in transcript order, on this
+     * device's clock. Null when no prompt has been sent yet. User prompts are
+     * stamped when this device sends them, so this reading is always local and
+     * never comes from the harness or its host clock.
+     */
+    val lastUserMessageAt: Long?
+        get() = entries.lastOrNull { it is AgentTimelineEntry.UserMessage }?.at
+
+    /**
+     * The timestamp of the newest assistant message in transcript order, on this
+     * device's clock. Null when the agent has not answered yet. Reasoning rows,
+     * `/btw` asides, tool cards and errors are not the agent's answer and are
+     * deliberately skipped.
+     *
+     * Live rows are stamped by this device when they arrive. A reconnect history
+     * snapshot is stamped with the moment this device read it, never the server's
+     * `created` time, so a recovered answer's timestamp stays local even when the
+     * answer was produced while the app was away.
+     */
+    val lastAssistantMessageAt: Long?
+        get() = entries.lastOrNull { it is AgentTimelineEntry.AssistantMessage }?.at
+
+    fun apply(event: AgentEvent): AgentTimeline =
+        applyBounded(event, MAX_ENTRIES, MAX_TOTAL_TEXT_CHARS)
+
+    /**
+     * Reduce with explicit window bounds. Paging replays prefix events with a
+     * smaller window (2 pages) so a page load does not pay the full 4000-row
+     * trimming cost for every replayed event.
+     */
+    internal fun applyBounded(
+        event: AgentEvent,
+        maxEntries: Int,
+        maxChars: Int,
+    ): AgentTimeline {
         val next = when (event) {
-            is AgentEvent.UserMessage -> entries + AgentTimelineEntry.UserMessage(
-                id = event.eventId,
-                at = event.at,
-                text = AgentSanitizer.clean(event.text),
-            )
+            is AgentEvent.UserMessage -> {
+                val text = AgentSanitizer.clean(event.text)
+                val known = if (event.history) {
+                    entries.indexOfFirst {
+                        it is AgentTimelineEntry.UserMessage && it.id == event.eventId
+                    }
+                } else {
+                    -1
+                }
+                if (known >= 0) {
+                    // Same prompt id re-read: repair changed text (a correction or
+                    // a cancelled edit) instead of dropping it, but never duplicate.
+                    val old = entries[known] as AgentTimelineEntry.UserMessage
+                    if (old.text == text) entries
+                    else entries.toMutableList().also { it[known] = old.copy(text = text) }
+                } else {
+                    entries + AgentTimelineEntry.UserMessage(
+                        id = event.eventId,
+                        at = event.at,
+                        text = text,
+                    )
+                }
+            }
 
             is AgentEvent.AssistantDelta -> appendAssistantDelta(event)
             is AgentEvent.AssistantMessage -> appendAssistantMessage(event)
@@ -240,12 +301,19 @@ data class AgentTimeline(
             is AgentEvent.ToolInputDelta -> appendToolInput(event)
             is AgentEvent.ToolOutput -> appendToolOutput(event)
             is AgentEvent.ToolFinished -> finishTool(event)
-            is AgentEvent.Diff -> entries + AgentTimelineEntry.Diff(
-                id = event.eventId,
-                at = event.at,
-                path = event.path?.let(AgentSanitizer::clean),
-                patch = AgentSanitizer.clean(event.patch),
-            )
+            is AgentEvent.Diff -> {
+                val row = AgentTimelineEntry.Diff(
+                    id = event.eventId,
+                    at = event.at,
+                    path = event.path?.let(AgentSanitizer::clean),
+                    patch = AgentSanitizer.clean(event.patch),
+                )
+                val index = entries.indexOfFirst {
+                    it is AgentTimelineEntry.Diff && it.id == event.eventId
+                }
+                if (index >= 0) entries.toMutableList().also { it[index] = row }
+                else entries + row
+            }
             is AgentEvent.ApprovalRequest -> upsertApproval(event)
             is AgentEvent.ApprovalResolved -> resolveApproval(event)
             is AgentEvent.Status -> entries + AgentTimelineEntry.Notice(
@@ -264,10 +332,18 @@ data class AgentTimeline(
             )
             is AgentEvent.BackgroundJobs -> {
                 // A snapshot, not a stream: refresh the existing row where it stands
-                // so the transcript does not fill up with copies of one list.
-                val index = entries.indexOfLast { it is AgentTimelineEntry.BackgroundJobs }
+                // so the transcript does not fill up with copies of one list. A
+                // command's answer (replace = false) is the exception: it appends
+                // under the command, where the user is looking, instead of
+                // rewriting a card from earlier in the transcript.
+                val index = if (event.replace) {
+                    entries.indexOfLast { it is AgentTimelineEntry.BackgroundJobs }
+                } else {
+                    -1
+                }
                 val row = AgentTimelineEntry.BackgroundJobs(
-                    id = event.eventId,
+                    // Keep the row's original id so paging/dedup stays stable across refreshes.
+                    id = entries.getOrNull(index)?.id ?: event.eventId,
                     at = event.at,
                     // The list is remote-authored: bound it like every other remote list.
                     jobs = event.jobs.take(MAX_BACKGROUND_JOBS).map { job ->
@@ -313,7 +389,13 @@ data class AgentTimeline(
             // Session identity is metadata, not a visible chat row.
             is AgentEvent.SessionStarted -> entries
         }
-        return AgentTimeline(trim(next))
+        val trimmed = trimWithOverflow(next, maxEntries, maxChars)
+        val droppedNow = trimmed.second
+        return AgentTimeline(
+            entries = trimmed.first,
+            hasOlder = hasOlder || droppedNow > 0,
+            droppedEntryCount = droppedEntryCount + droppedNow,
+        )
     }
 
     private fun appendAssistantDelta(event: AgentEvent.AssistantDelta): List<AgentTimelineEntry> {
@@ -364,11 +446,11 @@ data class AgentTimeline(
         // server; the server's latest answer is then from an earlier turn and must
         // not be appended after the failed prompt.
         if (event.history) {
-            // A snapshot's `at` is the SERVER's clock and a local row's `at` is this
-            // device's, so the two cannot be compared: a host a few seconds behind
-            // the phone makes a genuine current answer look like it belongs to an
-            // earlier turn, and a host ahead of it appends an old answer after a
-            // prompt the server never saw. Order by identity instead.
+            // A snapshot's `at` is stamped when this device read the server's
+            // history, which is always later than any prompt sent while the
+            // connection was down: comparing timestamps would therefore make an
+            // answer from an earlier turn look like the reply to that failed
+            // prompt and append it after it. Order by identity and text instead.
             val known = entries.indexOfFirst {
                 it is AgentTimelineEntry.AssistantMessage && it.id == event.eventId
             }
@@ -376,18 +458,45 @@ data class AgentTimeline(
                 // The server still has a message this device already has a row for:
                 // repair that row where it stands, wherever in the transcript it is.
                 val old = entries[known] as AgentTimelineEntry.AssistantMessage
-                val merged = if (text.length >= old.text.length) text else old.text
+                // Full-history replay is authoritative (it can correct text);
+                // a partial reconnect snapshot only extends, never shortens.
+                val merged = if (event.fullHistory) text
+                    else if (text.length >= old.text.length) text else old.text
                 if (merged == old.text && old.streaming == event.streaming) return entries
                 return entries.toMutableList().also {
                     it[known] = old.copy(text = merged, streaming = event.streaming)
                 }
             }
-            // A settled answer that is already the newest one in the transcript is a
-            // turn this device saw to its end. The server's "latest" is then from an
-            // earlier turn, which is what a prompt that failed to send leaves behind.
-            val lastAssistant = entries.lastOrNull {
-                it is AgentTimelineEntry.AssistantMessage
-            } as? AgentTimelineEntry.AssistantMessage
+            if (event.fullHistory) {
+                // A live stream may have built a streaming row from deltas with a
+                // different random delta id; settle that row and adopt the stable
+                // server item id so a later re-read matches by id.
+                val streamIndex = findStreamingIndex(text, assistant = true)
+                if (streamIndex >= 0) {
+                    val old = entries[streamIndex] as AgentTimelineEntry.AssistantMessage
+                    val merged = if (text.length >= old.text.length) text else old.text
+                    return entries.toMutableList().also {
+                        it[streamIndex] = old.copy(
+                            id = event.eventId,
+                            text = merged,
+                            streaming = event.streaming,
+                        )
+                    }
+                }
+                // A full historical replay has unique ids per message. Equal text
+                // from two different messages must stay two rows; only the id
+                // lookup above may merge/repair.
+                return entries + AgentTimelineEntry.AssistantMessage(
+                    id = event.eventId,
+                    at = event.at,
+                    text = text,
+                    streaming = event.streaming,
+                )
+            }
+            // A settled answer that is already the newest one in the CURRENT turn is
+            // a turn this device saw to its end. The server's "latest" is then from
+            // an earlier turn, which is what a prompt that failed to send leaves behind.
+            val lastAssistant = lastInTurn<AgentTimelineEntry.AssistantMessage>()
             if (lastAssistant != null && !lastAssistant.streaming && lastAssistant.text == text) {
                 return entries
             }
@@ -467,6 +576,40 @@ data class AgentTimeline(
     private fun appendReasoningMessage(event: AgentEvent.ReasoningMessage): List<AgentTimelineEntry> {
         val text = AgentSanitizer.clean(event.text)
         if (text.isEmpty()) return entries
+        if (event.history) {
+            val known = entries.indexOfFirst {
+                it is AgentTimelineEntry.ReasoningMessage && it.id == event.eventId
+            }
+            if (known >= 0) {
+                val old = entries[known] as AgentTimelineEntry.ReasoningMessage
+                val merged = if (event.fullHistory) text
+                    else if (text.length >= old.text.length) text else old.text
+                if (merged == old.text && old.streaming == false) return entries
+                return entries.toMutableList().also {
+                    it[known] = old.copy(text = merged, streaming = false)
+                }
+            }
+            if (event.fullHistory) {
+                val streamIndex = findStreamingIndex(text, assistant = false)
+                if (streamIndex >= 0) {
+                    val old = entries[streamIndex] as AgentTimelineEntry.ReasoningMessage
+                    val merged = if (text.length >= old.text.length) text else old.text
+                    return entries.toMutableList().also {
+                        it[streamIndex] = old.copy(
+                            id = event.eventId,
+                            text = merged,
+                            streaming = false,
+                        )
+                    }
+                }
+                return entries + AgentTimelineEntry.ReasoningMessage(
+                    id = event.eventId,
+                    at = event.at,
+                    text = text,
+                    streaming = false,
+                )
+            }
+        }
         val mergeIndex = findStreamingIndex(text, assistant = false)
         if (mergeIndex >= 0) {
             val old = entries[mergeIndex] as AgentTimelineEntry.ReasoningMessage
@@ -841,34 +984,51 @@ data class AgentTimeline(
         return base + cleanDelta.substring(0, take)
     }
 
-    private fun trim(list: List<AgentTimelineEntry>): List<AgentTimelineEntry> {
-        var keep = if (list.size <= MAX_ENTRIES) list else list.takeLast(MAX_ENTRIES)
-        // Never lose an unanswered approval just because the transcript is old.
+    internal fun trim(list: List<AgentTimelineEntry>): List<AgentTimelineEntry> =
+        trimWithOverflow(list, MAX_ENTRIES, MAX_TOTAL_TEXT_CHARS).first
+
+    /**
+     * Trim to the live-window budget and report whether any row had to be
+     * dropped. Dropped rows remain paged in the JSONL log.
+     */
+    private fun trimWithOverflow(
+        list: List<AgentTimelineEntry>,
+        maxEntries: Int,
+        maxChars: Int,
+    ): Pair<List<AgentTimelineEntry>, Int> {
+        var dropped = if (list.size <= maxEntries) 0 else list.size - maxEntries
+        var keep = if (list.size <= maxEntries) list else list.takeLast(maxEntries)
+        // Never lose an unanswered approval just because the transcript is huge.
         val pending = list.filterIsInstance<AgentTimelineEntry.Approval>()
             .filter { approval ->
                 !approval.resolved &&
                     keep.none { it is AgentTimelineEntry.Approval && it.id == approval.id }
             }
         if (pending.isNotEmpty()) {
-            // Pending approvals are the one thing that must survive truncation.
+            // Pending approvals are the one thing that must survive trimming.
             // Keep them first, then fill the remaining room with the newest entries.
-            val room = (MAX_ENTRIES - pending.size).coerceAtLeast(0)
-            keep = pending.take(MAX_ENTRIES) + keep.takeLast(room)
+            val room = (maxEntries - pending.size).coerceAtLeast(0)
+            keep = pending.take(maxEntries) + keep.takeLast(room)
         }
 
-        // A 4000-entry cap alone is not a memory bound: each entry can carry up to
-        // 120k characters. Enforce a total text budget as well, dropping the
-        // oldest non-approval rows first. This keeps a hostile/runaway tool from
-        // growing the in-memory transcript without bound.
+        // Keep the live in-memory window bounded; older rows stay in the JSONL
+        // log and are paged back in on demand (see AgentTimelinePager).
         var total = keep.sumOf(::textSize)
-        if (total <= MAX_TOTAL_TEXT_CHARS) return keep
+        if (total <= maxChars) return keep to dropped
+        // Drop oldest non-approvals, scanning forward only: after a removal
+        // the next candidate sits at the same index, so this stays O(n)
+        // instead of rescanning from the head for every dropped row.
         val mutable = keep.toMutableList()
-        while (total > MAX_TOTAL_TEXT_CHARS && mutable.isNotEmpty()) {
-            val dropIndex = mutable.indexOfFirst { it !is AgentTimelineEntry.Approval }
-            if (dropIndex < 0) break
+        var dropIndex = 0
+        while (total > maxChars && dropIndex < mutable.size) {
+            if (mutable[dropIndex] is AgentTimelineEntry.Approval) {
+                dropIndex++
+                continue
+            }
+            dropped++
             total -= textSize(mutable.removeAt(dropIndex))
         }
-        return mutable
+        return mutable to dropped
     }
 
     /**
@@ -929,8 +1089,70 @@ data class AgentTimeline(
     }
 
     companion object {
-        const val MAX_ENTRIES: Int = 4000
-        /** Roughly 2 MB of UTF-16 text for the live transcript. */
+        /** Text-budget contribution of one row, shared by live trim and page caps. */
+        internal fun textChars(entry: AgentTimelineEntry): Int = when (entry) {
+            is AgentTimelineEntry.UserMessage -> entry.text.length
+            is AgentTimelineEntry.AssistantMessage -> entry.text.length
+            is AgentTimelineEntry.ReasoningMessage -> entry.text.length
+            is AgentTimelineEntry.Aside -> entry.question.length + entry.text.length
+            is AgentTimelineEntry.ToolCall ->
+                entry.name.length + (entry.input?.length ?: 0) + (entry.output?.length ?: 0)
+            is AgentTimelineEntry.Diff -> (entry.path?.length ?: 0) + entry.patch.length
+            is AgentTimelineEntry.Approval -> {
+                val a = entry.approval
+                val form = a.form
+                a.title.length + (a.description?.length ?: 0) + (a.toolName?.length ?: 0) +
+                    (a.command?.length ?: 0) + (a.input?.length ?: 0) +
+                    a.suggestions.sumOf { it.length } +
+                    a.questions.sumOf { q ->
+                        q.header.length + q.question.length +
+                            q.options.sumOf { o -> o.label.length + (o.description?.length ?: 0) }
+                    } +
+                    (form?.title?.length ?: 0) + (form?.message?.length ?: 0) +
+                    (form?.fields?.sumOf { field ->
+                        field.key.length + field.title.length + (field.description?.length ?: 0) +
+                            (field.format?.length ?: 0) + (field.placeholder?.length ?: 0) +
+                            (field.pattern?.length ?: 0) + (field.url?.length ?: 0) +
+                            field.options.sumOf { option ->
+                                option.value.length + option.label.length +
+                                    (option.description?.length ?: 0)
+                            } +
+                            (field.defaultValue?.let(::formValueSize) ?: 0) +
+                            field.conditions.sumOf { condition ->
+                                condition.key.length + formValueSize(condition.value)
+                            }
+                    } ?: 0)
+            }
+            is AgentTimelineEntry.Notice -> entry.text.length +
+                (entry.arg1?.length ?: 0) + (entry.arg2?.length ?: 0)
+            is AgentTimelineEntry.ModelChoices -> entry.models.sumOf { model ->
+                model.id.length + (model.label?.length ?: 0) + (model.description?.length ?: 0)
+            } + (entry.current?.length ?: 0)
+            is AgentTimelineEntry.BackgroundJobs -> entry.jobs.sumOf { job ->
+                job.id.length + job.kind.length + job.status.length +
+                    (job.title?.length ?: 0) + (job.detail?.length ?: 0) +
+                    (job.childSessionId?.length ?: 0)
+            }
+            is AgentTimelineEntry.Error -> entry.message.length
+            is AgentTimelineEntry.TurnBoundary -> entry.status.length
+        }
+
+        private fun formValueSize(value: AgentFormValue): Int = when (value) {
+            is AgentFormValue.Text -> value.value.length
+            is AgentFormValue.NumberValue, is AgentFormValue.BooleanValue -> 0
+            is AgentFormValue.Selections -> value.values.sumOf { it.length }
+        }
+
+        /**
+         * Safe live-window cap: older rows are not lost (the JSONL log keeps
+         * them) and can be paged back in through AgentTimelinePager.
+         */
+        const val MAX_ENTRIES: Int = 4_000
+        /**
+         * Roughly 2 MB of UTF-16 text in the live window. Older rows stay in
+         * the on-disk log; a runaway harness still cannot grow live memory
+         * without bound.
+         */
         const val MAX_TOTAL_TEXT_CHARS: Int = 1_000_000
         /** Bound the number of suggested rules rendered on one approval card. */
         const val MAX_APPROVAL_SUGGESTIONS: Int = 32

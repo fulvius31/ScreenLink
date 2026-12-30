@@ -2,7 +2,7 @@ package com.sangiorgisrl.screenlink.ssh
 
 import java.net.InetSocketAddress
 import java.net.Socket
-import java.net.SocketTimeoutException
+
 
 /**
  * One question, asked without credentials: does the host ever speak first?
@@ -65,11 +65,11 @@ class BannerProbe(
                 // the connection open in silence: what matters is that it never spoke.
                 if (read == 0) Answer(null, false) else Answer(latency, String(buffer, 0, read).startsWith("SSH-"))
             }
-        }.getOrElse { error ->
+        }.getOrElse {
             // A timeout here is the answer, not a failure: the port accepted the connection
             // and never spoke. Anything else (refused, no route, DNS) says the same thing
             // about this dial.
-            if (error is SocketTimeoutException) Answer(null, false) else Answer(null, false)
+            Answer(null, false)
         }
     }
 }

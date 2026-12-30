@@ -41,8 +41,6 @@ class ConnectivityMonitor(context: Context) {
             as? ConnectivityManager
 
     private val registered = AtomicBoolean(false)
-    private var defaultRegistered = false
-    private var allRegistered = false
 
     /**
      * handle -> what Android says about that network, kept until the network is lost. A
@@ -75,10 +73,8 @@ class ConnectivityMonitor(context: Context) {
         // Each listener is tracked separately: the default listener alone still reports a
         // handover (only "a network appeared/disappeared under an unchanged default" would
         // be missed), which is far better than no monitoring at all.
-        defaultRegistered = runCatching {
-            manager.registerDefaultNetworkCallback(defaultCallback)
-        }.isSuccess
-        allRegistered = runCatching {
+        runCatching { manager.registerDefaultNetworkCallback(defaultCallback) }
+        runCatching {
             // A request with no requirements matches every network, which is what the
             // accumulated set needs: a LAN-only network the server sits on is just as much
             // a path as one the framework happens to call INTERNET.
@@ -94,53 +90,41 @@ class ConnectivityMonitor(context: Context) {
                     allCallback,
                 )
             }
-        }.isSuccess
+        }
         publish()
     }
 
-    fun stop() {
-        if (!registered.compareAndSet(true, false)) return
-        val manager = manager
-        if (defaultRegistered) runCatching { manager?.unregisterNetworkCallback(defaultCallback) }
-        if (allRegistered) runCatching { manager?.unregisterNetworkCallback(allCallback) }
-        defaultRegistered = false
-        allRegistered = false
-        synchronized(seen) { seen.clear() }
-    }
-
     private fun anyNetworkRequest(): NetworkRequest = NetworkRequest.Builder().build()
+
+    /** A network appeared or changed: remember what it is, then republish. */
+    private fun onSeen(network: Network, capabilities: NetworkCapabilities?) {
+        remember(network, capabilities)
+        publish()
+    }
 
     private val defaultCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
             // Remembered here too: this listener can see the VPN network before the other
             // one does, and `viaVpn` is read from what is known about the default.
-            remember(network, capabilitiesOf(network))
-            publish()
+            onSeen(network, capabilitiesOf(network))
         }
 
         override fun onLost(network: Network) = publish()
 
-        override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
-            remember(network, capabilities)
-            publish()
-        }
+        override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) =
+            onSeen(network, capabilities)
     }
 
     private val allCallback = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) {
-            remember(network, capabilitiesOf(network))
-            publish()
-        }
+        override fun onAvailable(network: Network) = onSeen(network, capabilitiesOf(network))
 
         override fun onLost(network: Network) {
             forget(network)
             publish()
         }
 
-        override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
-            remember(network, capabilities)
-            publish()
-        }
+        override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) =
+            onSeen(network, capabilities)
     }
 
     private fun capabilitiesOf(network: Network): NetworkCapabilities? =

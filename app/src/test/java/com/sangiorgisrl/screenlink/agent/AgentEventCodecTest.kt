@@ -46,6 +46,47 @@ class AgentEventCodecTest {
     }
 
     @Test
+    fun `a command subagent snapshot keeps its append flag`() {
+        val event = AgentEvent.BackgroundJobs(
+            eventId = "jobs-subagents",
+            at = 30,
+            jobs = listOf(
+                AgentBackgroundJob(
+                    id = "ses-child",
+                    kind = "subagent",
+                    status = "completed",
+                    childSessionId = "ses-child",
+                    cancellable = false,
+                ),
+            ),
+            replace = false,
+        )
+        assertEquals(event, roundTrip(event))
+    }
+
+    @Test
+    fun `a session-derived subagent row keeps its non-cancellable flag`() {
+        // /subagents rows are built from the session list, so their id is a
+        // child session id with no job to cancel; losing that flag on a
+        // restart would put a Cancel button on a row that cannot cancel.
+        val event = AgentEvent.BackgroundJobs(
+            eventId = "jobs-subagents",
+            at = 30,
+            jobs = listOf(
+                AgentBackgroundJob(
+                    id = "ses-child",
+                    kind = "subagent",
+                    status = "running",
+                    title = "Review fix bullet 1",
+                    childSessionId = "ses-child",
+                    cancellable = false,
+                ),
+            ),
+        )
+        assertEquals(event, roundTrip(event))
+    }
+
+    @Test
     fun `user and assistant text round-trip`() {
         val user = AgentEvent.UserMessage(eventId = "u1", at = 10, text = "hello")
         assertEquals(user, roundTrip(user))
@@ -541,6 +582,69 @@ class AgentEventCodecTest {
         )
         val json = AgentSessionCodec.toJson(session)
         assertEquals(session, AgentSessionCodec.fromJson(json))
+    }
+
+    @Test
+    fun `a history user message round-trips with its flag`() {
+        val prompt = AgentEvent.UserMessage(eventId = "msg_u", at = 10, text = "first prompt", history = true)
+        val decoded = roundTrip(prompt) as AgentEvent.UserMessage
+        assertTrue(decoded.history)
+        assertEquals(prompt, decoded)
+    }
+
+    @Test
+    fun `full-history rows round-trip with their flag on all message kinds`() {
+        val user = AgentEvent.UserMessage(
+            eventId = "u1", at = 1, text = "prompt", history = true, fullHistory = true,
+        )
+        val assistant = AgentEvent.AssistantMessage(
+            eventId = "a1", at = 2, text = "reply", history = true, fullHistory = true,
+        )
+        val reasoning = AgentEvent.ReasoningMessage(
+            eventId = "r1", at = 3, text = "thought", history = true, fullHistory = true,
+        )
+        assertEquals(user, roundTrip(user))
+        assertEquals(assistant, roundTrip(assistant))
+        assertEquals(reasoning, roundTrip(reasoning))
+
+        // Legacy snapshots (history without fullHistory) still serialize the old shape.
+        val snapshot = assistant.copy(fullHistory = false)
+        val json = AgentEventCodec.toJson(snapshot)
+        assertFalse(JSONObject(json).has("fullHistory"))
+        assertEquals(snapshot, AgentEventCodec.fromJson(json))
+    }
+
+    @Test
+    fun `a child session round-trips with its parent, and a top-level one omits it`() {
+        val child = AgentSession(
+            id = "child-1",
+            connectionId = 7,
+            connectionName = "build box",
+            harness = AgentHarness.OPENCODE,
+            workspace = "/srv/app",
+            model = null,
+            permissionMode = AgentPermissionMode.ASK,
+            remoteSessionId = "ses_child",
+            title = "Map repo",
+            status = AgentSessionStatus.IDLE,
+            createdAt = 100,
+            updatedAt = 200,
+            parentSessionId = "parent-1",
+        )
+        assertEquals(child, AgentSessionCodec.fromJson(AgentSessionCodec.toJson(child)))
+        assertTrue(AgentSessionCodec.fromJson(AgentSessionCodec.toJson(child))!!.isSubagent)
+
+        val top = child.copy(id = "top-1", remoteSessionId = null, parentSessionId = null)
+        assertFalse(AgentSessionCodec.toJson(top).has("parentSessionId"))
+        assertEquals(top, AgentSessionCodec.fromJson(AgentSessionCodec.toJson(top)))
+
+        val readonly = child.copy(readOnly = true)
+        assertEquals(readonly, AgentSessionCodec.fromJson(AgentSessionCodec.toJson(readonly)))
+        assertFalse(AgentSessionCodec.toJson(top).has("readOnly"))
+
+        val attached = top.copy(externalServerPort = 4096, externalServerOwnerId = "owner-1")
+        assertEquals(attached, AgentSessionCodec.fromJson(AgentSessionCodec.toJson(attached)))
+        assertFalse(AgentSessionCodec.toJson(top).has("externalServerPort"))
     }
 
     @Test

@@ -79,13 +79,21 @@ class HomeViewModel internal constructor(
     private val _deleted = Channel<DeletedConnection>(Channel.BUFFERED)
     val deleted: Channel<DeletedConnection> = _deleted
 
+    /** Connection ids with a delete in flight; a second tap must not re-delete. */
+    private val deletingIds = java.util.Collections.synchronizedSet(mutableSetOf<Long>())
+
     fun deleteConnection(connection: ConnectionEntity) {
+        if (!deletingIds.add(connection.id)) return
         viewModelScope.launch {
-            // Capture the key links BEFORE deleting: the junction rows are removed
-            // with the connection, and Undo has to put them back.
-            val keyIds = repository.getKeyIdsForConnection(connection.id)
-            repository.delete(connection)
-            _deleted.send(DeletedConnection(connection, keyIds))
+            try {
+                // Capture the key links BEFORE deleting: the junction rows are
+                // removed with the connection, and Undo has to put them back.
+                val keyIds = repository.getKeyIdsForConnection(connection.id)
+                repository.delete(connection)
+                _deleted.send(DeletedConnection(connection, keyIds))
+            } finally {
+                deletingIds.remove(connection.id)
+            }
         }
     }
 

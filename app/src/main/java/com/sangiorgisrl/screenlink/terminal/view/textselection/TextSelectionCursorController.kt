@@ -345,10 +345,4 @@ class TextSelectionCursorController(private val terminalView: TerminalView) : Cu
     }
 
     fun getActionMode(): ActionMode? = actionMode
-
-    /** True while the start handle is the one being dragged. */
-    fun isSelectionStartDragged(): Boolean = startHandle.isDragging
-
-    /** True while the end handle is the one being dragged. */
-    fun isSelectionEndDragged(): Boolean = endHandle.isDragging
 }

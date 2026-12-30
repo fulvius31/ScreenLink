@@ -68,6 +68,10 @@ class VpnSafeSocketFactory(
         }.onFailure { Log.w(TAG, "TCP_WINDOW_CLAMP failed: ${it.message}") }
     }
 
+    // Reaching the socket's FileDescriptor is the whole point of this class:
+    // the private impl/fd fields are the only path to a setsockopt on a
+    // plain Socket, and every access is guarded by runCatching.
+    @SuppressLint("DiscouragedPrivateApi")
     private fun fileDescriptor(socket: Socket): FileDescriptor? = runCatching {
         val implField: Field = Socket::class.java.getDeclaredField("impl")
         implField.isAccessible = true

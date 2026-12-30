@@ -136,7 +136,7 @@ class ConnectionFormViewModel internal constructor(
         it.copy(password = value, clearPassword = if (value.isNotEmpty()) false else it.clearPassword)
     }
     fun updateScreenSessionName(value: String) = _state.update {
-        it.copy(screenSessionName = value.replace(Regex("[\r\n\u0000]"), ""))
+        it.copy(screenSessionName = ConnectionValidation.sanitizeSessionName(value))
     }
     fun togglePasswordVisibility() = _state.update { it.copy(showPassword = !it.showPassword) }
 

@@ -18,7 +18,7 @@ class ConnectionExportFormatTest {
 
     private companion object {
         /** Test-only KDF cost; [ExportCrypto.ITERATIONS] is pinned below. */
-        const val TEST_ITERATIONS = 10_000
+        const val TEST_ITERATIONS = 600_000
         const val EXPORTED_AT = "2026-12-09T14:03:11Z"
     }
 
@@ -169,6 +169,21 @@ class ConnectionExportFormatTest {
     }
 
     @Test
+    fun `an envelope claiming absurd iterations is rejected before deriving`() {
+        val envelope = JSONObject(
+            ExportCrypto.seal(
+                ConnectionExportFormat.buildDocument(emptyList(), emptyList(), EXPORTED_AT),
+                "pass".toCharArray(),
+                TEST_ITERATIONS,
+            )
+        )
+        envelope.put("iterations", Int.MAX_VALUE)
+        assertThrows(ExportDecryptException::class.java) {
+            ExportCrypto.open(envelope.toString(), "pass".toCharArray())
+        }
+    }
+
+    @Test
     fun `a wrong passphrase fails authentication instead of yielding garbage`() {
         val envelope = ExportCrypto.seal(
             ConnectionExportFormat.buildDocument(emptyList(), emptyList(), EXPORTED_AT),
@@ -255,4 +270,59 @@ class ConnectionExportFormatTest {
             ExportCrypto.seal("{}", CharArray(0), TEST_ITERATIONS)
         }
     }
+
+    @Test
+    fun `envelopes below the production iteration floor are rejected`() {
+        val envelope = JSONObject(
+            ExportCrypto.seal(
+                ConnectionExportFormat.buildDocument(emptyList(), emptyList(), EXPORTED_AT),
+                "pass".toCharArray(),
+                TEST_ITERATIONS,
+            )
+        )
+        envelope.put("iterations", 10_000)
+        assertThrows(ExportDecryptException::class.java) {
+            ExportCrypto.open(envelope.toString(), "pass".toCharArray())
+        }
+    }
+
+
+    @Test
+    fun `deeply nested JSON is rejected without a StackOverflowError`() {
+        val nested = "[".repeat(200) + "1" + "]".repeat(200)
+        val failure = assertThrows(ExportDecryptException::class.java) {
+            ExportCrypto.open(nested, "pass".toCharArray())
+        }
+        assertTrue(failure is ExportDecryptException)
+    }
+
+    @Test
+    fun `iterations above the ceiling and bad salt or IV sizes are rejected`() {
+        val base = JSONObject(
+            ExportCrypto.seal(
+                ConnectionExportFormat.buildDocument(emptyList(), emptyList(), EXPORTED_AT),
+                "pass".toCharArray(),
+                TEST_ITERATIONS,
+            )
+        )
+        val tooMany = JSONObject(base.toString()).put("iterations", ExportCrypto.MAX_IMPORT_ITERATIONS + 1)
+        assertThrows(ExportDecryptException::class.java) {
+            ExportCrypto.open(tooMany.toString(), "pass".toCharArray())
+        }
+        val badSalt = JSONObject(base.toString()).put(
+            "salt",
+            java.util.Base64.getEncoder().encodeToString(ByteArray(15)),
+        )
+        assertThrows(ExportDecryptException::class.java) {
+            ExportCrypto.open(badSalt.toString(), "pass".toCharArray())
+        }
+        val badIv = JSONObject(base.toString()).put(
+            "iv",
+            java.util.Base64.getEncoder().encodeToString(ByteArray(11)),
+        )
+        assertThrows(ExportDecryptException::class.java) {
+            ExportCrypto.open(badIv.toString(), "pass".toCharArray())
+        }
+    }
+
 }

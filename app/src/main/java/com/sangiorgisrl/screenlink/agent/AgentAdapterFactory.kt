@@ -19,5 +19,6 @@ class AgentAdapterFactory(private val ssh: SshClient) {
         AgentHarness.CODEX -> CodexAppServerAdapter(ssh, sshSession, agent, sink)
         AgentHarness.CLAUDE -> ClaudeStreamJsonAdapter(ssh, sshSession, agent, sink)
         AgentHarness.OPENCODE -> OpenCodeAdapter(ssh, sshSession, agent, sink, vpnSafe)
+        AgentHarness.ANTIGRAVITY -> AgyStreamJsonAdapter(ssh, sshSession, agent, sink)
     }
 }

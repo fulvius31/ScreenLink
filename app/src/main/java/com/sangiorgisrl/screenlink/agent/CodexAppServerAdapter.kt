@@ -28,6 +28,7 @@ class CodexAppServerAdapter(
         private const val TAG = "CodexAgent"
         private const val INIT_TIMEOUT_MS = 20_000L
         private const val REQUEST_TIMEOUT_MS = 20_000L
+        private const val MAX_HISTORY_PAGES = 20
     }
 
     private val ids = RequestIds()
@@ -37,7 +38,15 @@ class CodexAppServerAdapter(
     private val approvalParams = ConcurrentHashMap<String, JSONObject>()
     private val closed = AtomicBoolean(false)
     private var channel: SshLineChannel? = null
-    /** The detached remote harness this adapter attaches to; survives disconnects. */
+    /**
+     * The detached remote harness this adapter attaches to; survives disconnects.
+     *
+     * A child thread still gets its own app-server/stdio channel: Codex app-server
+     * speaks JSON-RPC over ONE stdin/stdout pair, and attaching a second reader to
+     * the parent's screen would split the parent's lines (the one-reader-per-pipe
+     * rule). Child threads are persisted by Codex and resumed by id in this
+     * process; the parent transcript remains owned by the parent adapter.
+     */
     private val screen = AgentScreenChannel(ssh, sshSession, agent.id)
     private var threadId: String? = agent.remoteSessionId
     private val turns = CodexTurnTracker()
@@ -130,6 +139,11 @@ class CodexAppServerAdapter(
             // thread; sending the handshake again on a live stream would be a
             // protocol error. Requests that were in flight when the connection
             // dropped are gone, but the turn itself kept running.
+            if (agent.parentSessionId != null) {
+                // A child row opened against its live parent still needs its
+                // already-finished items hydrated into this device's transcript.
+                hydrateChildHistory(threadId ?: agent.remoteSessionId.orEmpty())
+            }
             sink.offer(
                 AgentEvent.Status(
                     text = "Re-attached to the Codex harness that kept running",
@@ -156,7 +170,10 @@ class CodexAppServerAdapter(
                     agent.remoteSessionId,
                     workspace,
                     agent.permissionMode,
-                    model = agent.model,
+                    // A child was spawned with whatever model its parent chose;
+                    // the thread response already reports the actual model, so
+                    // resuming must not rewrite it to the parent's.
+                    model = if (agent.parentSessionId == null) agent.model else null,
                 ),
                 threadRequestId.toString(),
                 REQUEST_TIMEOUT_MS,
@@ -187,7 +204,54 @@ class CodexAppServerAdapter(
                     ?: agent.model,
             )
         )
+        // A child thread's conversation already happened under its parent;
+        // this device has never seen it, so load the persisted items before
+        // declaring the session connected.
+        if (agent.parentSessionId != null) {
+            hydrateChildHistory(openedThread)
+        }
         connected = true
+    }
+
+    /**
+     * Recover a child thread's persisted items, oldest first. Best-effort:
+     * a server without item pagination must not fail the attach, and the
+     * live stream fills the rest. Pages are bounded so a huge thread cannot
+     * stall the connect.
+     */
+    private suspend fun hydrateChildHistory(threadId: String) {
+        val seen = mutableSetOf<String>()
+        var cursor: String? = null
+        repeat(MAX_HISTORY_PAGES) {
+            // Best-effort: request() throws on timeout/channel failure, and
+            // that must not fail the attach — the live stream fills the rest.
+            val response = runCatching {
+                val requestId = ids.next()
+                request(
+                    CodexAppServerProtocol.threadItemsListRequest(requestId, threadId, cursor),
+                    requestId.toString(),
+                    REQUEST_TIMEOUT_MS,
+                )
+            }.getOrNull() ?: return
+            if (response.has("error")) return
+            val result = response.optJSONObject("result") ?: return
+            val data = result.optJSONArray("data") ?: return
+            for (event in CodexAppServerProtocol.historyEventsFromItems(data)) {
+                // The same item can repeat across a page boundary; offering
+                // it twice would duplicate a tool output. Tool events carry
+                // fresh eventIds, so key them by kind + toolId (started and
+                // finished share a toolId but are different events).
+                val key = when (event) {
+                    is AgentEvent.ToolStarted -> "started:${event.toolId}"
+                    is AgentEvent.ToolOutput -> "output:${event.toolId}"
+                    is AgentEvent.ToolFinished -> "finished:${event.toolId}"
+                    else -> event.eventId
+                }
+                if (!seen.add(key)) continue
+                sink.offer(event)
+            }
+            cursor = result.optString("nextCursor").takeIf { it.isNotBlank() } ?: return
+        }
     }
 
     override suspend fun sendPrompt(text: String) = withContext(Dispatchers.IO) {
@@ -299,9 +363,33 @@ class CodexAppServerAdapter(
         turns.onInterrupted()
     }
 
+    override suspend fun listSubagents(): List<AgentBackgroundJob> = withContext(Dispatchers.IO) {
+        loadSubagents()
+    }
+
+    /**
+     * Descendant threads at any depth, listed on demand instead of waiting
+     * for a spawn to surface as a tool card. Shared by `/subagents` and the
+     * session-details list.
+     */
+    private suspend fun loadSubagents(): List<AgentBackgroundJob> {
+        val id = threadId ?: throw AgentException("Codex session is not connected")
+        val requestId = ids.next()
+        val response = request(
+            CodexAppServerProtocol.threadListDescendantsRequest(requestId, id),
+            requestId.toString(),
+            REQUEST_TIMEOUT_MS,
+        )
+        if (response.has("error")) {
+            throw AgentException("Codex could not list sub-agent threads: ${errorText(response)}")
+        }
+        return CodexAppServerProtocol.subagentJobsFromResult(response)
+    }
+
     override suspend fun runCommand(name: String, args: String) = withContext(Dispatchers.IO) {
         val id = threadId ?: throw AgentException("Codex session is not connected")
         when (name) {
+            "subagents" -> sink.publishSubagents(loadSubagents(), "Codex", "thread")
             "models" -> {
                 val requestId = ids.next()
                 val response = request(

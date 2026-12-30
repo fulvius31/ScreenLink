@@ -379,13 +379,6 @@ class FilesViewModel(
         _state.update { it.copy(query = "") }
     }
 
-    fun openHome() {
-        // Walking somewhere else is a new folder, so the old words are dropped with
-        // it: a box that still says "pdf" over a listing that has none looks broken.
-        clearQuery()
-        load(null)
-    }
-
     fun enter(entry: RemoteEntry) {
         clearQuery()
         load(entry.path)

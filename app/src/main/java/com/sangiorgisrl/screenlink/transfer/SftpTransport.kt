@@ -137,6 +137,9 @@ class SftpTransport(
         }
     }
 
+    override fun remoteSize(path: String): Long? =
+        runCatching { channel.stat(path).size }.getOrNull()
+
     override fun close() {
         runCatching { channel.disconnect() }
         runCatching { session.disconnect() }

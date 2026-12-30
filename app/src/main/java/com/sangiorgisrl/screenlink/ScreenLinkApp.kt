@@ -68,7 +68,15 @@ class ScreenLinkApp : Application() {
     val sshConnector: SshConnector by lazy {
         SshConnector(
             ssh = sshClient,
-            rebindFingerprint = { id, fingerprint -> repository.rebindFingerprint(id, fingerprint) },
+            rebindFingerprint = { id, host, port, expectedPriorFingerprint, fingerprint ->
+                repository.rebindFingerprint(
+                    id,
+                    host,
+                    port,
+                    expectedPriorFingerprint,
+                    fingerprint,
+                )
+            },
             confirmation = hostKeyTrustPrompt,
         )
     }
@@ -145,6 +153,9 @@ class ScreenLinkApp : Application() {
         // A share-sheet grant cannot outlive the process, so staged copies left
         // behind by an earlier run are unreachable garbage in the cache.
         ShareInbox.pruneStaged(this)
+        // Same for staged exports: a share chooser that was dismissed leaves
+        // the encrypted envelope behind, and it must not linger between runs.
+        runCatching { java.io.File(cacheDir, "exports").deleteRecursively() }
         // Persisted read/write grants are scoped to an in-process transfer queue.
         // A new process has none, so anything left over from the previous run is a
         // permission held for nothing. This runs before any screen can take a new

@@ -11,7 +11,6 @@ import android.util.TypedValue
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
-import android.view.inputmethod.InputMethodManager
 import com.sangiorgisrl.screenlink.terminal.emulator.TermSession
 import com.sangiorgisrl.screenlink.terminal.emulator.TerminalSessionClient
 import com.sangiorgisrl.screenlink.terminal.view.TerminalView
@@ -22,7 +21,6 @@ import kotlin.math.roundToInt
  * {@link TerminalViewClient} for the SSH terminal screen.
  *
  * Wires the terminal view the way a terminal emulator has to be wired:
- * - tapping the screen shows the soft keyboard (InputMethodManager, with a delay)
  * - pinch-zoom steps the font size up/down (onScale() -> changeFontSize)
  */
 class DefaultTerminalViewClient(
@@ -78,27 +76,6 @@ class DefaultTerminalViewClient(
             sp,
             terminalView.resources.displayMetrics,
         ).roundToInt()
-
-    private val showKeyboardRunnable = Runnable {
-        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-        try {
-            imm?.showSoftInput(terminalView, 0)
-        } catch (_: Exception) {
-            // Ignore - keyboard may already be visible.
-        }
-    }
-
-    /** Call after attach to request the software keyboard (the IME needs a delay). */
-    fun showKeyboard() {
-        terminalView.removeCallbacks(showKeyboardRunnable)
-        terminalView.postDelayed(showKeyboardRunnable, 300)
-    }
-
-    fun hideKeyboard() {
-        terminalView.removeCallbacks(showKeyboardRunnable)
-        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-        imm?.hideSoftInputFromWindow(terminalView.windowToken, 0)
-    }
 
     override fun onSingleTapUp(e: MotionEvent) {
         onTerminalTapped()

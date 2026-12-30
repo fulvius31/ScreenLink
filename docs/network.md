@@ -72,16 +72,16 @@ VPN paths built for mobile links silently drop
 packets above ~1.3 KB, and ScreenLink keeps both the handshake and the data under that line.
 The key exchange stays in the few-hundred-byte shape every tunnel carries; the post-quantum
 `mlkem768x25519-sha256` - which OpenSSH picks whenever a client offers it - is therefore not
-offered today: its 1088-byte pieces turn a 250-byte exchange into 1.3 KB+ and a
+offered on mobile/VPN-safe paths: its 1088-byte pieces turn a 250-byte exchange into 1.3 KB+ and a
 "the server answered instantly, then the negotiation never finished" stall is what that looks
-like on a 1400-MTU tunnel. Every long-lived SSH channel then advertises a 768-byte max packet,
+like on a 1400-MTU tunnel. On Wi-Fi it *is* offered (see "Network-aware agent SSH" below). Every long-lived SSH channel then advertises a 768-byte max packet,
 so terminal output, agent HTTP responses and history pages are segmented below the drop
 threshold too. The agent's SSH socket goes further and advertises a TCP MSS the tunnel can
 carry (1024, which the kernel turns into ~984), so the server's TCP never sends a 1.4 KiB
 segment; its loopback forward also advertises 448-byte SSH packets and an 896-byte channel
 window, so TCP cannot coalesce several packets into the dropped size. curve25519 keeps the
-sessions fully encrypted; post-quantum comes back when the path proves it carries the bigger
-packets. See [privacy.md](privacy.md).
+sessions fully encrypted on mobile paths; post-quantum is offered on Wi-Fi, where the path
+proves it carries the bigger packets. See [privacy.md](privacy.md).
 
 ## Network-aware agent SSH
 
@@ -105,7 +105,7 @@ key exchange, AES-CBC and 3DES are not offered.
 
 The policy is kept modern **and small**. `mlkem768x25519-sha256` - the post-quantum hybrid
 key exchange OpenSSH 9.x+ happily picks whenever a client offers it, and which jsch's own
-defaults do - is deliberately **not offered**, because its ML-KEM-768 pieces are 1088-byte
+defaults do - is deliberately **not offered on mobile/VPN-safe paths**, because its ML-KEM-768 pieces are 1088-byte
 keys and ciphertexts: offering it turns a ~250-byte key exchange into 1.3 KB+ packets, and
 VPN paths built for mobile links silently drop exactly those. On one real 1400-MTU tunnel
 that was the whole failure: ScreenLink's key-exchange segment (1 388 B) was retransmitted

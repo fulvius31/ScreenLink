@@ -49,11 +49,11 @@ object SlashCommands {
     private const val MAX_COMMAND_CHARS = 64
 
     /**
-     * Measured sizes: the OpenCode set ScreenLink can run is 15 commands, Codex's
-     * is 10, so 16 keeps a bare `/` complete for every harness here while still
+     * Measured sizes: the OpenCode set ScreenLink can run is 17 commands, Codex's
+     * is 10, so 17 keeps a bare `/` complete for every harness here while still
      * bounding what one keystroke can render.
      */
-    private const val MAX_AUTOCOMPLETE = 16
+    private const val MAX_AUTOCOMPLETE = 17
 
     private data class Spec(
         val name: String,
@@ -103,6 +103,8 @@ object SlashCommands {
                 // real protocol call rather than a local guess.
                 AgentHarness.CLAUDE to SlashAction.REMOTE,
                 AgentHarness.OPENCODE to SlashAction.REMOTE,
+                // `agy models` prints the catalogue; a one-shot SSH exec reads it.
+                AgentHarness.ANTIGRAVITY to SlashAction.REMOTE,
             ),
         ),
         Spec(
@@ -110,7 +112,14 @@ object SlashCommands {
             aliases = emptySet(),
             descriptionRes = R.string.agent_cmd_model,
             takesArgs = true,
-            actions = all(SlashAction.REMOTE),
+            actions = mapOf(
+                AgentHarness.CODEX to SlashAction.REMOTE,
+                AgentHarness.CLAUDE to SlashAction.REMOTE,
+                AgentHarness.OPENCODE to SlashAction.REMOTE,
+                // --model is a launch flag: the adapter restarts the
+                // process on the same conversation id with the new flag.
+                AgentHarness.ANTIGRAVITY to SlashAction.REMOTE,
+            ),
         ),
         Spec(
             name = "effort",
@@ -133,6 +142,9 @@ object SlashCommands {
                 // so the app checks the level against the model's own variants
                 // and refuses (never routeMisses) what the catalogue lacks.
                 AgentHarness.OPENCODE to SlashAction.REMOTE,
+                // --effort is a launch flag too; the adapter restarts the
+                // conversation with the new level.
+                AgentHarness.ANTIGRAVITY to SlashAction.REMOTE,
             ),
         ),
         Spec(
@@ -145,6 +157,7 @@ object SlashCommands {
                 // the compact_boundary event the protocol parser already shows.
                 AgentHarness.CLAUDE to SlashAction.FORWARD,
                 AgentHarness.OPENCODE to SlashAction.REMOTE,
+                AgentHarness.ANTIGRAVITY to SlashAction.UNSUPPORTED,
             ),
         ),
         Spec(
@@ -162,6 +175,7 @@ object SlashCommands {
                 AgentHarness.CLAUDE to SlashAction.FORWARD,
                 AgentHarness.OPENCODE to SlashAction.REMOTE,
                 AgentHarness.CODEX to SlashAction.UNSUPPORTED,
+                AgentHarness.ANTIGRAVITY to SlashAction.UNSUPPORTED,
             ),
         ),
         Spec(
@@ -187,6 +201,7 @@ object SlashCommands {
                 // at session creation.
                 AgentHarness.CLAUDE to SlashAction.REMOTE,
                 AgentHarness.CODEX to SlashAction.UNSUPPORTED,
+                AgentHarness.ANTIGRAVITY to SlashAction.UNSUPPORTED,
             ),
         ),
         Spec(
@@ -203,6 +218,7 @@ object SlashCommands {
             actions = mapOf(
                 AgentHarness.OPENCODE to SlashAction.REMOTE,
                 AgentHarness.CODEX to SlashAction.UNSUPPORTED,
+                AgentHarness.ANTIGRAVITY to SlashAction.UNSUPPORTED,
             ),
         ),
         Spec(
@@ -228,6 +244,22 @@ object SlashCommands {
             actions = mapOf(AgentHarness.OPENCODE to SlashAction.REMOTE),
         ),
         Spec(
+            // The child sessions this parent spawned, on demand instead of
+            // waiting for the background card. OpenCode walks the session list
+            // by parentID (descendants included), Codex lists descendant threads, and
+            // Claude enumerates the subagent transcripts on the host; every
+            // row is openable as its own session (read-only for Claude).
+            name = "subagents",
+            aliases = setOf("children"),
+            descriptionRes = R.string.agent_cmd_subagents,
+            actions = mapOf(
+                AgentHarness.OPENCODE to SlashAction.REMOTE,
+                AgentHarness.CODEX to SlashAction.REMOTE,
+                AgentHarness.CLAUDE to SlashAction.REMOTE,
+                AgentHarness.ANTIGRAVITY to SlashAction.UNSUPPORTED,
+            ),
+        ),
+        Spec(
             // Measured: POST /api/session/:id/background answers 204 with no body
             // and is a no-op while the session is idle. Claude Code does know
             // /background, but its own command "sends this session to the
@@ -239,6 +271,7 @@ object SlashCommands {
             actions = mapOf(
                 AgentHarness.OPENCODE to SlashAction.REMOTE,
                 AgentHarness.CLAUDE to SlashAction.UNSUPPORTED,
+                AgentHarness.ANTIGRAVITY to SlashAction.UNSUPPORTED,
             ),
         ),
         Spec(
@@ -266,6 +299,7 @@ object SlashCommands {
                 // OpenCode's TUI makes /clear an alias of /new; the v2 server
                 // creates the replacement session through POST /api/session.
                 AgentHarness.OPENCODE to SlashAction.REMOTE,
+                AgentHarness.ANTIGRAVITY to SlashAction.UNSUPPORTED,
             ),
         ),
         Spec(

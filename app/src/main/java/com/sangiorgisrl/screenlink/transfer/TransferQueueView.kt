@@ -1,5 +1,10 @@
 package com.sangiorgisrl.screenlink.transfer
 
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import com.sangiorgisrl.screenlink.R
+
 /**
  * The copy queue read from OUTSIDE the queue: what still moves, what needs
  * attention, and in which order the rows are shown.
@@ -76,6 +81,34 @@ object TransferQueueView {
         badge.kind == BadgeKind.None || badge.count <= 0 -> null
         badge.count > CAP -> "$CAP+"
         else -> badge.count.toString()
+    }
+
+    /**
+     * What the badge says out loud (TalkBack / accessibility description).
+     *
+     * The number spoken is the REAL count rather than [badgeLabel]'s "99+"
+     * floor: the floor exists so the icon is not pushed off the bar, and
+     * someone asking the button what it holds deserves the exact answer.
+     */
+    @Composable
+    fun badgeDescription(badge: Badge): String {
+        if (badge.kind == BadgeKind.None) {
+            return stringResource(R.string.files_open_transfers)
+        }
+        val detail = when (badge.kind) {
+            BadgeKind.Active -> pluralStringResource(
+                R.plurals.files_badge_active,
+                badge.count,
+                badge.count,
+            )
+            BadgeKind.Attention -> pluralStringResource(
+                R.plurals.files_badge_failed,
+                badge.count,
+                badge.count,
+            )
+            BadgeKind.None -> ""
+        }
+        return stringResource(R.string.files_open_transfers_desc, detail)
     }
 
     /**

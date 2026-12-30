@@ -91,7 +91,7 @@ class SpeechDictationTest {
         f.engine.engine().onReady()
 
         assertEquals(DictationState.Listening(""), f.state())
-        assertTrue(f.dictation.active)
+        assertTrue(f.state().isActive)
     }
 
     // ---- what is shown while talking ----------------------------------------
@@ -147,7 +147,7 @@ class SpeechDictationTest {
 
         assertEquals(listOf("ls -la"), f.typed)
         assertEquals(DictationState.Off, f.state())
-        assertFalse(f.dictation.active)
+        assertFalse(f.state().isActive)
     }
 
     @Test
@@ -176,7 +176,7 @@ class SpeechDictationTest {
 
         assertEquals(DictationState.Finishing("tail -f log"), f.state())
         assertEquals(1, f.engine.stops)
-        assertTrue(f.dictation.active, "the attempt is still in flight until the result lands")
+        assertTrue(f.state().isActive, "the attempt is still in flight until the result lands")
 
         f.engine.engine().onFinal("tail -f logs")
 
@@ -331,7 +331,7 @@ class SpeechDictationTest {
         f.engine.engine().onError(SpeechError.Network)
 
         assertEquals(DictationState.Failed(SpeechError.Network), f.state())
-        assertFalse(f.dictation.active, "nothing is listening any more")
+        assertFalse(f.state().isActive, "nothing is listening any more")
     }
 
     @Test
@@ -520,7 +520,7 @@ class SpeechDictationTest {
 
         f.engine.engine().onDownloading(2_000_000)
         assertEquals(DictationState.Downloading(2_000_000), f.state())
-        assertTrue(f.dictation.active, "the attempt is still in flight: the mic key means stop")
+        assertTrue(f.state().isActive, "the attempt is still in flight: the mic key means stop")
 
         f.engine.engine().onDownloading(9_000_000)
         assertEquals(DictationState.Downloading(9_000_000), f.state())

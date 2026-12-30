@@ -53,11 +53,15 @@ jobs:
       - name: Lint
         run: ./gradlew --no-daemon :app:lintDebug
 
-      # Debug only: it is the variant the tests run against and the variant a tag
-      # publishes. The minified release variant is built locally, not in CI - see
-      # release.yml for why nothing minified is shipped.
+      # The debug APK is the variant a tag publishes. The minified release
+      # variant is built here as a gate only (R8 + lintVitalRelease) - it is
+      # never published, see release.yml - so a proguard regression cannot
+      # reach a local Play build unnoticed.
       - name: Build debug APK
         run: ./gradlew --no-daemon :app:assembleDebug
+
+      - name: Build release APK (gate only, not published)
+        run: ./gradlew --no-daemon :app:assembleRelease
 
       - name: Reports on failure
         if: failure()

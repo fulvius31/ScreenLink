@@ -29,7 +29,7 @@ class ConnectionExporterTest {
 
     private companion object {
         /** Keeps the encrypted-export tests fast; see ExportCrypto.ITERATIONS. */
-        const val TEST_ITERATIONS = 10_000
+        const val TEST_ITERATIONS = 600_000
         const val PASSPHRASE = "export-passphrase"
         const val SEED_PEM =
             "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAAAC3NzaC1lZDI1NTE5AAAA\n-----END OPENSSH PRIVATE KEY-----"
@@ -83,6 +83,13 @@ class ConnectionExporterTest {
             rows[id] = key.copy(id = id)
             stream.value = rows.values.toList()
             return id
+        }
+
+        override suspend fun update(key: SshKeyEntity): Int {
+            if (!rows.containsKey(key.id)) return 0
+            rows[key.id] = key
+            stream.value = rows.values.toList()
+            return 1
         }
 
         override suspend fun delete(key: SshKeyEntity) {

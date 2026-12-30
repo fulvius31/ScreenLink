@@ -72,6 +72,13 @@ internal class FakeSshKeyDao : SshKeyDao {
         return id
     }
 
+    override suspend fun update(key: SshKeyEntity): Int {
+        if (!rows.containsKey(key.id)) return 0
+        rows[key.id] = key
+        stream.value = rows.values.toList()
+        return 1
+    }
+
     override suspend fun delete(key: SshKeyEntity) {
         rows.remove(key.id)
         stream.value = rows.values.toList()

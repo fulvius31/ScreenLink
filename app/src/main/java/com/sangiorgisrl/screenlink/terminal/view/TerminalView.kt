@@ -78,6 +78,9 @@ class TerminalView(context: Context, attrs: AttributeSet?) : View(context, attrs
 
     private var terminalCursorBlinkerHandler: Handler? = null
     private var terminalCursorBlinkerRunnable: CursorBlinker? = null
+    /** What the client asked for, remembered across a detach/reattach. */
+    private var cursorBlinkerRequested: Boolean = false
+    private var cursorBlinkerStartOnlyIfCursorEnabled: Boolean = false
     private var terminalCursorBlinkerRate = 0
 
     /** The top row of text to display. Ranges from -activeTranscriptRows to 0. */
@@ -325,15 +328,6 @@ class TerminalView(context: Context, attrs: AttributeSet?) : View(context, attrs
         const val TERMINAL_CURSOR_BLINK_RATE_MIN = 100
         const val TERMINAL_CURSOR_BLINK_RATE_MAX = 2000
 
-        /**
-         * Sets whether terminal view key logging is enabled or not.
-         *
-         * @param value The boolean value that defines the state.
-         */
-        @JvmStatic
-        fun setIsTerminalViewKeyLoggingEnabled(value: Boolean) {
-            keyLoggingEnabled = value
-        }
     }
 
     /**
@@ -495,39 +489,6 @@ class TerminalView(context: Context, attrs: AttributeSet?) : View(context, attrs
         return em.screen.activeRows + topRow - em.rows
     }
 
-    fun onScreenUpdated() {
-        val em = emulator ?: return
-
-        val rowsInHistory = em.screen.activeTranscriptRows
-        if (topRow < -rowsInHistory) updateTopRow(-rowsInHistory)
-
-        if (isSelectingText()) {
-            // Do not scroll while text is being selected: shift the selection instead so it
-            // stays on the same characters.
-            val rowShift = em.scrollCounter
-            if (-topRow + rowShift > rowsInHistory) {
-                // .. unless that would push it off the top of the transcript, in which case
-                // selection is abandoned and we scroll to the live end.
-                stopTextSelectionMode()
-            } else {
-                updateTopRow(topRow - rowShift)
-                decrementYTextSelectionCursors(rowShift)
-            }
-        }
-
-        // NOTE: new output deliberately does NOT yank the viewport back to the live prompt.
-        // Doing that made finger/button scrolling useless - any output the remote produced
-        // (a prompt redraw, a progress bar, a streaming assistant) instantly undid the
-        // scroll, so it looked like the terminal ignored the gesture. Following stops while
-        // the user is reading scrollback and resumes as soon as they return to the bottom,
-        // which typing does by itself (see scrollToLive()).
-
-        em.clearScrollCounter()
-
-        invalidate()
-        if (accessibilityEnabled) contentDescription = visibleText()
-    }
-
     /**
      * Sets the text size, which in turn sets the number of rows and columns.
      *
@@ -536,12 +497,6 @@ class TerminalView(context: Context, attrs: AttributeSet?) : View(context, attrs
     fun setTextSize(textSize: Int) {
         renderer = TerminalRenderer(textSize, renderer.typeface)
         updateSize()
-    }
-
-    fun setTypeface(newTypeface: Typeface) {
-        renderer = TerminalRenderer(renderer.textSize, newTypeface)
-        updateSize()
-        invalidate()
     }
 
     override fun onCheckIsTextEditor(): Boolean = true
@@ -1122,9 +1077,6 @@ class TerminalView(context: Context, attrs: AttributeSet?) : View(context, attrs
         listener?.onScreenCopyModeChanged(copyModeActive)
     }
 
-    /** True while the remote GNU Screen window is in copy mode (its own scrollback). */
-    val isScreenCopyMode: Boolean get() = copyModeActive
-
     /**
      * Enter or leave GNU Screen's copy-mode scrollback. No-op when already in the requested
      * state, so the UI chip can never desync by double-toggling.
@@ -1210,12 +1162,6 @@ class TerminalView(context: Context, attrs: AttributeSet?) : View(context, attrs
         copyModeRows = 0
         copyModeListener?.onScreenCopyModeChanged(false)
     }
-
-    /**
-     * True while the user is reading history rather than the live prompt - either in this
-     * view's own viewport or inside GNU Screen's copy-mode scrollback.
-     */
-    fun isScrolledBack(): Boolean = topRow != 0 || copyModeActive
 
     /** Put the display back on the live prompt (leaving screen's copy mode if open). */
     fun scrollToLive() {
@@ -1322,26 +1268,38 @@ class TerminalView(context: Context, attrs: AttributeSet?) : View(context, attrs
      */
     @Synchronized
     fun setTerminalCursorBlinkerState(start: Boolean, startOnlyIfCursorEnabled: Boolean) {
-        // Stop any existing cursor blinker callbacks
-        stopTerminalCursorBlinker()
+        // Stop any existing cursor blinker callbacks without forgetting the
+        // caller's latest request yet.
+        stopTerminalCursorBlinkerCallbacks()
 
-        val em = emulator ?: return
+        if (!start) {
+            cursorBlinkerRequested = false
+            emulator?.setCursorBlinkingEnabled(false)
+            return
+        }
 
+        val em = emulator
+        if (em == null) {
+            cursorBlinkerRequested = false
+            return
+        }
         em.setCursorBlinkingEnabled(false)
-
-        if (!start) return
 
         // If cursor blinker is not enabled or is not valid
         if (terminalCursorBlinkerRate < TERMINAL_CURSOR_BLINK_RATE_MIN ||
             terminalCursorBlinkerRate > TERMINAL_CURSOR_BLINK_RATE_MAX
         ) {
+            cursorBlinkerRequested = false
             return
         } else if (startOnlyIfCursorEnabled && !em.isCursorEnabled) {
             logKeyEvents("Ignoring call to start cursor blinker since cursor is not enabled")
+            cursorBlinkerRequested = false
             return
         }
 
         // Start cursor blinker runnable
+        cursorBlinkerRequested = true
+        cursorBlinkerStartOnlyIfCursorEnabled = startOnlyIfCursorEnabled
         logKeyEvents("Starting cursor blinker with the blink rate $terminalCursorBlinkerRate")
         if (terminalCursorBlinkerHandler == null) {
             terminalCursorBlinkerHandler = Handler(Looper.getMainLooper())
@@ -1352,14 +1310,22 @@ class TerminalView(context: Context, attrs: AttributeSet?) : View(context, attrs
         }
     }
 
-    /** Cancel the terminal cursor blinker callbacks. */
-    private fun stopTerminalCursorBlinker() {
+    /** Cancel the terminal cursor blinker callbacks only; used by detach/restart. */
+    private fun stopTerminalCursorBlinkerCallbacks() {
         val handler = terminalCursorBlinkerHandler
         val runnable = terminalCursorBlinkerRunnable
         if (handler != null && runnable != null) {
             logKeyEvents("Stopping cursor blinker")
+            runnable.stop()
             handler.removeCallbacks(runnable)
         }
+        terminalCursorBlinkerRunnable = null
+    }
+
+    /** Cancel the terminal cursor blinker callbacks and forget the request. */
+    private fun stopTerminalCursorBlinker() {
+        cursorBlinkerRequested = false
+        stopTerminalCursorBlinkerCallbacks()
     }
 
     private inner class CursorBlinker(
@@ -1370,11 +1336,20 @@ class TerminalView(context: Context, attrs: AttributeSet?) : View(context, attrs
         /** Starts false so the cursor is visible right after the first toggle. */
         private var cursorVisible = false
 
+        @Volatile
+        private var stopped = false
+
+        /** Stop re-posting even if a run is in flight when stop is called. */
+        fun stop() {
+            stopped = true
+        }
+
         fun setEmulator(emulator: TerminalEmulator?) {
             blinkEmulator = emulator
         }
 
         override fun run() {
+            if (stopped) return
             try {
                 blinkEmulator?.let { em ->
                     // Flip the blink state and invalidate, so onDraw() -> TerminalRenderer
@@ -1385,7 +1360,9 @@ class TerminalView(context: Context, attrs: AttributeSet?) : View(context, attrs
                 }
             } finally {
                 // Re-post with the blink delay to flip the state again.
-                terminalCursorBlinkerHandler?.postDelayed(this, blinkRate.toLong())
+                if (!stopped) {
+                    terminalCursorBlinkerHandler?.postDelayed(this, blinkRate.toLong())
+                }
             }
         }
     }
@@ -1447,10 +1424,26 @@ class TerminalView(context: Context, attrs: AttributeSet?) : View(context, attrs
         textSelectionCursorController?.let {
             viewTreeObserver.addOnTouchModeChangeListener(it)
         }
+        // A detach stopped the self-posting blinker so the view/emulator could be
+        // collected. Reattach restores the last EXPLICIT request (including the
+        // cursor-enabled guard) rather than blindly starting a blinker.
+        if (cursorBlinkerRequested) {
+            if (emulator != null) {
+                setTerminalCursorBlinkerState(true, cursorBlinkerStartOnlyIfCursorEnabled)
+            } else {
+                cursorBlinkerRequested = false
+            }
+        }
     }
 
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
+        // The blinker re-posts itself forever via the main handler; leaving it
+        // running retains this detached view, its emulator and session. Keep the
+        // explicit request flag so reattach can restore it (or stay stopped if the
+        // client turned it off while detached).
+        stopTerminalCursorBlinkerCallbacks()
+        emulator?.setCursorBlinkingEnabled(false)
 
         textSelectionCursorController?.let { controller ->
             // Prevents the selection PopupWindow from outliving its host window, which the

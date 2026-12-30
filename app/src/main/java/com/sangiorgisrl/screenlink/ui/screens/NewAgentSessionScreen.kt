@@ -74,6 +74,7 @@ import com.sangiorgisrl.screenlink.agent.AgentHarness
 import com.sangiorgisrl.screenlink.agent.AgentPermissionMode
 import com.sangiorgisrl.screenlink.agent.AgentThinkingEffort
 import com.sangiorgisrl.screenlink.agent.CodexProfiles
+import com.sangiorgisrl.screenlink.agent.OpenCodeInstance
 import com.sangiorgisrl.screenlink.data.ConnectionEntity
 import com.sangiorgisrl.screenlink.i18n.rememberResolved
 import com.sangiorgisrl.screenlink.i18n.resolve
@@ -114,6 +115,12 @@ fun NewAgentSessionScreen(
     LaunchedEffect(Unit) {
         for (message in viewModel.messages) {
             snackbarHostState.showSnackbar(message.resolve(resources))
+        }
+    }
+    val openCodeInstalled = state.availability[AgentHarness.OPENCODE]?.installed == true
+    LaunchedEffect(state.connectionId, openCodeInstalled) {
+        if (openCodeInstalled && !state.instancesLoaded && !state.discoveringInstances) {
+            viewModel.discoverOpenCodeInstances()
         }
     }
 
@@ -204,6 +211,25 @@ fun NewAgentSessionScreen(
                             )
                         }
 
+                        if (openCodeInstalled) {
+                            item(key = "opencode-instances") {
+                                OpenCodeInstancesCard(
+                                    instances = state.instances,
+                                    discovering = state.discoveringInstances,
+                                    loaded = state.instancesLoaded,
+                                    error = state.instancesError,
+                                    onRefresh = viewModel::discoverOpenCodeInstances,
+                                    onAttach = { instance, remoteSessionId ->
+                                        viewModel.attachToInstance(
+                                            instance,
+                                            remoteSessionId = remoteSessionId,
+                                            onStarted = onStarted,
+                                        )
+                                    },
+                                )
+                            }
+                        }
+
                         state.error?.let { error ->
                             item(key = "error") {
                                 ErrorCard(text = error.rememberResolved())
@@ -256,6 +282,147 @@ fun NewAgentSessionScreen(
             onRetry = viewModel::retryFolders,
             onChoose = viewModel::chooseFolder,
         )
+    }
+}
+
+/**
+ * Servers already running on the host, found over SSH. Attaching forwards
+ * the existing server instead of starting a private one; a session listed
+ * under an instance opens that exact conversation.
+ */
+@Composable
+private fun OpenCodeInstancesCard(
+    instances: List<OpenCodeInstance>,
+    discovering: Boolean,
+    loaded: Boolean,
+    error: com.sangiorgisrl.screenlink.i18n.UiText?,
+    onRefresh: () -> Unit,
+    onAttach: (OpenCodeInstance, String?) -> Unit,
+) {
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        ),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = stringResource(R.string.agent_instances_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Spacer(Modifier.weight(1f))
+                if (discovering) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp),
+                        strokeWidth = 2.dp,
+                    )
+                } else {
+                    IconButton(onClick = onRefresh) {
+                        Icon(
+                            Icons.Outlined.Refresh,
+                            contentDescription = stringResource(R.string.agent_refresh),
+                        )
+                    }
+                }
+            }
+            Text(
+                text = stringResource(R.string.agent_instances_help),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            error?.let {
+                Text(
+                    text = it.rememberResolved(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            when {
+                (discovering || !loaded) && instances.isEmpty() ->
+                    Text(
+                        text = stringResource(R.string.agent_instances_discovering),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                instances.isEmpty() ->
+                    Text(
+                        text = stringResource(R.string.agent_instances_none),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                else -> instances.forEach { instance ->
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = instance.workspace?.takeIf { it.isNotBlank() }
+                                    ?: stringResource(R.string.agent_instance_external),
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = if (instance.ownerSessionId != null) {
+                                    stringResource(R.string.agent_instance_owned)
+                                } else {
+                                    stringResource(R.string.agent_instance_external)
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Text(
+                            text = if (instance.port != null) {
+                                stringResource(
+                                    R.string.agent_instance_pid_port,
+                                    instance.pid,
+                                    instance.port,
+                                )
+                            } else {
+                                stringResource(R.string.agent_instance_pid, instance.pid)
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (!instance.attachable) {
+                            Text(
+                                text = stringResource(R.string.agent_instance_not_attachable),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        } else {
+                            TextButton(onClick = { onAttach(instance, null) }) {
+                                Text(stringResource(R.string.agent_instance_attach_new))
+                            }
+                            if (instance.sessions.isEmpty()) {
+                                Text(
+                                    text = stringResource(R.string.agent_instance_no_sessions),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            } else {
+                                instance.sessions.forEach { serverSession ->
+                                    TextButton(onClick = { onAttach(instance, serverSession.id) }) {
+                                        Text(
+                                            text = serverSession.title?.takeIf { it.isNotBlank() }
+                                                ?: serverSession.id,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

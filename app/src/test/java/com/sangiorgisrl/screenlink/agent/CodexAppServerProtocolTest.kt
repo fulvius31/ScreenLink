@@ -12,6 +12,67 @@ import org.junit.jupiter.api.Test
 class CodexAppServerProtocolTest {
 
     @Test
+    fun `subagent listing uses ancestorThreadId and maps thread statuses`() {
+        val request = JSONObject(
+            CodexAppServerProtocol.threadListDescendantsRequest(3, "thr_parent")
+        )
+        assertEquals("thread/list", request.getString("method"))
+        assertEquals("thr_parent", request.getJSONObject("params").getString("ancestorThreadId"))
+
+        val jobs = CodexAppServerProtocol.subagentJobsFromResult(
+            JSONObject(
+                """
+                {"result":{"data":[
+                  {"id":"thr_child","name":"Map repo","status":{"type":"active"},
+                   "createdAt":1730831111,"updatedAt":1730831200},
+                  {"id":"thr_done","preview":"Review PR","status":{"type":"idle"},
+                   "createdAt":1730830000,"updatedAt":1730831000},
+                  {"id":"thr_broken","status":{"type":"systemError"},
+                   "createdAt":1730830000,"updatedAt":1730831000}
+                ]}}
+                """.trimIndent()
+            )
+        )
+        assertEquals(3, jobs.size)
+        assertEquals("running", jobs[0].status)
+        assertTrue(jobs[0].isRunning)
+        assertEquals("thr_child", jobs[0].childSessionId)
+        assertEquals("Map repo", jobs[0].detail)
+        assertEquals(1730831111000L, jobs[0].startedAt)
+        assertNull(jobs[0].completedAt)
+        assertEquals("completed", jobs[1].status)
+        assertEquals("Review PR", jobs[1].detail)
+        assertEquals(1730831000000L, jobs[1].completedAt)
+        assertEquals("error", jobs[2].status)
+    }
+
+    @Test
+    fun `child history turns persisted items into history events in order`() {
+        val events = CodexAppServerProtocol.historyEventsFromItems(
+            JSONArray(
+                """
+                [
+                  {"turnId":"t1","item":{"type":"userMessage","id":"u1",
+                    "content":[{"type":"text","text":"explore the repo"}]}},
+                  {"turnId":"t1","item":{"type":"agentMessage","id":"a1","text":"done"}},
+                  {"turnId":"t1","item":{"type":"commandExecution","id":"c1","command":"ls",
+                    "cwd":"/srv/app","status":"completed","aggregatedOutput":"ok\n","exitCode":0}}
+                ]
+                """.trimIndent()
+            )
+        )
+        val user = events[0] as AgentEvent.UserMessage
+        assertEquals("u1", user.eventId)
+        assertTrue(user.history)
+        assertEquals("explore the repo", user.text)
+        val answer = events[1] as AgentEvent.AssistantMessage
+        assertEquals("a1", answer.eventId)
+        assertTrue(answer.history)
+        assertTrue(events.any { it is AgentEvent.ToolStarted && it.toolId == "c1" })
+        assertTrue(events.any { it is AgentEvent.ToolFinished && it.toolId == "c1" })
+    }
+
+    @Test
     fun `initialize carries the client identity and initialized is a notification`() {
         val init = JSONObject(CodexAppServerProtocol.initializeRequest(7))
         assertEquals(7, init.getInt("id"))
@@ -601,4 +662,42 @@ class CodexAppServerProtocolTest {
         val merged = CodexAppServerProtocol.mergeTurnUsage(listOf(boundary), null)
         assertEquals(boundary, merged[0])
     }
+
+    @Test
+    fun `live completed agent message and diff use the stable item id`() {
+        val message = org.json.JSONObject().apply {
+            put("method", "item/completed")
+            put("params", org.json.JSONObject().apply {
+                put("item", org.json.JSONObject().apply {
+                    put("id", "item-1")
+                    put("type", "agentMessage")
+                    put("text", "Done.")
+                })
+            })
+        }
+        val answer = CodexAppServerProtocol.parse(message).single() as AgentEvent.AssistantMessage
+        assertEquals("item-1", answer.eventId)
+
+        val fileChange = org.json.JSONObject().apply {
+            put("method", "item/completed")
+            put("params", org.json.JSONObject().apply {
+                put("item", org.json.JSONObject().apply {
+                    put("id", "patch-1")
+                    put("type", "fileChange")
+                    put("changes", org.json.JSONArray().put(
+                        org.json.JSONObject().apply {
+                            put("path", "a.kt")
+                            put("kind", "update")
+                            put("diff", "+a")
+                        }
+                    ))
+                })
+            })
+        }
+        val diff = CodexAppServerProtocol.parse(fileChange)
+            .filterIsInstance<AgentEvent.Diff>()
+            .single()
+        assertEquals("patch-1", diff.eventId)
+    }
+
 }

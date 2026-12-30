@@ -68,6 +68,7 @@ class AgentDetector(private val ssh: SshClient) {
         val auth = when (harness) {
             AgentHarness.CLAUDE -> claudeAuth(session, binaryPath, loginPath)
             AgentHarness.CODEX -> codexAuth(session, binaryPath, loginPath)
+            AgentHarness.ANTIGRAVITY -> agyAuth(session, binaryPath, loginPath)
             AgentHarness.OPENCODE -> null
         }
         val serverSupported = if (harness == AgentHarness.OPENCODE) {
@@ -127,6 +128,21 @@ class AgentDetector(private val ssh: SshClient) {
             ssh.exec(
                 session,
                 AgentCommandBuilder.codexLoginStatusCommand(binaryPath, loginPath),
+                timeoutMs = 10_000,
+            )
+        }.getOrNull() ?: return null
+        if (result.exitStatus == 0) return true
+        val detail = (result.stderr + "\n" + result.stdout).lowercase()
+        return if (detail.contains("unknown command") || detail.contains("not found")) null else false
+    }
+
+    private fun agyAuth(session: Session, binaryPath: String, loginPath: String): Boolean? {
+        // `agy usage` prints the account quota only when signed in, and
+        // makes no model call - the cheap version of a headless probe.
+        val result = runCatching {
+            ssh.exec(
+                session,
+                AgentCommandBuilder.agyUsageCommand(binaryPath, loginPath),
                 timeoutMs = 10_000,
             )
         }.getOrNull() ?: return null

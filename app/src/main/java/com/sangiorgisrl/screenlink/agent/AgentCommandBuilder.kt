@@ -354,12 +354,6 @@ object AgentCommandBuilder {
         )
     }
 
-    /** Read back the stderr of a detached process, for a failure report. */
-    fun agentLogTail(sessionId: String): String {
-        val dir = agentDirLiteral(sessionId)
-        return isolatedShell("tail -c 4000 \"$dir/err\" 2>/dev/null; true")
-    }
-
     /** Read back stdout *and* stderr of a detached process (readiness lines). */
     fun agentOutputTail(sessionId: String): String {
         val dir = agentDirLiteral(sessionId)
@@ -513,6 +507,70 @@ object AgentCommandBuilder {
             shellQuote(binaryPath ?: "claude") + " " +
             args.joinToString(" ") { shellQuote(it) }
     }
+
+    /**
+     * The harness script for an Antigravity stream-json session: prompts in
+     * and events out over stdio, one process for the whole conversation.
+     *
+     * Measured on `agy` 1.6.5: `--input-format stream-json` reads one
+     * `{"event":"user",...}` JSON object per stdin line and answers each with
+     * `init`/`step_update`/`result` events. The mode flag is the permission
+     * policy: `plan` only plans, `accept-edits` auto-applies edits; ASK keeps
+     * the CLI's default (`request-review`), where unapproved tools are
+     * soft-denied headlessly instead of asking. `--dangerously-skip-permissions`
+     * is never emitted: no ScreenLink mode asks for it.
+     */
+    fun agyStreamJsonScript(
+        workspace: String,
+        permissionMode: AgentPermissionMode,
+        model: String?,
+        remoteSessionId: String?,
+        binaryPath: String? = null,
+        loginPath: String? = null,
+        effortLevel: String? = null,
+    ): String {
+        val args = buildList {
+            add("--input-format"); add("stream-json")
+            add("--output-format"); add("stream-json")
+            when (permissionMode) {
+                AgentPermissionMode.PLAN -> {
+                    add("--mode"); add("plan")
+                }
+                AgentPermissionMode.ACCEPT_EDITS -> {
+                    add("--mode"); add("accept-edits")
+                }
+                AgentPermissionMode.ASK -> Unit
+            }
+            if (!model.isNullOrBlank()) {
+                add("--model"); add(model)
+            }
+            if (!effortLevel.isNullOrBlank()) {
+                add("--effort"); add(effortLevel)
+            }
+            if (!remoteSessionId.isNullOrBlank()) {
+                add("--conversation"); add(remoteSessionId)
+            }
+        }
+        return "cd -- ${cdExpression(workspace)} && " +
+            pathSetup(binaryPath, loginPath) +
+            "env TERM=dumb NO_COLOR=1 " +
+            shellQuote(binaryPath ?: "agy") + " " +
+            args.joinToString(" ") { shellQuote(it) }
+    }
+
+    /** `agy models`: tab-separated slug + display name per line. */
+    fun agyModelsCommand(binaryPath: String, loginPath: String? = null): String =
+        isolatedShell(
+            pathSetup(binaryPath, loginPath) +
+                "exec " + shellQuote(binaryPath) + " models"
+        )
+
+    /** `agy usage` prints the account quota only when signed in. */
+    fun agyUsageCommand(binaryPath: String, loginPath: String? = null): String =
+        isolatedShell(
+            pathSetup(binaryPath, loginPath) +
+                "exec " + shellQuote(binaryPath) + " usage"
+        )
 
     /**
      * Resolve an executable using the PATH captured from the user's login shell.

@@ -84,19 +84,11 @@ object TransportEnds {
         if (error is HostKeyNotConfirmedException) return true
         if (error is HostKeyProbeMismatchException) return true
         if (error is SecretDecryptionException) return true
-        var cause: Throwable? = error
-        var depth = 0
-        while (cause != null && depth < MAX_CAUSE_DEPTH) {
+        return error.causeChain().any { cause ->
             val message = cause.message?.lowercase()
-            if (message != null && REFUSAL_MARKERS.any(message::contains)) return true
-            cause = cause.cause
-            depth++
+            message != null && REFUSAL_MARKERS.any(message::contains)
         }
-        return false
     }
-
-    /** The same bounded walk [isDeadTransport] uses: a `cause` chain is overridable. */
-    private const val MAX_CAUSE_DEPTH = 32
 
     /** Lower-cased, matched with [String.contains]: JSch nests the cause in its own sentence. */
     private val REFUSAL_MARKERS = listOf(

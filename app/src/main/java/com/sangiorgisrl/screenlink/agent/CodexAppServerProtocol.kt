@@ -199,6 +199,141 @@ object CodexAppServerProtocol {
         })
     }.toString()
 
+    /**
+     * Descendant threads of [ancestorThreadId]: every subagent the parent
+     * spawned, at any depth. The filter is experimental, and the adapter
+     * already opts into `experimentalApi` for request_user_input, so no
+     * extra handshake is needed. `sourceKinds` is deliberately omitted: with
+     * a relationship filter the server includes every source kind, and
+     * naming only the subAgent kinds would drop a child whose source the
+     * server reports differently.
+     */
+    fun threadListDescendantsRequest(
+        id: Long,
+        ancestorThreadId: String,
+        limit: Int = 50,
+    ): String = JSONObject().apply {
+        put("id", id)
+        put("method", "thread/list")
+        put("params", JSONObject().apply {
+            put("ancestorThreadId", ancestorThreadId)
+            put("limit", limit)
+            put("sortKey", "created_at")
+            put("sortDirection", "asc")
+        })
+    }.toString()
+
+    /** One page of a stored thread's persisted items, oldest first. */
+    fun threadItemsListRequest(
+        id: Long,
+        threadId: String,
+        cursor: String? = null,
+        limit: Int = 100,
+    ): String = JSONObject().apply {
+        put("id", id)
+        put("method", "thread/items/list")
+        put("params", JSONObject().apply {
+            put("threadId", threadId)
+            if (!cursor.isNullOrBlank()) put("cursor", cursor)
+            put("sortDirection", "asc")
+            put("limit", limit)
+        })
+    }.toString()
+
+    /**
+     * The descendant threads a `thread/list` answer reported, as background
+     * jobs the parent's card can open. The server's `status.type` is the only
+     * liveness signal: `active` is running, `idle`/`notLoaded` have finished,
+     * and anything else keeps the server's word rather than inventing one.
+     * Timestamps arrive in epoch seconds and are converted to millis.
+     */
+    fun subagentJobsFromResult(message: JSONObject): List<AgentBackgroundJob> {
+        val data = message.optJSONObject("result")?.optJSONArray("data") ?: return emptyList()
+        return (0 until data.length()).mapNotNull { i ->
+            val thread = data.optJSONObject(i) ?: return@mapNotNull null
+            val id = thread.optString("id").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val status = thread.optJSONObject("status")?.optString("type").orEmpty()
+            AgentBackgroundJob(
+                id = id,
+                kind = "subagent",
+                status = when (status) {
+                    "active" -> "running"
+                    "idle", "notLoaded" -> "completed"
+                    "systemError" -> "error"
+                    else -> status.ifBlank { "completed" }
+                },
+                detail = thread.optString("name").takeIf { it.isNotBlank() }
+                    ?: thread.optString("preview").takeIf { it.isNotBlank() },
+                childSessionId = id,
+                startedAt = thread.optLong("createdAt").takeIf { it > 0 }?.let(::epochMillis),
+                completedAt = if (status == "active") null
+                    else thread.optLong("updatedAt").takeIf { it > 0 }?.let(::epochMillis),
+            )
+        }
+    }
+
+    private fun epochMillis(value: Long): Long =
+        if (value < 10_000_000_000L) value * 1_000L else value
+
+    /**
+     * History events from a `thread/items/list` page. Each entry carries one
+     * persisted `item`; the live `item/started`/`item/completed` parsers are
+     * reused by wrapping it in the same params shape, so a child's tool calls
+     * render exactly as the parent's would. Text items become history rows
+     * keyed by the item id, so a re-read repairs instead of duplicating.
+     */
+    fun historyEventsFromItems(items: JSONArray): List<AgentEvent> {
+        val events = mutableListOf<AgentEvent>()
+        for (i in 0 until items.length()) {
+            val entry = items.optJSONObject(i) ?: continue
+            val item = entry.optJSONObject("item") ?: continue
+            val id = item.optString("id").takeIf { it.isNotBlank() } ?: continue
+            val params = JSONObject().apply { put("item", item) }
+            when (item.optString("type")) {
+                "userMessage" -> {
+                    val text = userMessageText(item)
+                    if (text.isNotBlank()) {
+                        events += AgentEvent.UserMessage(
+                            eventId = id, text = text, history = true, fullHistory = true,
+                        )
+                    }
+                }
+                "agentMessage", "reasoning", "plan" -> {
+                    for (event in parseCompleted(params)) {
+                        events += when (event) {
+                            is AgentEvent.AssistantMessage ->
+                                event.copy(eventId = id, history = true, fullHistory = true)
+                            is AgentEvent.ReasoningMessage ->
+                                event.copy(eventId = id, history = true, fullHistory = true)
+                            else -> event
+                        }
+                    }
+                }
+                "commandExecution", "fileChange", "mcpToolCall",
+                "dynamicToolCall", "collabToolCall" -> {
+                    events += parseStarted(params)
+                    events += parseCompleted(params)
+                }
+                else -> Unit
+            }
+        }
+        return events
+    }
+
+    private fun userMessageText(item: JSONObject): String {
+        val content = item.optJSONArray("content") ?: return item.optString("text")
+        return buildString {
+            for (i in 0 until content.length()) {
+                val block = content.optJSONObject(i) ?: continue
+                if (block.optString("type") != "text") continue
+                val value = block.optString("text")
+                if (value.isBlank()) continue
+                if (isNotEmpty()) append("\n\n")
+                append(value)
+            }
+        }
+    }
+
     /** One entry of a `model/list` response. */
     data class CodexModel(val id: String, val label: String?, val description: String?)
 
@@ -615,15 +750,18 @@ object CodexAppServerProtocol {
         return when (item.optString("type")) {
             "agentMessage" -> {
                 val text = item.optString("text")
-                if (text.isBlank()) emptyList() else listOf(AgentEvent.AssistantMessage(text = text))
+                if (text.isBlank()) emptyList()
+                else listOf(AgentEvent.AssistantMessage(eventId = id, text = text))
             }
             "reasoning" -> {
                 val text = reasoningText(item)
-                if (text.isBlank()) emptyList() else listOf(AgentEvent.ReasoningMessage(text = text))
+                if (text.isBlank()) emptyList()
+                else listOf(AgentEvent.ReasoningMessage(eventId = id, text = text))
             }
             "plan" -> {
                 val text = item.optString("text")
-                if (text.isBlank()) emptyList() else listOf(AgentEvent.ReasoningMessage(text = text))
+                if (text.isBlank()) emptyList()
+                else listOf(AgentEvent.ReasoningMessage(eventId = id, text = text))
             }
             "commandExecution" -> {
                 val out = buildList {
@@ -644,7 +782,9 @@ object CodexAppServerProtocol {
             "fileChange" -> {
                 val patch = patchOf(item)
                 buildList {
-                    if (patch.isNotBlank()) add(AgentEvent.Diff(path = pathOf(item), patch = patch))
+                    if (patch.isNotBlank()) {
+                        add(AgentEvent.Diff(eventId = id, path = pathOf(item), patch = patch))
+                    }
                     add(AgentEvent.ToolFinished(toolId = id, status = item.optString("status").ifBlank { "completed" }))
                 }
             }
@@ -801,14 +941,6 @@ object CodexAppServerProtocol {
         item.optString("path").takeIf { it.isNotBlank() }?.let { return it }
         val changes = item.optJSONArray("changes")
         return changes?.optJSONObject(0)?.optString("path")?.takeIf { it.isNotBlank() }
-    }
-
-    private fun jsonText(value: Any?): String? = when (value) {
-        null, JSONObject.NULL -> null
-        is String -> value.takeIf { it.isNotBlank() }
-        is JSONObject -> value.takeIf { it.length() > 0 }?.toString()
-        is JSONArray -> value.takeIf { it.length() > 0 }?.toString()
-        else -> value.toString().takeIf { it != "null" }
     }
 
     private fun errorMessage(params: JSONObject): String {

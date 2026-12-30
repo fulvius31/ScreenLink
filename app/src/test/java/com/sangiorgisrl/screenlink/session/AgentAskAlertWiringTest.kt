@@ -35,11 +35,13 @@ class AgentAskAlertWiringTest {
     @Test
     fun `an unanswered request is raised and an answered one is taken back`() {
         assertTrue(
-            service.contains("is AgentEvent.ApprovalRequest -> raiseAskAlert(event)"),
+            service.contains("is AgentEvent.ApprovalRequest ->") &&
+                service.contains("raiseAskAlert(event)"),
             "the event collector must route a request for an answer to the alert path",
         )
         assertTrue(
-            service.contains("is AgentEvent.ApprovalResolved -> settleAskAlert(event)"),
+            service.contains("is AgentEvent.ApprovalResolved ->") &&
+                service.contains("settleAskAlert(event)"),
             "the notification has to be withdrawn when the request is answered, here or on " +
                 "the host - otherwise it keeps asking for an answer that has been given",
         )

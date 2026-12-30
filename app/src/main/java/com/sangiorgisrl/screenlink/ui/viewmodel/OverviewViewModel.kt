@@ -14,6 +14,7 @@ import com.sangiorgisrl.screenlink.data.endpoint
 import com.sangiorgisrl.screenlink.net.Connectivity
 import com.sangiorgisrl.screenlink.net.NetworkPath
 import com.sangiorgisrl.screenlink.ssh.ScreenSession
+import com.sangiorgisrl.screenlink.ssh.SshClient
 import com.sangiorgisrl.screenlink.ssh.friendlySshError
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -229,25 +230,36 @@ class OverviewViewModel(
         jschSession = null
     }
 
-    fun createSession(name: String) = viewModelScope.launch {
+    /**
+     * One screen-session operation (create / kill / detach): busy flag, the
+     * null-session early return, the IO call, and the three-way snackbar
+     * (transport failure, success, remote refusal) are the same for all
+     * three - only the SSH call, the label and the strings differ.
+     */
+    private fun screenOp(
+        failureRes: Int,
+        successRes: Int,
+        label: String,
+        op: suspend (Session) -> SshClient.ExecResult,
+    ) = viewModelScope.launch {
         setBusy(true)
         val session = jschSession
         if (session == null) {
             setBusy(false)
             return@launch
         }
-        val result = runCatching { withContext(Dispatchers.IO) { ssh.createScreenSession(session, name) } }
+        val result = runCatching { withContext(Dispatchers.IO) { op(session) } }
         setBusy(false)
         val res = result.getOrNull()
         _snackbar.trySend(
             when {
                 res == null -> UiText.Resource(
-                    R.string.snack_create_failed,
+                    failureRes,
                     friendlySshError(result.exceptionOrNull()!!),
                 )
-                res.exitStatus == 0 -> UiText.Resource(R.string.snack_created, uiArg(name))
+                res.exitStatus == 0 -> UiText.Resource(successRes, uiArg(label))
                 else -> UiText.Resource(
-                    R.string.snack_create_failed,
+                    failureRes,
                     uiArg(res.stderr.ifBlank { res.stdout }),
                 )
             }
@@ -255,57 +267,23 @@ class OverviewViewModel(
         refresh()
     }
 
-    fun killSession(sessionInfo: ScreenSession) = viewModelScope.launch {
-        setBusy(true)
-        val session = jschSession
-        if (session == null) {
-            setBusy(false)
-            return@launch
-        }
-        val result = runCatching { withContext(Dispatchers.IO) { ssh.killScreenSession(session, sessionInfo.socket) } }
-        setBusy(false)
-        val res = result.getOrNull()
-        _snackbar.trySend(
-            when {
-                res == null -> UiText.Resource(
-                    R.string.snack_delete_failed,
-                    friendlySshError(result.exceptionOrNull()!!),
-                )
-                res.exitStatus == 0 -> UiText.Resource(R.string.snack_deleted, uiArg(sessionInfo.socket))
-                else -> UiText.Resource(
-                    R.string.snack_delete_failed,
-                    uiArg(res.stderr.ifBlank { res.stdout }),
-                )
-            }
-        )
-        refresh()
-    }
+    fun createSession(name: String) = screenOp(
+        failureRes = R.string.snack_create_failed,
+        successRes = R.string.snack_created,
+        label = name,
+    ) { session -> ssh.createScreenSession(session, name) }
 
-    fun detachSession(sessionInfo: ScreenSession) = viewModelScope.launch {
-        setBusy(true)
-        val session = jschSession
-        if (session == null) {
-            setBusy(false)
-            return@launch
-        }
-        val result = runCatching { withContext(Dispatchers.IO) { ssh.detachScreenSession(session, sessionInfo.socket) } }
-        setBusy(false)
-        val res = result.getOrNull()
-        _snackbar.trySend(
-            when {
-                res == null -> UiText.Resource(
-                    R.string.snack_detach_failed,
-                    friendlySshError(result.exceptionOrNull()!!),
-                )
-                res.exitStatus == 0 -> UiText.Resource(R.string.snack_detached, uiArg(sessionInfo.socket))
-                else -> UiText.Resource(
-                    R.string.snack_detach_failed,
-                    uiArg(res.stderr.ifBlank { res.stdout }),
-                )
-            }
-        )
-        refresh()
-    }
+    fun killSession(sessionInfo: ScreenSession) = screenOp(
+        failureRes = R.string.snack_delete_failed,
+        successRes = R.string.snack_deleted,
+        label = sessionInfo.socket,
+    ) { session -> ssh.killScreenSession(session, sessionInfo.socket) }
+
+    fun detachSession(sessionInfo: ScreenSession) = screenOp(
+        failureRes = R.string.snack_detach_failed,
+        successRes = R.string.snack_detached,
+        label = sessionInfo.socket,
+    ) { session -> ssh.detachScreenSession(session, sessionInfo.socket) }
 
     private fun setBusy(busy: Boolean) {
         _state.value = (_state.value as? OverviewState.Connected)?.copy(isBusy = busy) ?: _state.value

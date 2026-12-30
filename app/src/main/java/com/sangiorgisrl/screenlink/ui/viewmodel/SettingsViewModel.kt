@@ -17,10 +17,13 @@ import com.sangiorgisrl.screenlink.settings.VpnSafeMode
 import com.sangiorgisrl.screenlink.ui.terminal.DefaultTerminalViewClient
 import java.io.File
 import java.time.LocalDate
+import java.util.UUID
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** A finished export document held in memory, awaiting its delivery choice. */
@@ -132,17 +135,45 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         }
 
     /**
-     * Stage a prepared export in the app cache so the share sheet can read it
-     * through a FileProvider Uri. The staging directory is emptied first: an
-     * encrypted export holds secrets and must not linger between shares.
+     * Stage a prepared export in its own cache subdirectory so the share sheet
+     * can read it through a FileProvider Uri. A unique directory per share means
+     * two concurrent shares cannot clobber each other or delete each other's file.
+     * Cleanup is scheduled separately, after the receiving app had time to read it.
      */
-    fun stageExportForSharing(export: PreparedExport): File {
-        val dir = File(app.cacheDir, "exports")
-        dir.deleteRecursively()
-        dir.mkdirs()
-        val file = File(dir, exportFileName())
-        file.writeBytes(export.bytes)
-        return file
+    suspend fun stageExportForSharing(export: PreparedExport): File =
+        withContext(Dispatchers.IO) {
+            val root = File(app.cacheDir, "exports")
+            val shareDir = File(root, UUID.randomUUID().toString())
+            try {
+                if (!shareDir.mkdirs() && !shareDir.isDirectory) {
+                    error("the export staging directory could not be created")
+                }
+                val file = File(shareDir, exportFileName())
+                file.writeBytes(export.bytes)
+                file
+            } catch (e: Throwable) {
+                runCatching { shareDir.deleteRecursively() }
+                throw e
+            }
+        }
+
+    /**
+     * Delete a staged export after a grace period. Sharing hand-off returns as
+     * soon as the chooser closes; a target may read the URI lazily (or the chooser
+     * may be dismissed), so deleting on the next ON_RESUME can break a real share
+     * while never deleting at all leaks a cache copy. Process start still wipes
+     * the exports directory as a backstop.
+     */
+    fun scheduleStagedExportCleanup(file: File) {
+        app.appScope.launch {
+            delay(STAGED_EXPORT_TTL_MS)
+            runCatching { file.parentFile?.deleteRecursively() }
+        }
+    }
+
+    companion object {
+        /** Long enough for a slow receiving app to consume the small JSON export. */
+        const val STAGED_EXPORT_TTL_MS = 10 * 60 * 1000L
     }
 
     // --- connection import ---------------------------------------------------
@@ -171,7 +202,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         withContext(Dispatchers.Default) {
             runCatching {
                 val text = app.contentResolver.openInputStream(uri)
-                    ?.bufferedReader()?.use { it.readText() }
+                    ?.use { ConnectionImporter.readBoundedUtf8(it) }
                     ?: error("the chosen file could not be opened for reading")
                 val importer = ConnectionImporter(app.repository)
                 when (ConnectionImportFormat.inspect(text)) {

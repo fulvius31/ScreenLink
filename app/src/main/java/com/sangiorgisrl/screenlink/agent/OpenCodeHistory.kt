@@ -15,8 +15,24 @@ import org.json.JSONObject
 data class OpenCodeHistoryMessage(
     /** The server's stable message id, used as the event id so a repeat is cheap. */
     val id: String,
-    /** The message's creation time; the timeline uses it for ordering and rates. */
+    /**
+     * The message's creation time on the server's clock. Used only inside this
+     * reader to choose the newest answer and to tell whether it belongs to the
+     * current turn; it is never copied onto the timeline's local row timestamp.
+     */
     val at: Long,
+    val text: String,
+    /** True when the server reports the message completed; false while it streams. */
+    val settled: Boolean,
+)
+
+/** One text-bearing message of a session's history, in transcript order. */
+data class OpenCodeHistoryEntry(
+    /** The server's stable message id, used as the event id so a repeat is cheap. */
+    val id: String,
+    val at: Long,
+    /** `"user"` or `"assistant"`; tool/reasoning-only rows never reach here. */
+    val role: String,
     val text: String,
     /** True when the server reports the message completed; false while it streams. */
     val settled: Boolean,
@@ -86,18 +102,76 @@ object OpenCodeHistory {
         return message.optString("type").ifBlank { info?.optString("role").orEmpty() } == "user"
     }
 
+    /**
+     * Every text-bearing user and assistant message on the page, oldest first,
+     * for opening a child session whose transcript this device has never seen.
+     * A single-session page can arrive newest-first (v2) or oldest-first (v1),
+     * so the order is taken from `created`, not from the array. Rows with no
+     * text - reasoning or tool calls only - are skipped, exactly as the
+     * current-answer read skips them: they are not the conversation the user
+     * came back for.
+     */
+    fun transcript(messages: JSONArray): List<OpenCodeHistoryEntry> {
+        // v2 pages are newest-first, v1 oldest-first. Equal timestamps must
+        // keep transcript order, so the tiebreak follows the page direction
+        // instead of trusting the array order blindly.
+        val newestFirst = (0 until messages.length()).any {
+            val m = messages.optJSONObject(it)
+            m != null && m.has("type") && !m.has("info")
+        }
+        val parsed = ArrayList<Pair<OpenCodeHistoryEntry, Int>>()
+        for (i in 0 until messages.length()) {
+            val message = messages.optJSONObject(i) ?: continue
+            val entry = parseEntry(message, i) ?: continue
+            parsed += entry to i
+        }
+        return parsed
+            .sortedWith(
+                compareBy<Pair<OpenCodeHistoryEntry, Int>> { it.first.at }
+                    .thenBy { if (newestFirst) -it.second else it.second }
+            )
+            .map { it.first }
+    }
+
     private fun parse(message: JSONObject): OpenCodeHistoryMessage? {
+        val entry = parseEntry(message, 0) ?: return null
+        if (entry.role != "assistant") return null
+        return OpenCodeHistoryMessage(
+            id = entry.id,
+            at = entry.at,
+            text = entry.text,
+            settled = entry.settled,
+        )
+    }
+
+    private fun parseEntry(message: JSONObject, index: Int = 0): OpenCodeHistoryEntry? {
         val info = message.optJSONObject("info")
         val type = message.optString("type").ifBlank { info?.optString("role").orEmpty() }
-        if (type != "assistant") return null
+        if (type != "user" && type != "assistant") return null
         val id = message.optString("id").ifBlank { info?.optString("id").orEmpty() }
         val time = message.optJSONObject("time") ?: info?.optJSONObject("time")
         val at = time?.optLong("created") ?: 0L
         val completed = time?.optLong("completed") ?: 0L
-        val parts = message.optJSONArray("content")
-            ?: message.optJSONArray("parts")
-            ?: JSONArray()
-        val text = buildString {
+        val text = textOf(message)
+        if (text.isBlank()) return null
+        return OpenCodeHistoryEntry(
+            id = id.ifBlank { "history-$type-$at-$index" },
+            at = at.takeIf { it > 0L } ?: System.currentTimeMillis(),
+            role = type,
+            text = text,
+            settled = completed > 0L,
+        )
+    }
+
+    /**
+     * The text blocks of a message: the `content`/`parts` arrays on both API
+     * lines, or the bare `text` field some user rows carry. Non-text parts
+     * (reasoning, tools) are skipped.
+     */
+    private fun textOf(message: JSONObject): String {
+        val parts = message.optJSONArray("content") ?: message.optJSONArray("parts")
+        if (parts == null) return message.optString("text")
+        return buildString {
             for (i in 0 until parts.length()) {
                 val part = parts.optJSONObject(i) ?: continue
                 if (part.optString("type") != "text") continue
@@ -107,12 +181,5 @@ object OpenCodeHistory {
                 append(value)
             }
         }
-        if (text.isBlank()) return null
-        return OpenCodeHistoryMessage(
-            id = id.ifBlank { "history-$at" },
-            at = at.takeIf { it > 0L } ?: System.currentTimeMillis(),
-            text = text,
-            settled = completed > 0L,
-        )
     }
 }

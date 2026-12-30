@@ -329,7 +329,7 @@ class AgentCommandProtocolTest {
 
     @Test
     fun `opencode models come from provider model maps and arrays`() {
-        val fromMap = OpenCodeProtocol.modelsFromProviders(
+        val fromMap = OpenCodeProtocol.modelsFromResponse(
             JSONObject("""{"providers":[
                 {"id":"mock","name":"Mock","models":{
                     "mock":{"name":"Mock Model"},
@@ -341,14 +341,14 @@ class AgentCommandProtocolTest {
         assertEquals("Mock Model", fromMap.first().label)
         assertNull(fromMap[1].label)
 
-        val fromArray = OpenCodeProtocol.modelsFromProviders(
+        val fromArray = OpenCodeProtocol.modelsFromResponse(
             JSONObject("""{"data":[{"id":"p","models":[{"id":"m1","name":"One"}]}]}""")
         )
         assertEquals(listOf("p/m1"), fromArray.map { it.ref })
 
         // A provider without an id cannot form a usable ref.
         assertTrue(
-            OpenCodeProtocol.modelsFromProviders(
+            OpenCodeProtocol.modelsFromResponse(
                 JSONObject("""{"providers":[{"models":{"m":{}}}]}""")
             ).isEmpty()
         )
@@ -441,7 +441,7 @@ class AgentCommandProtocolTest {
     @Test
     fun `opencode model list is bounded`() {
         val models = (1..400).joinToString(",") { """"m$it":{}""" }
-        val parsed = OpenCodeProtocol.modelsFromProviders(
+        val parsed = OpenCodeProtocol.modelsFromResponse(
             JSONObject("""{"providers":[{"id":"p","models":{$models}}]}""")
         )
         assertTrue(parsed.size < 400)

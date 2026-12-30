@@ -65,6 +65,7 @@ import com.sangiorgisrl.screenlink.ui.screens.HomeScreen
 import com.sangiorgisrl.screenlink.ui.screens.KeyFormScreen
 import com.sangiorgisrl.screenlink.ui.screens.KeysScreen
 import com.sangiorgisrl.screenlink.ui.screens.SettingsScreen
+import com.sangiorgisrl.screenlink.ui.screens.SubagentsScreen
 import com.sangiorgisrl.screenlink.ui.screens.OverviewScreen
 import com.sangiorgisrl.screenlink.ui.screens.TerminalScreen
 import com.sangiorgisrl.screenlink.ui.screens.TransfersScreen
@@ -485,6 +486,30 @@ private fun ScreenLinkNavHost(
                 viewModel = vm,
                 onBack = { navController.popBackStack() },
                 onDeleted = { navController.popBackStack() },
+                onOpenSession = { childId ->
+                    navController.navigate(Routes.agentChat(childId))
+                },
+                onShowSubagents = { sessionId ->
+                    navController.navigate(Routes.agentSubagents(sessionId))
+                },
+            )
+        }
+
+        composable(
+            route = Routes.AGENT_SUBAGENTS,
+            arguments = listOf(navArgument("sessionId") { type = NavType.StringType }),
+        ) { backStackEntry ->
+            val sessionId = backStackEntry.arguments?.getString("sessionId").orEmpty()
+            val vm: AgentChatViewModel = viewModel(
+                key = "agent-subagents-$sessionId",
+                factory = agentChatVmFactory(sessionId),
+            )
+            SubagentsScreen(
+                viewModel = vm,
+                onBack = { navController.popBackStack() },
+                onOpenSession = { childId ->
+                    navController.navigate(Routes.agentChat(childId))
+                },
             )
         }
 

@@ -39,6 +39,16 @@ class DestinationExistsException(val fileName: String) :
  * re-pick the folder, or pick a different one - while "could not create file" on
  * its own reads like a bug in the app.
  */
+/** The copy returned but the byte counts disagree: a truncated transfer. */
+class TransferIntegrityException(
+    val expected: Long,
+    val actual: Long,
+) : java.io.IOException("transfer size mismatch: expected $expected bytes, got $actual")
+
+/** The transport could not report a size and the source had no size either. */
+class TransferSizeUnverifiedException :
+    java.io.IOException("transfer size could not be verified")
+
 class FolderNotWritableException(
     val fileName: String,
     cause: Throwable? = null,
@@ -130,6 +140,16 @@ private fun friendlyError(error: Throwable, wording: ErrorWording): UiText {
                 return UiText.Resource(
                     R.string.err_folder_not_writable,
                     UiText.Literal(cause.fileName),
+                )
+            is TransferIntegrityException ->
+                return UiText.Resource(
+                    R.string.err_transfer_failed,
+                    UiText.Literal("size mismatch: expected ${cause.expected} bytes, got ${cause.actual}"),
+                )
+            is TransferSizeUnverifiedException ->
+                return UiText.Resource(
+                    R.string.err_transfer_failed,
+                    UiText.Literal("the transferred size could not be verified"),
                 )
             is SftpException -> when (cause.id) {
                 ChannelSftp.SSH_FX_PERMISSION_DENIED ->

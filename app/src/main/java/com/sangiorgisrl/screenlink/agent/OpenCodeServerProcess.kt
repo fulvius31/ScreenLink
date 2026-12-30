@@ -57,19 +57,31 @@ class OpenCodeServerProcess(
         val password: String,
         val remotePort: Int,
         private val forward: LocalPortForward,
-        private val screen: AgentScreenChannel,
+        /** Local loopback token required by the forward; see LocalPortForward. */
+        val localAuthToken: String,
+        /** Null for a server the app did not start: there is no screen to watch or kill. */
+        private val screen: AgentScreenChannel?,
+        /** False when this handle merely observes another session's server screen. */
+        private val ownsScreen: Boolean,
         private val closing: AtomicBoolean,
         /** True when this handle re-attached to a server that was already running. */
         val resumed: Boolean = false,
     ) : AutoCloseable {
+        private val terminated = AtomicBoolean(false)
+
+        /** The server is one ScreenLink owns (started or re-attached). */
+        val owned: Boolean get() = ownsScreen && screen != null
+
         private var watcher: Thread? = null
 
         /**
          * Notice the detached server dying while the app is attached. The HTTP
          * and SSE layers usually see this first; this is the backstop for a
-         * server that exits without ever serving a byte.
+         * server that exits without ever serving a byte. External servers have
+         * no screen to watch, so the HTTP layer is the only signal.
          */
         fun watchAlive() {
+            val watched = screen ?: return
             if (watcher != null) return
             watcher = Thread({
                 while (!closing.get() && !Thread.currentThread().isInterrupted()) {
@@ -80,7 +92,7 @@ class OpenCodeServerProcess(
                     }
                     if (closing.get()) break
                     val alive = try {
-                        screen.isAlive()
+                        watched.isAlive()
                     } catch (e: Exception) {
                         // A broken transport is the runner's problem, not the
                         // server's; stop watching rather than end the session.
@@ -110,14 +122,22 @@ class OpenCodeServerProcess(
          * The user ended the session: stop the server, remove the forward and
          * clean the directory. The forward is removed here as well as in [close]
          * because setting [closing] makes the later close() a no-op, and a leaked
-         * forward keeps a local port bound to a dead remote port.
+         * forward keeps a local port bound to a dead remote port. An external
+         * server is only detached from: killing it would stop a process the
+         * user started and still wants.
          */
         fun terminateRemote() {
+            // Idempotent: delete + service stop can both call this.
+            if (!terminated.compareAndSet(false, true)) return
             closing.set(true)
             watcher?.interrupt()
             watcher = null
             runCatching { forward.close() }
-            screen.kill()
+            // Never kill a screen this handle only observes: attachExisting()
+            // attaches to an owner session's server (or to a parent's server for
+            // a sub-agent child), and deleting the attached row must not stop a
+            // server another session still uses.
+            if (ownsScreen) screen?.kill()
         }
     }
 
@@ -155,7 +175,9 @@ class OpenCodeServerProcess(
         var forward: LocalPortForward? = null
         var resuming = false
         try {
-            resuming = screen.isAlive()
+            // Unknown probe result must not be read as "fresh start": killing a
+            // live server on an inconclusive probe loses its turn and approvals.
+            resuming = runCatching { screen.isAlive() }.getOrDefault(true)
             val port: Int
             val password: String
             if (resuming) {
@@ -196,10 +218,14 @@ class OpenCodeServerProcess(
                 // re-attach authenticates from the env file, and the secret we
                 // generated would answer 401 forever.
                 if (ready.password != secret) {
-                    screen.writeFile("env", envContents(ready.password))
+                    if (!screen.writeFile("env", envContents(ready.password))) {
+                        throw AgentException("Could not persist the OpenCode server password")
+                    }
                 }
                 if (ready.port != requestedPort) {
-                    screen.writeFile("port", "${ready.port}\n")
+                    if (!screen.writeFile("port", "${ready.port}\n")) {
+                        throw AgentException("Could not persist the OpenCode server port")
+                    }
                 }
             }
             // Not JSch's setPortForwardingL: that channel advertises a 16 KiB
@@ -213,7 +239,9 @@ class OpenCodeServerProcess(
                 password = password,
                 remotePort = port,
                 forward = started,
+                localAuthToken = started.authToken,
                 screen = screen,
+                ownsScreen = true,
                 closing = closing,
                 resumed = resuming,
             )
@@ -230,6 +258,39 @@ class OpenCodeServerProcess(
             if (!resuming) runCatching { screen.kill() }
             throw e
         }
+    }
+
+    /**
+     * Forward an already-running server instead of starting one. [password]
+     * is the owner's recorded secret for an app-owned server, or empty for a
+     * passwordless external one; a password-protected external server answers
+     * 401 to the caller's probes and the connect fails with that diagnosis.
+     * [ownerSessionId] is the local session whose screen owns the server, or
+     * null for a server the user started by hand.
+     */
+    suspend fun attachExisting(
+        remotePort: Int,
+        password: String,
+        ownerSessionId: String?,
+    ): Handle = withContext(Dispatchers.IO) {
+        val screen = ownerSessionId?.let { AgentScreenChannel(ssh, sshSession, it) }
+        val started = LocalPortForward(sshSession, "127.0.0.1", remotePort, vpnSafe)
+        val handle = Handle(
+            baseUrl = "http://127.0.0.1:${started.localPort}",
+            password = password,
+            remotePort = remotePort,
+            forward = started,
+            localAuthToken = started.authToken,
+            screen = screen,
+            // The owner started this server; an attached session only borrows
+            // the port forward and must never kill the owner's screen on delete.
+            ownsScreen = false,
+            closing = AtomicBoolean(false),
+            resumed = true,
+        )
+        handle.onServerClosedCallback = { onServerClosed?.invoke() }
+        handle.watchAlive()
+        handle
     }
 
     private data class Listening(val password: String, val port: Int)

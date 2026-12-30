@@ -31,6 +31,9 @@ class OpenCodeAdapter(
     companion object {
         private const val TAG = "OpenCodeAgent"
 
+        /** A child session's history is read whole, unlike the parent's tail. */
+        private const val CHILD_HISTORY_LIMIT = 200
+
         /**
          * Events that change what this session has running in the background:
          * a report queued for the agent, and the end of the turn that started
@@ -110,6 +113,9 @@ class OpenCodeAdapter(
      */
     private var lastHistorySnapshot: String? = null
 
+    /** Last text+settled fingerprint offered per child message id. */
+    private val hydratedChildMessages = java.util.concurrent.ConcurrentHashMap<String, String>()
+
     override val events: Flow<AgentEvent> = sink.events
 
     @Volatile override var transportBroke = false
@@ -131,7 +137,7 @@ class OpenCodeAdapter(
         val workspace = resolved.stdout.trim()
         remoteWorkspace = workspace
         val remote = AgentBinaryResolver.resolveOrThrow(ssh, sshSession, agent.harness)
-        val started = OpenCodeServerProcess(
+        val process = OpenCodeServerProcess(
             ssh,
             sshSession,
             workspace,
@@ -143,12 +149,54 @@ class OpenCodeAdapter(
             onServerClosed = {
                 reportTransportClosed("OpenCode server process closed")
             },
-        ).start()
+        )
+        // A session attached to a discovered server forwards its port instead
+        // of starting a private one. App-owned servers re-read their password
+        // from the owner's screen directory; external servers are probed
+        // passwordless and a 401 below names the problem. A sub-agent child
+        // borrows its parent's server the same way: the port comes from the
+        // parent's recorded owner screen when the parent did not have an
+        // explicit external port.
+        val ownerScreen = agent.externalServerOwnerId?.let { ownerId ->
+            AgentScreenChannel(ssh, sshSession, ownerId)
+        }
+        if (ownerScreen != null) {
+            val ownerAlive = runCatching { ownerScreen.isAlive() }.getOrNull()
+            if (ownerAlive != true) {
+                throw AgentException(ownerUnavailableMessage())
+            }
+        }
+        val ownerPort = if (agent.externalServerPort == null && ownerScreen != null) {
+            ownerScreen.readFile("port")
+                ?.trim()
+                ?.toIntOrNull()
+                ?.takeIf { it in 1..65535 }
+        } else {
+            null
+        }
+        val attachedPort = agent.externalServerPort ?: ownerPort
+        val started = if (attachedPort != null) {
+            val password = ownerScreen?.readFile("env")
+                ?.let(OpenCodeInstanceScan::passwordFromEnv)
+                .orEmpty()
+            process.attachExisting(attachedPort, password, agent.externalServerOwnerId)
+        } else {
+            if (agent.parentSessionId != null && agent.externalServerOwnerId != null) {
+                throw AgentException(
+                    "The parent OpenCode server is no longer running; reconnect the parent session first"
+                )
+            }
+            process.start()
+        }
         server = started
         var http: OpenCodeHttpClient? = null
         try {
             server = started
-            val httpClient = OpenCodeHttpClient(started.baseUrl, started.password)
+            val httpClient = OpenCodeHttpClient(
+                started.baseUrl,
+                started.password,
+                started.localAuthToken,
+            )
             http = httpClient
             client = httpClient
             // A request that finds the app's OWN loopback port gone has proved the
@@ -188,9 +236,12 @@ class OpenCodeAdapter(
             val detectedVersion = when (reading) {
                 is OpenCodeVersionReading.Detected -> reading.version
                 is OpenCodeVersionReading.RefusedPassword -> throw AgentException(
-                    "The OpenCode server refused ScreenLink's password (HTTP ${reading.status} on " +
-                        "/api/info). Stop the session and start it again so the server and " +
-                        "ScreenLink use the same password."
+                    refusedPasswordMessage(
+                        owned = started.owned,
+                        parentChild = agent.parentSessionId != null,
+                        ownerBorrowed = agent.externalServerOwnerId != null,
+                        status = reading.status,
+                    )
                 )
                 // Server up, neither API: say what it actually answered. That is a
                 // version problem, a different diagnosis from "nothing is listening",
@@ -251,7 +302,7 @@ class OpenCodeAdapter(
             // while the app was disconnected. Read the session's newest message
             // before opening it, so a turn that completed in the gap is repaired
             // in the transcript instead of staying a partial answer.
-            hydrateHistory(httpClient, detectedVersion, id)
+            hydrateOnConnect(httpClient, detectedVersion, id)
             connected = true
             sseThread = Thread({
                 httpClient.streamEvents(
@@ -303,7 +354,7 @@ class OpenCodeAdapter(
             // completed between the first read and the stream handshake is not
             // replayed by SSE, and this second snapshot catches it. The timeline
             // merge makes the repeat idempotent.
-            hydrateHistory(httpClient, detectedVersion, id)
+            hydrateOnConnect(httpClient, detectedVersion, id)
         } catch (e: Exception) {
             runCatching { http?.close() }
             client = null
@@ -386,9 +437,27 @@ class OpenCodeAdapter(
         Unit
     }
 
+    private fun ownerUnavailableMessage(): String =
+        when {
+            agent.parentSessionId != null ->
+                "The parent OpenCode server is no longer running; reconnect the parent session first"
+            agent.externalServerOwnerId != null ->
+                "The OpenCode server belongs to another session that is no longer running; " +
+                    "reconnect that owner session or start a new one"
+            else -> "The OpenCode server owner session is no longer running"
+        }
+
     override suspend fun remoteIsAlive(): Boolean = withContext(Dispatchers.IO) {
-        // The server lives in the same detached Screen session as a harness.
-        screen.isAlive()
+        // The server lives in the screen named by the owner when this row borrows
+        // one (discovered instance or sub-agent child); only private own sessions
+        // live under this row's own id. A passwordless external server has no screen
+        // we own, so treat it as alive and let connect() probe it.
+        val monitorId = agent.externalServerOwnerId
+        when {
+            monitorId != null -> AgentScreenChannel(ssh, sshSession, monitorId).isAlive()
+            agent.externalServerPort != null -> true
+            else -> screen.isAlive()
+        }
     }
 
     override suspend fun interrupt() = withContext(Dispatchers.IO) {
@@ -415,16 +484,7 @@ class OpenCodeAdapter(
             "models" -> {
                 // A single read is not enough: the server answers its own catalogue
                 // route with an empty list for the first seconds after it starts.
-                val models = OpenCodeProtocol.modelsWithRetry(pause = { delay(it) }) {
-                    requestWithFallback(
-                        http,
-                        "GET",
-                        OpenCodeProtocol.modelsPath(apiVersion),
-                        OpenCodeProtocol.modelsFallbackPath(apiVersion),
-                        slashCommand = "models",
-                    )
-                }
-                knownModels = models
+                val models = fetchModels(http, apiVersion, slashCommand = "models")
                 if (models.isEmpty()) {
                     // Every read came back empty. That may be the truth (no provider
                     // is enabled for this location) or a server that is still cold,
@@ -524,15 +584,7 @@ class OpenCodeAdapter(
                 if (OpenCodeProtocol.modelRef(model) == null) {
                     throw AgentException("OpenCode model ids are provider/model")
                 }
-                val models = OpenCodeProtocol.modelsWithRetry(pause = { delay(it) }) {
-                    requestWithFallback(
-                        http,
-                        "GET",
-                        OpenCodeProtocol.modelsPath(apiVersion),
-                        OpenCodeProtocol.modelsFallbackPath(apiVersion),
-                    )
-                }
-                knownModels = models
+                val models = fetchModels(http, apiVersion)
                 val entry = models.firstOrNull { it.ref == model.trim() }
                     ?: throw AgentException(
                         "OpenCode's catalogue does not list $model, so its effort " +
@@ -677,6 +729,7 @@ class OpenCodeAdapter(
                 )
             }
             "jobs" -> refreshJobs(http, apiVersion, id, announceEmpty = true)
+            "subagents" -> refreshSubagents(http, apiVersion, id)
             "background" -> {
                 // Move this session's blocking tools into background observation.
                 // Measured on v2.4.2: 204, no body, and an idle session is a no-op,
@@ -804,6 +857,7 @@ class OpenCodeAdapter(
             )
             return
         }
+        // The snapshot replaces the previous card in place, never stacks with it.
         sink.offer(AgentEvent.BackgroundJobs(jobs = jobs))
         if (announceEmpty && jobs.isEmpty()) {
             sink.offer(
@@ -816,6 +870,57 @@ class OpenCodeAdapter(
     }
 
     /**
+     * List the child sessions this session spawned, walking the session list
+     * by `parentID` level by level. The job list cannot answer this: on
+     * v2.6.7 `GET /api/experimental/job` returns an empty array for every
+     * session, finished subagents included, while `/api/session` keeps the
+     * child sessions with their `parentID`, title, agent and outcome.
+     * Descendants of children are included, as the job list's
+     * `descendants=true` used to promise.
+     */
+    override suspend fun listSubagents() = withContext(Dispatchers.IO) {
+        val http = client ?: throw AgentException("OpenCode session is not connected")
+        val apiVersion = version ?: throw AgentException("OpenCode API version is unknown")
+        val id = sessionId ?: throw AgentException("OpenCode session id is missing")
+        loadSubagents(http, apiVersion, id)
+    }
+
+    /** Walk the session list by `parentID` level by level, descendants included. */
+    private fun loadSubagents(
+        http: OpenCodeHttpClient,
+        apiVersion: OpenCodeApiVersion,
+        sessionId: String,
+    ): List<AgentBackgroundJob> {
+        val shown = ArrayList<AgentBackgroundJob>()
+        val seen = HashSet<String>()
+        var frontier = listOf(sessionId)
+        while (frontier.isNotEmpty()) {
+            val next = ArrayList<String>()
+            for (parent in frontier) {
+                val children = OpenCodeProtocol.subagentJobsFromSessionList(
+                    http.request("GET", OpenCodeProtocol.sessionListPath(apiVersion, parent))
+                )
+                for (child in children) {
+                    if (seen.add(child.id)) {
+                        shown += child
+                        next += child.id
+                    }
+                }
+            }
+            frontier = next
+        }
+        return shown
+    }
+
+    private fun refreshSubagents(
+        http: OpenCodeHttpClient,
+        apiVersion: OpenCodeApiVersion,
+        sessionId: String,
+    ) {
+        sink.publishSubagents(loadSubagents(http, apiVersion, sessionId), "OpenCode")
+    }
+
+    /**
      * Repair the transcript from the server's message page. This is the same
      * read `connect()` performs, exposed so opening a chat on an already-live
      * session can recover a turn that finished while the screen was away.
@@ -824,7 +929,7 @@ class OpenCodeAdapter(
         val http = client ?: throw AgentException("OpenCode session is not connected")
         val apiVersion = version ?: throw AgentException("OpenCode API version is unknown")
         val id = sessionId ?: throw AgentException("OpenCode session id is missing")
-        hydrateHistory(http, apiVersion, id)
+        hydrateOnConnect(http, apiVersion, id)
     }
 
     /** The commands this server has already 404'd, measured rather than assumed. */
@@ -876,6 +981,9 @@ class OpenCodeAdapter(
 
     override fun terminateRemote() {
         runCatching { server?.terminateRemote() }
+        // Terminate is a full stop for this adapter too: do not stay connected=true
+        // with a closed forward if a caller invokes terminateRemote standalone.
+        if (!closed.get()) close()
     }
 
     override fun close() {
@@ -903,6 +1011,14 @@ class OpenCodeAdapter(
                 OpenCodeApiVersion.V2 -> http.probe("/api/session/${OpenCodeProtocol.encodePath(existing)}")
             }
             if (exists) return existing
+            // A child session was spawned by its parent; minting a replacement
+            // would point the child row at a conversation that never happened.
+            // Fail instead, so the row stays honest about what the server has.
+            if (agent.parentSessionId != null) {
+                throw AgentException(
+                    "The sub-agent session $existing no longer exists on the OpenCode server"
+                )
+            }
             sink.offer(
                 AgentEvent.Status(
                     text = "The previous OpenCode session was not found; starting a new one",
@@ -930,6 +1046,9 @@ class OpenCodeAdapter(
         apiVersion: OpenCodeApiVersion,
         sessionId: String,
     ) {
+        // A child session already runs the agent and model its parent spawned;
+        // forcing the parent's stored model onto it would rewrite its history.
+        if (agent.parentSessionId != null) return
         val model = agent.model?.trim().orEmpty()
         if (apiVersion == OpenCodeApiVersion.V1) {
             // v1 carries the model on each prompt, not on the session.
@@ -1016,14 +1135,7 @@ class OpenCodeAdapter(
         effort: AgentThinkingEffort,
     ): String? {
         val models = try {
-            OpenCodeProtocol.modelsWithRetry(pause = { delay(it) }) {
-                requestWithFallback(
-                    http,
-                    "GET",
-                    OpenCodeProtocol.modelsPath(apiVersion),
-                    OpenCodeProtocol.modelsFallbackPath(apiVersion),
-                )
-            }.also { knownModels = it }
+            fetchModels(http, apiVersion)
         } catch (e: Exception) {
             sink.offer(
                 AgentEvent.Status(
@@ -1165,6 +1277,29 @@ class OpenCodeAdapter(
     }
 
     /**
+     * Read the model catalogue (retrying the cold-server empty page) and
+     * remember it for the context indicator. The one read every command
+     * that needs the catalogue shares.
+     */
+    private suspend fun fetchModels(
+        http: OpenCodeHttpClient,
+        apiVersion: OpenCodeApiVersion,
+        slashCommand: String? = null,
+    ): List<OpenCodeProtocol.OpenCodeModel> {
+        val models = OpenCodeProtocol.modelsWithRetry(pause = { delay(it) }) {
+            requestWithFallback(
+                http,
+                "GET",
+                OpenCodeProtocol.modelsPath(apiVersion),
+                OpenCodeProtocol.modelsFallbackPath(apiVersion),
+                slashCommand = slashCommand,
+            )
+        }
+        knownModels = models
+        return models
+    }
+
+    /**
      * Re-read the model catalogue so the context indicator can look the
      * window up. A failed read keeps the previous list: the indicator stays
      * silent rather than guessing a window.
@@ -1173,13 +1308,75 @@ class OpenCodeAdapter(
         http: OpenCodeHttpClient,
         apiVersion: OpenCodeApiVersion,
     ) {
-        knownModels = OpenCodeProtocol.modelsWithRetry(pause = { delay(it) }) {
-            requestWithFallback(
-                http,
+        fetchModels(http, apiVersion)
+    }
+
+    /**
+     * A child session's transcript is never seen by this device before it is
+     * opened, so it needs the whole history, not just the newest answer. A
+     * session the user started directly already accumulates its own transcript
+     * live, and only the tail needs repairing.
+     */
+    private fun hydrateOnConnect(
+        http: OpenCodeHttpClient,
+        apiVersion: OpenCodeApiVersion,
+        sessionId: String,
+    ) {
+        if (agent.parentSessionId != null) {
+            hydrateChildHistory(http, apiVersion, sessionId)
+        } else {
+            hydrateHistory(http, apiVersion, sessionId)
+        }
+    }
+
+    /**
+     * Recover a child session's full text history from the server's message
+     * page, oldest first. Best-effort like [hydrateHistory]: a missing route
+     * leaves the live stream as the only source, never a failed connect.
+     * Re-reads re-offer only entries whose text or settled flag changed, so
+     * a message still streaming on the first read repairs on the next one
+     * instead of being suppressed by an ever-offered id.
+     */
+    private fun hydrateChildHistory(
+        http: OpenCodeHttpClient,
+        apiVersion: OpenCodeApiVersion,
+        sessionId: String,
+    ) {
+        val path = OpenCodeProtocol.messagesPath(apiVersion, sessionId)
+        val messages = runCatching {
+            http.requestArray(
                 "GET",
-                OpenCodeProtocol.modelsPath(apiVersion),
-                OpenCodeProtocol.modelsFallbackPath(apiVersion),
+                path + OpenCodeProtocol.messagesQuery(apiVersion, CHILD_HISTORY_LIMIT),
             )
+        }.onFailure {
+            Log.i(TAG, "OpenCode child history could not be read: ${it.message}")
+        }.getOrNull() ?: return
+        for (entry in OpenCodeHistory.transcript(messages)) {
+            val fingerprint = "${entry.text}\u0001${entry.settled}"
+            if (hydratedChildMessages[entry.id] == fingerprint) continue
+            hydratedChildMessages[entry.id] = fingerprint
+            if (entry.role == "user") {
+                sink.offer(
+                    AgentEvent.UserMessage(
+                        eventId = entry.id,
+                        at = System.currentTimeMillis(),
+                        text = entry.text,
+                        history = true,
+                        fullHistory = true,
+                    )
+                )
+            } else {
+                sink.offer(
+                    AgentEvent.AssistantMessage(
+                        eventId = entry.id,
+                        at = System.currentTimeMillis(),
+                        text = entry.text,
+                        streaming = !entry.settled,
+                        history = true,
+                        fullHistory = true,
+                    )
+                )
+            }
         }
     }
 
@@ -1218,7 +1415,12 @@ class OpenCodeAdapter(
         sink.offer(
             AgentEvent.AssistantMessage(
                 eventId = latest.id,
-                at = latest.at,
+                // Stamp the recovered row with this device's clock, not the
+                // server's `created` time: the chat screen shows device-local
+                // message times, and host clock skew must not leak into them.
+                // The server time stays in [OpenCodeHistory] only to decide
+                // which server message belongs to the current turn.
+                at = System.currentTimeMillis(),
                 text = latest.text,
                 streaming = !latest.settled,
                 history = true,
@@ -1408,4 +1610,34 @@ class OpenCodeAdapter(
      */
     private fun Exception.isRouteMiss(): Boolean =
         message?.contains("HTTP 404") == true || message?.contains("HTTP 405") == true
+}
+
+
+/**
+ * User-facing 401 diagnosis based on who actually owns the server:
+ * - `owned`: this session started (or re-attached) its own ScreenLink server.
+ * - parentChild/ownerBorrowed: another session owns it, so restarting THIS row
+ *   cannot change the password.
+ * - otherwise: external passwordless server that unexpectedly requires auth.
+ */
+internal fun refusedPasswordMessage(
+    owned: Boolean,
+    parentChild: Boolean,
+    ownerBorrowed: Boolean,
+    status: Int,
+): String = when {
+    owned ->
+        "The OpenCode server refused ScreenLink's password (HTTP $status on /api/info). " +
+            "Stop the session and start it again so the server and ScreenLink use the same password."
+    parentChild ->
+        "The parent OpenCode server refused ScreenLink's password (HTTP $status on /api/info). " +
+            "Stop and restart the parent session so the server and ScreenLink use the same password."
+    ownerBorrowed ->
+        "The OpenCode server owned by another session refused ScreenLink's password " +
+            "(HTTP $status on /api/info). Stop and restart the owner session so the server " +
+            "and ScreenLink use the same password."
+    else ->
+        "The external OpenCode server refused ScreenLink's request (HTTP $status on /api/info): " +
+            "it requires a password. ScreenLink only attaches to passwordless external servers; " +
+            "start it without a password or use a ScreenLink-owned session."
 }

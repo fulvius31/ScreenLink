@@ -55,7 +55,8 @@ object ConnectionValidation {
     ): Int? = validateFields(displayName, username, host, port).first
 
     /** Strip control characters from a screen-session name (they would break shell quoting). */
-    fun sanitizeSessionName(value: String): String = value.replace(Regex("[\\u0000\\r\\n]"), "")
+    fun sanitizeSessionName(value: String): String =
+        value.filterNot { it.isISOControl() }
 
     /** Only digits for the port field. */
     fun sanitizePort(value: String): String = value.filter { it.isDigit() }.take(5)

@@ -29,8 +29,8 @@ import org.junit.jupiter.api.Test
 class ConnectionImporterTest {
 
     private companion object {
-        /** Keeps the encrypted tests fast; see ExportCrypto.ITERATIONS. */
-        const val TEST_ITERATIONS = 10_000
+        /** Production PBKDF2 count; the import floor requires at least this. */
+        const val TEST_ITERATIONS = ExportCrypto.ITERATIONS
         const val PASSPHRASE = "import-passphrase"
         const val SEED_PEM =
             "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAAAC3NzaC1lZDI1NTE5AAAA\n-----END OPENSSH PRIVATE KEY-----"
@@ -84,6 +84,13 @@ class ConnectionImporterTest {
             rows[id] = key.copy(id = id)
             stream.value = rows.values.toList()
             return id
+        }
+
+        override suspend fun update(key: SshKeyEntity): Int {
+            if (!rows.containsKey(key.id)) return 0
+            rows[key.id] = key
+            stream.value = rows.values.toList()
+            return 1
         }
 
         override suspend fun delete(key: SshKeyEntity) {
@@ -290,7 +297,6 @@ class ConnectionImporterTest {
         assertEquals(0, second.connectionsImported)
         assertEquals(1, second.connectionsSkipped, "the saved endpoint must be skipped")
         assertEquals(0, second.keysImported)
-        assertEquals(1, second.keysReused, "the matching public half must be reused")
 
         assertEquals(1, target.connections.first().size)
         assertEquals(1, target.sshKeys.first().size)
@@ -325,7 +331,6 @@ class ConnectionImporterTest {
         val summary = ConnectionImporter(target).importFile(document(connections, keys), null)
 
         assertEquals(1, summary.keysImported)
-        assertEquals(1, summary.keysReused, "the second entry reuses the first's row")
         assertEquals(1, target.sshKeys.first().size)
         val connection = target.connections.first().single()
         assertEquals(
@@ -353,7 +358,6 @@ class ConnectionImporterTest {
         // second row instead of reusing - the documented, harmless trade-off.
         val second = ConnectionImporter(target).importFile(document(connections, keys), null)
         assertEquals(1, second.keysImported)
-        assertEquals(0, second.keysReused)
     }
 
     // --- rejection rules ------------------------------------------------------
@@ -440,7 +444,6 @@ class ConnectionImporterTest {
         assertEquals(0, summary.connectionsImported)
         assertEquals(0, summary.connectionsSkipped)
         assertEquals(0, summary.keysImported)
-        assertEquals(0, summary.keysReused)
     }
 
     @Test
@@ -452,4 +455,101 @@ class ConnectionImporterTest {
         assertEquals("work", parsed.connections.single().screenSessionName)
         assertTrue(parsed.connections.single().keyIds.isEmpty())
     }
+
+    @Test
+    fun `a duplicate public key later in the file fills in a missing private half`() = runBlocking {
+        val keys = """
+            [
+              { "id": 1, "name": "placeholder", "keyAlgo": "openssh", "publicKey": "ssh-ed25519 AAAA test" },
+              { "id": 2, "name": "with-secret", "keyAlgo": "openssh", "publicKey": "ssh-ed25519 AAAA test",
+                "privateKey": "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----",
+                "passphrase": "key-pass" }
+            ]
+        """.trimIndent()
+        val connections = """
+            [ { "displayName": "A", "username": "ops", "host": "a.example", "port": 22, "keys": [1, 2] } ]
+        """.trimIndent()
+        val target = repo()
+        val summary = ConnectionImporter(target).importFile(document(connections, keys), null)
+        assertEquals(1, target.sshKeys.first().size)
+        val stored = target.sshKeys.first().single()
+        assertTrue(target.hasPrivateKey(stored))
+        assertEquals(
+            "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----",
+            target.getSshKey(stored.id)?.privateKey,
+        )
+        assertEquals("key-pass", target.getSshKey(stored.id)?.passphrase)
+        assertEquals("openssh", stored.keyAlgo)
+        assertEquals(1, summary.keysImported)
+        val connection = target.connections.first().single()
+        assertEquals(listOf(stored.id), target.getKeyIdsForConnection(connection.id))
+    }
+
+    @Test
+    fun `bounded reader refuses an oversized file`() {
+        val failure = assertThrows(ConnectionImportException::class.java) {
+            ConnectionImporter.readBoundedUtf8(
+                "0123456789".byteInputStream(),
+                maxBytes = 5,
+            )
+        }
+        assertEquals(ImportFileProblem.TOO_LARGE, failure.problem)
+    }
+
+    @Test
+    fun `oversized documents are refused`() {
+        val oversized = "x".repeat(ConnectionImportFormat.MAX_DOCUMENT_CHARS + 1)
+        val failure = assertThrows(ConnectionImportException::class.java) {
+            ConnectionImportFormat.parse(oversized)
+        }
+        assertEquals(ImportFileProblem.TOO_LARGE, failure.problem)
+    }
+
+
+    @Test
+    fun `inspect rejects an oversized file as TOO_LARGE`() {
+        val oversized = "x".repeat(ConnectionImportFormat.MAX_DOCUMENT_CHARS + 1)
+        val failure = assertThrows(ConnectionImportException::class.java) {
+            ConnectionImportFormat.inspect(oversized)
+        }
+        assertEquals(ImportFileProblem.TOO_LARGE, failure.problem)
+    }
+
+    @Test
+    fun `too many connections or oversized fields report TOO_LARGE`() {
+        val manyConnections = (0..ConnectionImportFormat.MAX_CONNECTIONS).joinToString(",") {
+            """{ "displayName": "c$it", "username": "ops", "host": "h$it", "port": 22, "keys": [] }"""
+        }
+        assertEquals(
+            ImportFileProblem.TOO_LARGE,
+            assertThrows(ConnectionImportException::class.java) {
+                ConnectionImportFormat.parse(document("[$manyConnections]"))
+            }.problem,
+        )
+        val longHost = connectionJson(host = "h".repeat(ConnectionImportFormat.MAX_TEXT_FIELD_CHARS + 1))
+        assertEquals(
+            ImportFileProblem.TOO_LARGE,
+            assertThrows(ConnectionImportException::class.java) {
+                ConnectionImportFormat.parse(document("[$longHost]"))
+            }.problem,
+        )
+    }
+
+    @Test
+    fun `deeply nested JSON is rejected without StackOverflowError`() {
+        val nested = "[".repeat(200) + "1" + "]".repeat(200)
+        assertEquals(
+            ImportFileProblem.MALFORMED,
+            assertThrows(ConnectionImportException::class.java) {
+                ConnectionImportFormat.inspect(nested)
+            }.problem,
+        )
+    }
+
+    @Test
+    fun `bounded reader accepts exactly the limit`() {
+        val text = "0123456789"
+        assertEquals(text, ConnectionImporter.readBoundedUtf8(text.byteInputStream(), maxBytes = 10))
+    }
+
 }

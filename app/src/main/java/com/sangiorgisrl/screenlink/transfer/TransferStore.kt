@@ -492,6 +492,10 @@ class TransferStore(
                     }
                 }
             }
+        } catch (e: CancellationException) {
+            // Cancellation is not a failure: runGroup marks the rest cancelled.
+            // Swallowing it here would fail jobs the user never asked to stop.
+            throw e
         } catch (e: Exception) {
             failRemaining(jobIds, friendlyTransferError(e))
         } finally {
@@ -507,8 +511,12 @@ class TransferStore(
         // The total can still be unknown when the job was queued (a share that did
         // not report a size), so it is re-read here and the listener closes over it.
         var total = job.totalBytes
+        // Zero, not a sentinel: a known-size job that transferred no bytes must
+        // still fail verification even when the progress callback never fired.
+        var transferredBytes = 0L
         val listener = object : ProgressListener {
             override fun onBytes(transferred: Long) {
+                transferredBytes = transferred
                 val estimate = est.update(clock(), transferred, total)
                 publish(job.id, transferred, total, estimate)
             }
@@ -539,6 +547,26 @@ class TransferStore(
                     // and it is not ours to remove.
                     throw e
                 }
+                // Verify against both the streamed count and the server's own
+                // stat. An unknown source size is verified by the fresh remote stat;
+                // if neither is available the transfer fails closed. A failed
+                // verification also removes the committed destination so a retry
+                // is not renamed to "(1)" over a wrong-size file.
+                val expectedSource = source.sizeBytes.takeIf { it > 0L }
+                val remoteSize = transport.remoteSize(target)
+                val failure = when {
+                    expectedSource != null && transferredBytes != expectedSource ->
+                        TransferIntegrityException(expectedSource, transferredBytes)
+                    remoteSize != null && remoteSize != transferredBytes ->
+                        TransferIntegrityException(remoteSize, transferredBytes)
+                    expectedSource == null && remoteSize == null ->
+                        TransferSizeUnverifiedException()
+                    else -> null
+                }
+                if (failure != null) {
+                    runCatching { transport.delete(target) }
+                    throw failure
+                }
             }
             TransferDirection.Download -> {
                 // The screen always asks for a folder first, but a job can outlive
@@ -555,6 +583,15 @@ class TransferStore(
                 }
                 val name = RemotePaths.uniqueName(job.desiredName, taken.toSet())
                 if (name != job.fileName) patch(job.id) { it.copy(fileName = name) }
+                // The listing snapshot can be stale (a file changed since the screen
+                // was opened). Prefer the server's fresh stat for the expected size
+                // and progress total; fall back to the listing only if stat fails.
+                val freshRemoteSize = transport.remoteSize(job.remotePath)
+                val expectedDownload = freshRemoteSize ?: total.takeIf { it > 0L }
+                if (freshRemoteSize != null && freshRemoteSize != total) {
+                    total = freshRemoteSize
+                    patch(job.id) { it.copy(totalBytes = total) }
+                }
                 val sink = local.sink(dir, name, null)
                 try {
                     transport.download(job.remotePath, sink, listener)
@@ -563,6 +600,16 @@ class TransferStore(
                     // must not leave a partial file in the folder the user picked.
                     runCatching { sink.discard() }
                     throw e
+                }
+                val failure = when {
+                    expectedDownload == null -> TransferSizeUnverifiedException()
+                    transferredBytes != expectedDownload ->
+                        TransferIntegrityException(expectedDownload, transferredBytes)
+                    else -> null
+                }
+                if (failure != null) {
+                    runCatching { sink.discard() }
+                    throw failure
                 }
                 // The copy is finished and the document is real: remember WHERE it is,
                 // so the queue row can hand the user the file they just copied instead

@@ -82,6 +82,16 @@ interface AgentAdapter : AutoCloseable {
     suspend fun refreshHistory() = Unit
 
     /**
+     * The child sessions this session spawned, as a return value for the
+     * session-details list. Unlike [refreshBackgroundJobs] (a transcript
+     * snapshot), this does not publish anything: the details dialog is the
+     * only reader, and it loads on demand when opened.
+     */
+    suspend fun listSubagents(): List<AgentBackgroundJob> {
+        throw AgentException("This harness does not list sub-agents")
+    }
+
+    /**
      * Slash commands this live harness has already refused for want of a route.
      * The composer drops them from its suggestions; typing one still answers with
      * the measured sentence rather than a guess. Harnesses without route-level
@@ -148,6 +158,35 @@ class AgentEventSink(
     fun close() {
         channel.close()
     }
+}
+
+/**
+ * Publish a `/subagents` answer: the card appended under the command, then a
+ * status line that confirms it. Empty or not, a card that silently rewrote an
+ * earlier one is a response nobody sees. [scope] is the noun the harness
+ * calls the parent ("session" everywhere, "thread" for Codex).
+ */
+fun AgentEventSink.publishSubagents(
+    jobs: List<AgentBackgroundJob>,
+    harness: String,
+    scope: String = "session",
+) {
+    offer(AgentEvent.BackgroundJobs(jobs = jobs, replace = false))
+    offer(
+        AgentEvent.Status(
+            text = if (jobs.isEmpty()) {
+                "$harness reported no sub-agent sessions for this $scope"
+            } else {
+                "$harness reported ${jobs.size} sub-agent session(s) for this $scope"
+            },
+            kind = if (jobs.isEmpty()) {
+                AgentStatusKind.SLASH_SUBAGENTS_NONE
+            } else {
+                AgentStatusKind.SLASH_SUBAGENTS_COUNT
+            },
+            arg1 = jobs.size.toString(),
+        )
+    )
 }
 
 /** A tiny id sequence shared by JSON-RPC adapters. */

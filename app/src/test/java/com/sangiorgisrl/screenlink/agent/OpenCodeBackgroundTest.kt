@@ -186,6 +186,61 @@ class OpenCodeBackgroundTest {
     }
 
     @Test
+    fun `subagents come from the session list by parentID, not the empty job list`() {
+        // Measured on v2.6.7: GET /api/experimental/job answers {"data":[]} for
+        // every session, parents with dozens of child sessions included, while
+        // /api/session?parentID=<id> returns the children. The row is built
+        // from the session record, so a finished child still shows up.
+        assertEquals(
+            "/api/session?parentID=ses-1&limit=1000",
+            OpenCodeProtocol.sessionListPath(OpenCodeApiVersion.V2, "ses-1"),
+        )
+        assertEquals(
+            "/session?parentID=ses%201&limit=1000",
+            OpenCodeProtocol.sessionListPath(OpenCodeApiVersion.V1, "ses 1"),
+        )
+        val jobs = OpenCodeProtocol.subagentJobsFromSessionList(
+            JSONObject(
+                """
+                {"data":[
+                  {"id":"ses-child","parentID":"ses-1","agent":"general",
+                   "outcome":"succeeded","title":"Review fix bullet 1",
+                   "time":{"created":1,"busy":2,"idle":3}},
+                  {"id":"ses-busy","parentID":"ses-1","agent":"explore",
+                   "outcome":"failed","title":"Still working",
+                   "time":{"created":1,"busy":5,"idle":3}},
+                  {"id":"ses-failed","parentID":"ses-1","agent":"general",
+                   "outcome":"failed","title":"Died",
+                   "time":{"created":1,"busy":2,"idle":3}},
+                  {"id":"ses-stopped","parentID":"ses-1","agent":"general",
+                   "outcome":"interrupted","title":"Stopped",
+                   "time":{"created":1,"busy":2,"idle":3}}
+                ]}
+                """.trimIndent(),
+            ),
+        )
+        assertEquals(4, jobs.size)
+        val done = jobs[0]
+        assertEquals("ses-child", done.id)
+        assertEquals("ses-child", done.childSessionId)
+        assertEquals("subagent", done.kind)
+        assertEquals("completed", done.status)
+        assertEquals("Review fix bullet 1", done.title)
+        assertEquals("general", done.detail)
+        assertEquals(1L, done.startedAt)
+        assertEquals(3L, done.completedAt)
+        // Session-derived rows have no job id to cancel.
+        assertEquals(false, done.cancellable)
+        assertTrue(done.opensChildSession)
+        // A busy stamp newer than the last idle wins over a stale outcome.
+        assertEquals("running", jobs[1].status)
+        assertNull(jobs[1].completedAt)
+        assertEquals("error", jobs[2].status)
+        assertEquals("cancelled", jobs[3].status)
+        assertTrue(OpenCodeProtocol.subagentJobsFromSessionList(JSONObject("""{ }""")).isEmpty())
+    }
+
+    @Test
     fun `a job list answer becomes one snapshot event`() {
         val jobs = OpenCodeProtocol.jobsFromJson(
             JSONObject("""{"data":[{"id":"job-1","kind":"codemode","status":"running"}]}"""),

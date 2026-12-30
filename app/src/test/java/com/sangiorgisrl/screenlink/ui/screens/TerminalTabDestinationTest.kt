@@ -114,10 +114,16 @@ class TerminalTabDestinationTest {
             "the probe's SSH session must be released when the launcher goes away",
         )
         // And the probe is only started when there is something to list: the Screen half,
-        // on a server the user actually picked.
+        // on a server the user actually picked, derived from the collected launcher so a
+        // new pick starts a probe without waiting for an unrelated recomposition.
         assertTrue(
-            screen.contains("viewModel.probeWanted()"),
+            screen.contains("TerminalLaunchRules.probeWanted(launcher.connectionId, launcher.half)"),
             "the probe must be driven by the rule that refuses a tunnel with no server picked",
+        )
+        // The picked server itself is collected state, not an impure VM read in composition.
+        assertTrue(
+            screen.contains("viewModel.pickedConnection.collectAsStateWithLifecycle()"),
+            "the picker label and probe must follow the selected connection reactively",
         )
     }
 

@@ -29,7 +29,18 @@ import kotlinx.coroutines.withTimeoutOrNull
  */
 class SshConnector(
     private val ssh: SshGateway,
-    private val rebindFingerprint: suspend (connectionId: Long, fingerprint: String) -> Unit,
+    /**
+     * Persist the pin only when the row still describes the endpoint that was
+     * verified (`id`, `host`, `port`, `fingerprint`). A host/port edit during the
+     * prompt must not get the old host's pin written onto the new endpoint.
+     */
+    private val rebindFingerprint: suspend (
+        connectionId: Long,
+        host: String,
+        port: Int,
+        expectedPriorFingerprint: String?,
+        fingerprint: String,
+    ) -> Unit,
     private val confirmation: HostKeyConfirmation,
     /**
      * How long to wait for the first-contact answer. Injectable so the "never
@@ -104,9 +115,17 @@ class SshConnector(
                 throw HostKeyProbeMismatchException(challengeForRace, verdict.first)
             }
             // The authenticated handshake succeeded and presented a key we trust.
-            // Persist it now (first contact, or a legacy-format pin upgrade).
+            // Persist it now (first contact, or a legacy-format pin upgrade). Carry
+            // the pin that was on record when this connection started so a
+            // concurrent pin write or forget is not silently overwritten.
             if (confirmed != null || verdict.third == FingerprintVerdict.TrustAndPin) {
-                rebindFingerprint(target.id, verdict.first)
+                rebindFingerprint(
+                    target.id,
+                    target.host,
+                    target.port,
+                    connection.serverFingerprint,
+                    verdict.first,
+                )
             }
             return session
         } catch (e: Exception) {
